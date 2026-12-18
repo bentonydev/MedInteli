@@ -1,0 +1,35 @@
+# Ambientes virtuais Python
+.venv/
+venv/
+env/
+
+# Caches Python e testes
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Dados pessoais locais, banco de dados e sessões privadas do Telegram (NUNCA subir para o GitHub!)
+data/
+sessions/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.session
+*.session-journal
+
+# Segredos e variáveis de ambiente locais (use .env.example como modelo)
+.env
+.env.local
+
+# Sistema operacional e editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

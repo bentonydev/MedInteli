@@ -1,0 +1,1357 @@
+"""FastAPI local server for MedInteli."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import tempfile
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from app import agent_service
+from app import database as db
+from app import material_renderer
+from app import scheduler
+from app import schemas
+from app.telegram_service import (
+    guess_mime,
+    parse_range_header,
+    stream_local_file_range,
+    telegram_manager,
+)
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    db.init_db()
+    yield
+    await telegram_manager.shutdown()
+
+
+app = FastAPI(title="MedInteli", version="1.0.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+
+def _require_profile(profile_id: int) -> dict[str, Any]:
+    profile = db.get_profile(profile_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Perfil não encontrado.")
+    return profile
+
+
+# ---------------------------------------------------------------------------
+# SPA Entry
+# ---------------------------------------------------------------------------
+
+
+@app.get("/", include_in_schema=False)
+async def index() -> FileResponse:
+    return FileResponse(BASE_DIR / "templates" / "index.html")
+
+
+@app.get("/api/health")
+async def health() -> dict[str, Any]:
+    return {"status": "ok", "time": datetime.now().isoformat()}
+
+
+@app.get("/api/system/memory")
+async def api_system_memory() -> dict[str, Any]:
+    return material_renderer.get_process_memory_stats()
+
+
+@app.post("/api/system/cleanup-ram")
+async def api_cleanup_ram() -> dict[str, Any]:
+    cleared = material_renderer.clear_memory_cache()
+    stats = material_renderer.get_process_memory_stats()
+    return {**cleared, **stats}
+
+
+@app.get("/api/tracks")
+async def api_tracks() -> dict[str, Any]:
+    return {
+        "tracks": scheduler.TRACK_CATALOG,
+        "realities": scheduler.STUDY_REALITY_LABELS,
+        "blockers": scheduler.BLOCKER_STRATEGIES,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Profiles & Dashboard
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles")
+async def api_list_profiles() -> list[dict[str, Any]]:
+    return db.list_profiles()
+
+
+@app.post("/api/profiles", status_code=201)
+async def api_create_profile(payload: schemas.ProfileCreate) -> dict[str, Any]:
+    return db.create_profile(payload.model_dump())
+
+
+@app.get("/api/profiles/{profile_id}")
+async def api_get_profile(profile_id: int) -> dict[str, Any]:
+    return _require_profile(profile_id)
+
+
+@app.patch("/api/profiles/{profile_id}")
+async def api_update_profile(profile_id: int, payload: schemas.ProfileUpdate) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.update_profile(profile_id, payload.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Perfil não encontrado.")
+    return updated
+
+
+@app.delete("/api/profiles/{profile_id}")
+async def api_delete_profile(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    await telegram_manager.disconnect_profile(profile_id, logout=True)
+    db.delete_profile(profile_id)
+    return {"deleted": True}
+
+
+@app.post("/api/profiles/{profile_id}/seed-demo")
+async def api_seed_demo(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.seed_demo_data(profile_id)
+
+
+@app.get("/api/profiles/{profile_id}/dashboard")
+async def api_dashboard(profile_id: int) -> dict[str, Any]:
+    profile = _require_profile(profile_id)
+    today = datetime.now().date().isoformat()
+    courses = db.list_areas(profile_id)
+    all_schedule = db.list_schedule(profile_id)
+    today_items = [i for i in all_schedule if i["scheduled_date"] == today]
+    overdue_items = [
+        i
+        for i in all_schedule
+        if i["scheduled_date"] < today and i["status"] in ("pendente", "em_andamento")
+    ]
+    upcoming_items = [
+        i
+        for i in all_schedule
+        if i["scheduled_date"] > today and i["status"] in ("pendente", "em_andamento")
+    ][:8]
+
+    lessons = db.list_lessons(profile_id)
+    recent_lessons = sorted(
+        [l for l in lessons if l.get("last_studied_at")],
+        key=lambda l: l["last_studied_at"],
+        reverse=True,
+    )[:4]
+
+    total_lessons = len(lessons)
+    completed_lessons = sum(1 for l in lessons if l["completed"])
+    tg_refs = db.list_imported_telegram_refs(profile_id)
+    reviews_data = db.list_spaced_reviews(profile_id)
+    viability = scheduler.analyze_schedule_viability(profile_id)
+
+    return {
+        "profile": profile,
+        "today": today,
+        "stats": {
+            "courses_count": len(courses),
+            "areas_count": len(courses),
+            "telegram_courses_count": sum(1 for c in courses if c.get("telegram_chat_id")),
+            "saved_progress_count": len(tg_refs["progress_memory"]),
+            "total_lessons": total_lessons,
+            "completed_lessons": completed_lessons,
+            "today_total": len(today_items),
+            "today_completed": sum(1 for i in today_items if i["status"] == "concluida"),
+            "today_minutes": sum(int(i["planned_minutes"]) for i in today_items),
+            "overdue_count": len(overdue_items),
+            "reviews_due_count": reviews_data["summary"]["due_now"],
+        },
+        "courses": courses,
+        "areas": courses,
+        "today_items": today_items,
+        "overdue_items": overdue_items,
+        "upcoming_items": upcoming_items,
+        "recent_lessons": recent_lessons,
+        "reviews_summary": reviews_data["summary"],
+        "viability": viability,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Courses (Meus Cursos — also exposed at /areas for backwards compatibility)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/courses")
+@app.get("/api/profiles/{profile_id}/areas")
+async def api_list_areas(profile_id: int) -> list[dict[str, Any]]:
+    _require_profile(profile_id)
+    return db.list_areas(profile_id)
+
+
+@app.post("/api/profiles/{profile_id}/courses", status_code=201)
+@app.post("/api/profiles/{profile_id}/areas", status_code=201)
+async def api_create_area(profile_id: int, payload: schemas.AreaCreate) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.create_area(profile_id, payload.model_dump())
+
+
+@app.patch("/api/profiles/{profile_id}/courses/{area_id}")
+@app.patch("/api/profiles/{profile_id}/areas/{area_id}")
+async def api_update_area(
+    profile_id: int, area_id: int, payload: schemas.AreaUpdate
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.update_area(profile_id, area_id, payload.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Curso não encontrado.")
+    return updated
+
+
+@app.delete("/api/profiles/{profile_id}/courses/{area_id}")
+@app.delete("/api/profiles/{profile_id}/areas/{area_id}")
+async def api_delete_area(
+    profile_id: int,
+    area_id: int,
+    keep_progress: bool = Query(default=True),
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_area(profile_id, area_id, keep_progress_memory=keep_progress):
+        raise HTTPException(status_code=404, detail="Curso não encontrado.")
+    return {"deleted": True, "progress_preserved": keep_progress}
+
+
+@app.post("/api/profiles/{profile_id}/courses/{course_id}/sync")
+async def api_sync_course(profile_id: int, course_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return await telegram_manager.sync_course(profile_id, course_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/courses/{course_id}/pair-pdfs")
+async def api_pair_course_pdfs(profile_id: int, course_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    course = db.get_course(profile_id, course_id)
+    if not course:
+        raise HTTPException(status_code=404, detail="Curso não encontrado.")
+    return db.auto_pair_course_pdfs(profile_id, course_id, reorder_naturally=True)
+
+
+@app.get("/api/profiles/{profile_id}/courses/{course_id}/schedule-info")
+async def api_course_schedule_info(profile_id: int, course_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    info = db.detect_course_schedule_info(profile_id, course_id)
+    if not info.get("found"):
+        raise HTTPException(status_code=404, detail="Curso não encontrado.")
+    info["viability_with_course"] = scheduler.analyze_schedule_viability(profile_id)
+    return info
+
+
+# ---------------------------------------------------------------------------
+# Modules
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/modules")
+async def api_list_modules(
+    profile_id: int, area_id: int | None = Query(default=None)
+) -> list[dict[str, Any]]:
+    _require_profile(profile_id)
+    return db.list_modules(profile_id, area_id=area_id)
+
+
+@app.post("/api/profiles/{profile_id}/modules", status_code=201)
+async def api_create_module(profile_id: int, payload: schemas.ModuleCreate) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return db.create_module(profile_id, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.patch("/api/profiles/{profile_id}/modules/{module_id}")
+async def api_update_module(
+    profile_id: int, module_id: int, payload: schemas.ModuleUpdate
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.update_module(profile_id, module_id, payload.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Módulo não encontrado.")
+    return updated
+
+
+@app.delete("/api/profiles/{profile_id}/modules/{module_id}")
+async def api_delete_module(profile_id: int, module_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_module(profile_id, module_id):
+        raise HTTPException(status_code=404, detail="Módulo não encontrado.")
+    return {"deleted": True}
+
+
+# ---------------------------------------------------------------------------
+# Lessons & Streaming
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/lessons")
+async def api_list_lessons(
+    profile_id: int,
+    area_id: int | None = Query(default=None),
+    module_id: int | None = Query(default=None),
+    only_pending: bool = Query(default=False),
+) -> list[dict[str, Any]]:
+    _require_profile(profile_id)
+    return db.list_lessons(
+        profile_id, area_id=area_id, module_id=module_id, only_pending=only_pending
+    )
+
+
+@app.post("/api/profiles/{profile_id}/lessons", status_code=201)
+async def api_create_lesson(profile_id: int, payload: schemas.LessonCreate) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return db.create_lesson(profile_id, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/profiles/{profile_id}/lessons/{lesson_id}")
+async def api_get_lesson(profile_id: int, lesson_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    lesson = db.get_lesson(profile_id, lesson_id)
+    if not lesson:
+        raise HTTPException(status_code=404, detail="Aula não encontrada.")
+    return lesson
+
+
+@app.patch("/api/profiles/{profile_id}/lessons/{lesson_id}")
+async def api_update_lesson(
+    profile_id: int, lesson_id: int, payload: schemas.LessonUpdate
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.update_lesson(profile_id, lesson_id, payload.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Aula não encontrada.")
+    return updated
+
+
+@app.delete("/api/profiles/{profile_id}/lessons/{lesson_id}")
+async def api_delete_lesson(profile_id: int, lesson_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_lesson(profile_id, lesson_id):
+        raise HTTPException(status_code=404, detail="Aula não encontrada.")
+    return {"deleted": True}
+
+
+async def _load_lesson_material_bytes(profile_id: int, lesson: dict[str, Any]) -> tuple[bytes, str, str]:
+    """Loads lesson material bytes (DOCX/PPTX/TXT/etc.) from local disk or Telegram into memory."""
+    source = lesson.get("pdf_source", "")
+    filename = lesson.get("pdf_title") or lesson.get("pdf_path") or lesson.get("title") or "material"
+    mime = lesson.get("pdf_mime") or guess_mime(filename, "application/octet-stream")
+
+    if source == "local":
+        p = Path(lesson.get("pdf_path", "").strip()).expanduser()
+        if not p.is_file():
+            raise HTTPException(status_code=404, detail=f"Arquivo local não encontrado: {p}")
+        return p.read_bytes(), p.name, guess_mime(str(p), mime)
+
+    if source == "telegram":
+        chat_id = lesson.get("pdf_chat_id", "")
+        msg_id = lesson.get("pdf_message_id")
+        if not chat_id or not msg_id:
+            raise HTTPException(status_code=400, detail="Ponteiro do Telegram incompleto.")
+        try:
+            raw, detected_mime = await telegram_manager.download_message_bytes(
+                profile_id, chat_id, int(msg_id)
+            )
+            return raw, filename, detected_mime or mime
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Erro ao ler arquivo do Telegram: {exc}")
+
+    raise HTTPException(status_code=400, detail="Pré-visualização disponível para arquivos do Telegram ou locais.")
+
+
+@app.get("/api/profiles/{profile_id}/lessons/{lesson_id}/material/info")
+async def api_lesson_material_info(profile_id: int, lesson_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    lesson = db.get_lesson(profile_id, lesson_id)
+    if not lesson or not lesson.get("pdf_source"):
+        raise HTTPException(status_code=404, detail="Nenhum material anexado a esta aula.")
+    filename = lesson.get("pdf_title") or lesson.get("pdf_path") or lesson.get("title") or ""
+    info = material_renderer.detect_material_kind(filename, lesson.get("pdf_mime", ""))
+    can_render_as_pdf = info["kind"] == "pdf" or (
+        info["kind"] == "office" and material_renderer.libreoffice_available()
+    )
+    return {
+        "lesson_id": lesson_id,
+        "filename": filename,
+        "source": lesson.get("pdf_source"),
+        "kind": info["kind"],
+        "ext": info["ext"],
+        "label": info["label"],
+        "can_render_as_pdf": can_render_as_pdf,
+    }
+
+
+@app.get("/api/profiles/{profile_id}/lessons/{lesson_id}/material/preview")
+async def api_lesson_material_preview(profile_id: int, lesson_id: int) -> dict[str, Any]:
+    """Returns rendered HTML + plain text for DOCX, PPTX slides, TXT/MD/CSV materials."""
+    _require_profile(profile_id)
+    lesson = db.get_lesson(profile_id, lesson_id)
+    if not lesson or not lesson.get("pdf_source"):
+        raise HTTPException(status_code=404, detail="Nenhum material anexado a esta aula.")
+    raw, filename, mime = await _load_lesson_material_bytes(profile_id, lesson)
+    info = material_renderer.detect_material_kind(filename, mime)
+
+    if info["ext"] == ".docx":
+        html_out, text_excerpt = material_renderer.render_docx_html(raw)
+        return {"mode": "html", "label": info["label"], "html": html_out, "text_excerpt": text_excerpt}
+    if info["ext"] == ".pptx":
+        html_out, text_excerpt = material_renderer.render_pptx_html(raw)
+        return {"mode": "html", "label": info["label"], "html": html_out, "text_excerpt": text_excerpt}
+    if info["kind"] == "text":
+        html_out, text_excerpt = material_renderer.render_text_html(raw)
+        return {"mode": "html", "label": info["label"], "html": html_out, "text_excerpt": text_excerpt}
+    return {"mode": "download", "label": info["label"], "html": "", "text_excerpt": ""}
+
+
+@app.api_route(
+    "/api/profiles/{profile_id}/lessons/{lesson_id}/stream/{media_kind}",
+    methods=["GET", "HEAD"],
+)
+async def api_stream_media(
+    profile_id: int,
+    lesson_id: int,
+    media_kind: str,
+    request: Request,
+    as_pdf: bool = Query(default=False),
+) -> Response:
+    if media_kind == "material":
+        media_kind = "pdf"
+    if media_kind not in ("video", "pdf"):
+        raise HTTPException(status_code=400, detail="media_kind deve ser 'video', 'pdf' ou 'material'.")
+    _require_profile(profile_id)
+    lesson = db.get_lesson(profile_id, lesson_id)
+    if not lesson:
+        raise HTTPException(status_code=404, detail="Aula não encontrada.")
+
+    source = lesson.get(f"{media_kind}_source", "")
+    if not source:
+        raise HTTPException(status_code=404, detail=f"Esta aula não possui {media_kind} vinculado.")
+
+    range_header = request.headers.get("range")
+    is_head = request.method == "HEAD"
+
+    # On-the-fly Office (DOCX/PPTX/DOC/PPT/ODP/ODT/XLSX) -> PDF conversion for PDF.js + annotations!
+    if media_kind == "pdf" and as_pdf and source in ("local", "telegram"):
+        filename = lesson.get("pdf_title") or lesson.get("pdf_path") or lesson.get("title") or ""
+        mat_info = material_renderer.detect_material_kind(filename, lesson.get("pdf_mime", ""))
+        if mat_info["kind"] == "office":
+            raw, real_name, _mime = await _load_lesson_material_bytes(profile_id, lesson)
+            cache_key = f"{profile_id}:{lesson_id}:{lesson.get('pdf_message_id') or lesson.get('pdf_path')}"
+            pdf_bytes = await material_renderer.convert_office_to_pdf(
+                cache_key, raw, material_renderer.detect_material_kind(real_name, _mime)["ext"]
+            )
+            if not pdf_bytes:
+                raise HTTPException(status_code=422, detail="Não foi possível converter este arquivo para PDF.")
+            file_size = len(pdf_bytes)
+            start, end, is_partial = parse_range_header(range_header, file_size)
+            chunk = pdf_bytes[start : end + 1]
+            headers = {
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(len(chunk)),
+                "Content-Type": "application/pdf",
+            }
+            status_code = 206 if is_partial else 200
+            if is_partial:
+                headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+            return Response(content=b"" if is_head else chunk, status_code=status_code, headers=headers)
+
+    if source == "url":
+        target_url = lesson.get(f"{media_kind}_path", "").strip()
+        if not target_url:
+            raise HTTPException(status_code=404, detail="URL de mídia não informada.")
+        return RedirectResponse(url=target_url)
+
+    if source == "local":
+        raw_path = lesson.get(f"{media_kind}_path", "").strip()
+        file_path = Path(raw_path).expanduser()
+        if not file_path.is_file():
+            raise HTTPException(status_code=404, detail=f"Arquivo local não encontrado: {raw_path}")
+        file_size = file_path.stat().st_size
+        default_mime = "application/pdf" if media_kind == "pdf" else "video/mp4"
+        mime_type = (
+            lesson.get("video_mime")
+            if media_kind == "video" and lesson.get("video_mime")
+            else (lesson.get("pdf_mime") or guess_mime(str(file_path), default_mime))
+        )
+        start, end, is_partial = parse_range_header(range_header, file_size)
+        content_length = (end - start) + 1 if file_size > 0 else 0
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(content_length),
+            "Content-Type": mime_type,
+        }
+        status_code = 206 if is_partial else 200
+        if is_partial:
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        if is_head:
+            return Response(status_code=status_code, headers=headers)
+        return StreamingResponse(
+            stream_local_file_range(file_path, start, end),
+            status_code=status_code,
+            media_type=mime_type,
+            headers=headers,
+        )
+
+    if source == "telegram":
+        chat_id = lesson.get(f"{media_kind}_chat_id", "")
+        message_id = lesson.get(f"{media_kind}_message_id")
+        if not chat_id or not message_id:
+            raise HTTPException(status_code=400, detail="Ponteiro do Telegram incompleto.")
+        try:
+            _, _, file_size, detected_mime = await telegram_manager.get_message_media_meta(
+                profile_id, chat_id, int(message_id)
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Erro ao consultar Telegram: {exc}")
+
+        filename_hint = lesson.get("pdf_title") or lesson.get("title") or ""
+        mime_type = (
+            (detected_mime or lesson.get("pdf_mime") or guess_mime(filename_hint, "application/pdf"))
+            if media_kind == "pdf"
+            else (detected_mime or "video/mp4")
+        )
+        start, end, is_partial = parse_range_header(range_header, file_size)
+        content_length = (end - start) + 1 if file_size > 0 else 0
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(content_length),
+            "Content-Type": mime_type,
+            "Content-Disposition": "inline",
+        }
+        status_code = 206 if is_partial else 200
+        if is_partial:
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        if is_head:
+            return Response(status_code=status_code, headers=headers)
+
+        # Low-RAM budget: only cache small/medium PDFs (<= 12 MB) in the 20 MB LRU RAM pool.
+        # Larger files stream directly in 256 KB chunks without accumulating in RAM!
+        if media_kind == "pdf" and file_size <= material_renderer.MAX_SINGLE_CACHE_ITEM_BYTES:
+            cache_key = f"rawpdf:{profile_id}:{chat_id}:{message_id}"
+            cached_bytes = material_renderer.get_cached_bytes(cache_key)
+            if cached_bytes is None:
+                cached_bytes, _ = await telegram_manager.download_message_bytes(
+                    profile_id,
+                    chat_id,
+                    int(message_id),
+                    max_bytes=material_renderer.MAX_SINGLE_CACHE_ITEM_BYTES,
+                )
+                material_renderer.put_cached_bytes(cache_key, cached_bytes)
+            chunk = cached_bytes[start : end + 1]
+            headers["Content-Length"] = str(len(chunk))
+            return Response(content=chunk, status_code=status_code, headers=headers)
+
+        return StreamingResponse(
+            telegram_manager.stream_range(profile_id, chat_id, int(message_id), start, end),
+            status_code=status_code,
+            media_type=mime_type,
+            headers=headers,
+        )
+
+    raise HTTPException(status_code=400, detail=f"Fonte de mídia desconhecida: {source}")
+
+
+# ---------------------------------------------------------------------------
+# Schedule (Cronograma sob demanda)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/schedule")
+async def api_list_schedule(
+    profile_id: int,
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    area_id: int | None = Query(default=None),
+    status: str | None = Query(default=None),
+) -> list[dict[str, Any]]:
+    _require_profile(profile_id)
+    return db.list_schedule(
+        profile_id, start_date=start_date, end_date=end_date, area_id=area_id, status=status
+    )
+
+
+@app.post("/api/profiles/{profile_id}/schedule", status_code=201)
+async def api_create_schedule_item(
+    profile_id: int, payload: schemas.ScheduleItemCreate
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.create_schedule_item(profile_id, payload.model_dump())
+
+
+@app.patch("/api/profiles/{profile_id}/schedule/{item_id}")
+async def api_update_schedule_item(
+    profile_id: int, item_id: int, payload: schemas.ScheduleItemUpdate
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.update_schedule_item(profile_id, item_id, payload.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Item de cronograma não encontrado.")
+    return updated
+
+
+@app.delete("/api/profiles/{profile_id}/schedule/{item_id}")
+async def api_delete_schedule_item(profile_id: int, item_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_schedule_item(profile_id, item_id):
+        raise HTTPException(status_code=404, detail="Item de cronograma não encontrado.")
+    return {"deleted": True}
+
+
+@app.post("/api/profiles/{profile_id}/schedule/survey")
+async def api_save_study_survey(
+    profile_id: int, payload: schemas.StudySurveyRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    days_csv = ",".join(str(d) for d in sorted({int(x) for x in payload.study_days if 0 <= int(x) <= 6})) or "0,1,2,3,4"
+    diagnostic_data = {
+        "preferred_shift": payload.preferred_shift,
+        "self_level": payload.self_level,
+        "diagnostic_done": payload.diagnostic_done,
+        "diagnostic_score_correct": payload.diagnostic_score_correct,
+        "diagnostic_score_total": payload.diagnostic_score_total,
+        "diagnostic_notes": payload.diagnostic_notes.strip(),
+        "subject_difficulties": payload.subject_difficulties,
+        "blockers": payload.blockers,
+        "blockers_feeling": payload.blockers_feeling.strip(),
+    }
+    profile_payload: dict[str, Any] = {
+        "exam_category": payload.exam_category,
+        "exam_name": payload.exam_name.strip() or "ENEM",
+        "target_segment": payload.target_segment.strip(),
+        "cutoff_level": payload.cutoff_level,
+        "exam_date": payload.exam_date.strip(),
+        "daily_minutes": payload.daily_minutes,
+        "study_days": days_csv,
+        "study_only": payload.study_only,
+        "diagnostic": diagnostic_data,
+        "diagnostic_completed": 1,
+        "survey_completed": 1,
+    }
+    if payload.exam_categories:
+        profile_payload["exam_categories"] = payload.exam_categories
+    profile = db.update_profile(profile_id, profile_payload)
+    viability = scheduler.analyze_schedule_viability(profile_id)
+    return {"profile": profile, "viability": viability}
+
+
+@app.post("/api/profiles/{profile_id}/schedule/analyze")
+async def api_analyze_schedule(
+    profile_id: int, payload: schemas.ScheduleGenerateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return scheduler.analyze_schedule_viability(
+        profile_id=profile_id,
+        area_ids=payload.area_ids or None,
+        start_date_str=payload.start_date,
+        study_days=payload.study_days,
+        daily_minutes=payload.daily_minutes,
+        exam_category=payload.exam_category,
+        exam_name=payload.exam_name,
+        cutoff_level=payload.cutoff_level,
+        exam_date_str=payload.exam_date,
+    )
+
+
+@app.post("/api/profiles/{profile_id}/schedule/generate")
+async def api_generate_schedule(
+    profile_id: int, payload: schemas.ScheduleGenerateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return scheduler.generate_on_demand_schedule(
+        profile_id=profile_id,
+        area_ids=payload.area_ids or None,
+        start_date_str=payload.start_date,
+        study_days=payload.study_days,
+        daily_minutes=payload.daily_minutes,
+        replace_pending=payload.replace_pending,
+        include_reviews=payload.include_reviews,
+        interleave_areas=payload.interleave_areas,
+        exam_category=payload.exam_category,
+        exam_name=payload.exam_name,
+        cutoff_level=payload.cutoff_level,
+        exam_date_str=payload.exam_date,
+    )
+
+
+@app.post("/api/profiles/{profile_id}/schedule/reschedule-overdue")
+async def api_reschedule_overdue(
+    profile_id: int, payload: schemas.RescheduleOverdueRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return scheduler.reschedule_overdue_items(
+        profile_id=profile_id,
+        start_date_str=payload.start_date,
+        study_days=payload.study_days,
+        daily_minutes=payload.daily_minutes,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Telegram Curation (per profile)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/telegram/status")
+async def api_telegram_status(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return await telegram_manager.status(profile_id)
+
+
+@app.post("/api/profiles/{profile_id}/telegram/auth/start")
+async def api_telegram_auth_start(
+    profile_id: int, payload: schemas.TelegramAuthStartRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return await telegram_manager.start_auth(
+            profile_id, phone=payload.phone, api_id=payload.api_id, api_hash=payload.api_hash
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/telegram/auth/verify")
+async def api_telegram_auth_verify(
+    profile_id: int, payload: schemas.TelegramAuthVerifyRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return await telegram_manager.verify_auth(
+            profile_id, code=payload.code, password=payload.password
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/telegram/logout")
+async def api_telegram_logout(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return await telegram_manager.disconnect_profile(profile_id, logout=True)
+
+
+@app.get("/api/profiles/{profile_id}/telegram/dialogs")
+async def api_telegram_dialogs(profile_id: int) -> list[dict[str, Any]]:
+    _require_profile(profile_id)
+    try:
+        return await telegram_manager.list_dialogs(profile_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/profiles/{profile_id}/telegram/dialogs/{chat_id}/topics")
+async def api_telegram_topics(profile_id: int, chat_id: str) -> list[dict[str, Any]]:
+    _require_profile(profile_id)
+    try:
+        return await telegram_manager.list_topics(profile_id, chat_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/profiles/{profile_id}/telegram/imported")
+async def api_telegram_imported(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.list_imported_telegram_refs(profile_id)
+
+
+@app.get("/api/profiles/{profile_id}/telegram/dialogs/{chat_id}/media")
+async def api_telegram_media(
+    profile_id: int,
+    chat_id: str,
+    topic_id: int | None = Query(default=None),
+    limit: int = Query(default=300, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    _require_profile(profile_id)
+    try:
+        return await telegram_manager.list_media(
+            profile_id, chat_id, topic_id=topic_id, limit=limit
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/telegram/import-source")
+async def api_telegram_import_source(
+    profile_id: int, payload: schemas.TelegramImportSourceRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        res = await telegram_manager.import_source_as_course(
+            profile_id=profile_id,
+            chat_id=payload.chat_id,
+            chat_name=payload.chat_name,
+            topic_id=payload.topic_id,
+            topic_name=payload.topic_name,
+            course_name=payload.course_name,
+            color=payload.color,
+            topics_as_modules=payload.topics_as_modules,
+            pair_video_pdf=payload.pair_video_pdf,
+            max_items=payload.max_items,
+        )
+        if res.get("course"):
+            res["schedule_info"] = db.detect_course_schedule_info(profile_id, res["course"]["id"])
+            res["viability"] = scheduler.analyze_schedule_viability(profile_id)
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/telegram/import")
+async def api_telegram_import(
+    profile_id: int, payload: schemas.TelegramImportRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    course_id = payload.area_id
+    created_course = False
+
+    if not course_id:
+        chat_id = payload.chat_id or (payload.items[0].chat_id if payload.items else "")
+        existing = db.find_course_by_telegram(profile_id, chat_id, topic_id=payload.topic_id) if chat_id else None
+        if existing:
+            course_id = existing["id"]
+        else:
+            default_name = (
+                (payload.course_name or "").strip()
+                or (f"{payload.topic_name} ({payload.chat_name})" if payload.topic_id and payload.topic_name else payload.chat_name)
+                or "Curso do Telegram"
+            )
+            created = db.create_area(
+                profile_id,
+                {
+                    "name": default_name,
+                    "description": (
+                        f'Importado do tópico "{payload.topic_name}" em {payload.chat_name}'
+                        if payload.topic_id and payload.topic_name
+                        else f"Importado do Telegram: {payload.chat_name or chat_id}"
+                    ),
+                    "color": payload.color,
+                    "icon": "telegram",
+                    "source_type": "telegram",
+                    "telegram_chat_id": chat_id,
+                    "telegram_topic_id": payload.topic_id,
+                    "telegram_chat_name": payload.chat_name,
+                    "telegram_topic_name": payload.topic_name,
+                },
+            )
+            course_id = created["id"]
+            created_course = True
+
+    res = db.import_telegram_items_into_course(
+        profile_id=profile_id,
+        course_id=course_id,
+        items=[it.model_dump() for it in payload.items],
+        module_id=payload.module_id,
+        pair_video_pdf=payload.pair_video_pdf,
+    )
+    res["created_course"] = created_course
+    res["course"] = db.get_course(profile_id, course_id)
+    res["schedule_info"] = db.detect_course_schedule_info(profile_id, course_id)
+    res["viability"] = scheduler.analyze_schedule_viability(profile_id)
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Spaced Repetition Reviews (Curva de Ebbinghaus)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/reviews")
+async def api_list_reviews(
+    profile_id: int,
+    status: str | None = Query(default=None),
+    stage: str | None = Query(default=None),
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.list_spaced_reviews(profile_id, status=status, stage=stage)
+
+
+@app.post("/api/profiles/{profile_id}/reviews/{review_id}/complete")
+async def api_complete_review(
+    profile_id: int, review_id: int, payload: schemas.ReviewCompleteRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.complete_spaced_review(profile_id, review_id, rating=payload.rating)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Revisão não encontrada.")
+    return updated
+
+
+@app.post("/api/profiles/{profile_id}/reviews/simulado-errors/{error_id}/complete")
+async def api_complete_simulado_error_review(
+    profile_id: int, error_id: int, payload: schemas.ReviewCompleteRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.complete_simulado_error_review(profile_id, error_id, rating=payload.rating)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Erro de simulado não encontrado na revisão.")
+    return updated
+
+
+# ---------------------------------------------------------------------------
+# PDF Annotations (Lessons & Simulados)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/annotations/{source_kind}/{source_id}")
+async def api_get_pdf_annotations(
+    profile_id: int,
+    source_kind: str,
+    source_id: int,
+    page_num: int | None = Query(default=None),
+) -> dict[str, Any]:
+    if source_kind not in ("lesson", "simulado"):
+        raise HTTPException(status_code=400, detail="source_kind deve ser 'lesson' ou 'simulado'.")
+    _require_profile(profile_id)
+    return db.get_pdf_annotations(profile_id, source_kind, source_id, page_num=page_num)
+
+
+@app.put("/api/profiles/{profile_id}/annotations/{source_kind}/{source_id}/{page_num}")
+async def api_save_pdf_annotations(
+    profile_id: int,
+    source_kind: str,
+    source_id: int,
+    page_num: int,
+    payload: schemas.PdfAnnotationSaveRequest,
+) -> dict[str, Any]:
+    if source_kind not in ("lesson", "simulado"):
+        raise HTTPException(status_code=400, detail="source_kind deve ser 'lesson' ou 'simulado'.")
+    _require_profile(profile_id)
+    return db.save_pdf_page_annotation(profile_id, source_kind, source_id, page_num, payload.strokes)
+
+
+# ---------------------------------------------------------------------------
+# Simulados, Exam Time Memory & Correção de Simulado
+# ---------------------------------------------------------------------------
+
+
+def _extract_text_from_pdf_bytes(raw: bytes) -> str:
+    """Extracts readable text from a PDF using pdftotext (poppler) when installed."""
+    pdftotext_bin = shutil.which("pdftotext")
+    if not pdftotext_bin:
+        return raw.decode("latin-1", errors="ignore")
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=True) as tmp:
+        tmp.write(raw)
+        tmp.flush()
+        proc = subprocess.run(
+            [pdftotext_bin, "-layout", tmp.name, "-"],
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            return proc.stdout.decode("utf-8", errors="ignore")
+    return raw.decode("latin-1", errors="ignore")
+
+
+def _parse_answer_key_text(text: str, total_questions: int = 200) -> dict[str, str]:
+    """Parses official answer keys from text, HTML, CSV, or PDF extracted text."""
+    if not text:
+        return {}
+    cleaned = text
+    if "<html" in cleaned.lower() or "<table" in cleaned.lower() or "<td" in cleaned.lower():
+        cleaned = re.sub(r"<script[^>]*>.*?</script>", " ", cleaned, flags=re.I | re.S)
+        cleaned = re.sub(r"<style[^>]*>.*?</style>", " ", cleaned, flags=re.I | re.S)
+        cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+
+    max_q = max(int(total_questions or 90), 200)
+    parsed: dict[str, str] = {}
+
+    # Pattern 1: numbered pairs like "1:A", "01 - B", "1) C", "Q12 D", "12  E"
+    for m in re.finditer(
+        r"(?:^|[\s,;|\(\[])(?:Q(?:uest[aã]o)?\s*)?0*(\d{1,3})\s*(?:[:\-.)\t/]+|\s+)\s*([A-Ea-e])(?=$|[\s,;|\)\].])",
+        cleaned,
+        flags=re.MULTILINE,
+    ):
+        q_num = int(m.group(1))
+        letter = m.group(2).upper()
+        if 1 <= q_num <= max_q:
+            parsed[str(q_num)] = letter
+
+    if len(parsed) >= 2:
+        return dict(sorted(parsed.items(), key=lambda kv: int(kv[0])))
+
+    # Pattern 2: compact sequence of letters (e.g., "ABCDEABCDE" or "A B C D E")
+    tokens = re.findall(r"[A-Ea-e]", cleaned)
+    letters_only_ratio = len(tokens) / max(len(re.findall(r"[A-Za-z0-9]", cleaned)), 1)
+    if tokens and letters_only_ratio >= 0.85:
+        for idx, ch in enumerate(tokens[:max_q], start=1):
+            parsed[str(idx)] = ch.upper()
+    return parsed
+
+
+def _profile_exam_categories(profile: dict[str, Any]) -> list[str]:
+    cats = profile.get("exam_categories")
+    if isinstance(cats, list) and cats:
+        return [str(c).lower() for c in cats]
+    return [str(profile.get("exam_category") or "enem").lower()]
+
+
+@app.get("/api/profiles/{profile_id}/simulados/presets")
+async def api_simulado_presets(profile_id: int) -> dict[str, Any]:
+    profile = _require_profile(profile_id)
+    cats = _profile_exam_categories(profile)
+    filtered_presets = [p for p in db.EXAM_PRESETS if p["exam_category"] in cats]
+    return {
+        "profile_categories": cats,
+        "presets": filtered_presets,
+        "memory": db.list_exam_time_memory(profile_id, categories=cats),
+        "exam_colors": db.EXAM_COLORS,
+        "error_reasons": db.ERROR_REASON_TACTICS,
+    }
+
+
+@app.get("/api/profiles/{profile_id}/simulados")
+async def api_list_simulados(
+    profile_id: int,
+    category: str | None = Query(default=None),
+) -> dict[str, Any]:
+    profile = _require_profile(profile_id)
+    profile_cats = _profile_exam_categories(profile)
+    active_cats = profile_cats
+    if category and category.lower() in profile_cats:
+        active_cats = [category.lower()]
+    return {
+        "profile_categories": profile_cats,
+        "active_category": category.lower() if (category and category.lower() in profile_cats) else "all",
+        "presets": [p for p in db.EXAM_PRESETS if p["exam_category"] in active_cats],
+        "simulados": db.list_simulados(profile_id, categories=active_cats),
+        "memory": db.list_exam_time_memory(profile_id, categories=active_cats),
+        "attempts": db.list_simulado_attempts(profile_id, categories=active_cats),
+        "exam_colors": db.EXAM_COLORS,
+        "error_reasons": db.ERROR_REASON_TACTICS,
+    }
+
+
+@app.post("/api/profiles/{profile_id}/simulados", status_code=201)
+async def api_create_simulado(
+    profile_id: int, payload: schemas.SimuladoCreateRequest
+) -> dict[str, Any]:
+    profile = _require_profile(profile_id)
+    profile_cats = _profile_exam_categories(profile)
+    req_cat = (payload.exam_category or profile_cats[0]).strip().lower()
+    if req_cat not in profile_cats:
+        labels = {"enem": "ENEM", "vestibular": "Vestibular", "militar": "Carreira Militar"}
+        active_lbl = ", ".join(labels.get(c, c) for c in profile_cats)
+        raise HTTPException(
+            status_code=400,
+            detail=f"Este perfil está configurado apenas para: {active_lbl}. Ative a classificação '{labels.get(req_cat, req_cat)}' nas configurações do perfil para adicionar simulados deste nicho.",
+        )
+    data = payload.model_dump()
+    data["exam_category"] = req_cat
+    return db.create_simulado(profile_id, data)
+
+
+@app.delete("/api/profiles/{profile_id}/simulados/{simulado_id}")
+async def api_delete_simulado(profile_id: int, simulado_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_simulado(profile_id, simulado_id):
+        raise HTTPException(status_code=404, detail="Simulado não encontrado.")
+    return {"deleted": True}
+
+
+@app.post("/api/profiles/{profile_id}/simulados/{simulado_id}/start")
+async def api_start_simulado(
+    profile_id: int, simulado_id: int, payload: schemas.SimuladoStartRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    # Never expose official answer key while taking the exam
+    sim = db.get_simulado(profile_id, simulado_id, include_answer_key=False)
+    if not sim:
+        raise HTTPException(status_code=404, detail="Simulado não encontrado.")
+    attempt = db.get_or_start_simulado_attempt(profile_id, simulado_id, force_new=payload.force_new)
+    return {"simulado": sim, "attempt": attempt}
+
+
+@app.patch("/api/profiles/{profile_id}/simulados/attempts/{attempt_id}")
+async def api_update_simulado_attempt(
+    profile_id: int, attempt_id: int, payload: schemas.SimuladoAttemptUpdateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.update_simulado_attempt(profile_id, attempt_id, payload.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Tentativa de simulado não encontrada.")
+    return updated
+
+
+@app.get("/api/profiles/{profile_id}/simulados/attempts/{attempt_id}/correction")
+async def api_get_simulado_correction(profile_id: int, attempt_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    details = db.get_simulado_correction_details(profile_id, attempt_id)
+    if not details:
+        raise HTTPException(status_code=404, detail="Tentativa de simulado não encontrada.")
+    return details
+
+
+@app.post("/api/profiles/{profile_id}/simulados/attempts/{attempt_id}/import-answer-key")
+async def api_import_simulado_answer_key(
+    profile_id: int, attempt_id: int, payload: schemas.AnswerKeyImportRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    attempt = db.get_simulado_attempt(profile_id, attempt_id)
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Tentativa de simulado não encontrada.")
+    sim = db.get_simulado(profile_id, attempt["simulado_id"], include_answer_key=True)
+    if not sim:
+        raise HTTPException(status_code=404, detail="Simulado não encontrado.")
+
+    source = (payload.source or "text").strip().lower()
+    raw_text = ""
+
+    if source == "text":
+        raw_text = payload.text or ""
+    elif source == "url":
+        url = (payload.url or "").strip()
+        if not url.startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="Informe uma URL válida iniciando com http:// ou https://.")
+        try:
+            async with httpx.AsyncClient(follow_redirects=True, timeout=25.0) as client:
+                resp = await client.get(url, headers={"User-Agent": "MedInteli/1.0"})
+                resp.raise_for_status()
+                content = resp.content
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if content[:4] == b"%PDF" or "application/pdf" in ctype or url.lower().endswith(".pdf"):
+                    raw_text = _extract_text_from_pdf_bytes(content)
+                else:
+                    raw_text = content.decode("utf-8", errors="ignore")
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Não foi possível baixar o gabarito da URL: {exc}")
+    elif source == "local":
+        file_path = Path((payload.local_path or "").strip()).expanduser()
+        if not file_path.is_file():
+            raise HTTPException(status_code=404, detail=f"Arquivo local não encontrado: {file_path}")
+        content = file_path.read_bytes()
+        if content[:4] == b"%PDF" or file_path.suffix.lower() == ".pdf":
+            raw_text = _extract_text_from_pdf_bytes(content)
+        else:
+            raw_text = content.decode("utf-8", errors="ignore")
+    elif source == "telegram":
+        if not payload.chat_id or not payload.message_id:
+            raise HTTPException(status_code=400, detail="Informe o canal (chat_id) e a mensagem (message_id) do gabarito no Telegram.")
+        try:
+            content, mime = await telegram_manager.download_message_bytes(
+                profile_id, str(payload.chat_id), int(payload.message_id), max_bytes=20 * 1024 * 1024
+            )
+            if content[:4] == b"%PDF" or "pdf" in (mime or "").lower():
+                raw_text = _extract_text_from_pdf_bytes(content)
+            else:
+                raw_text = content.decode("utf-8", errors="ignore")
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Erro ao obter gabarito do Telegram: {exc}")
+    else:
+        raise HTTPException(status_code=400, detail=f"Fonte de gabarito inválida: {source}")
+
+    extracted = _parse_answer_key_text(raw_text, total_questions=int(sim["total_questions"]))
+    if not extracted:
+        raise HTTPException(
+            status_code=400,
+            detail="Não consegui reconhecer letras de gabarito (A-E) nesta fonte. Tente colar no formato '1:A 2:B 3:C' ou 'ABCDE...'.",
+        )
+
+    if payload.apply:
+        update_data: dict[str, Any] = {
+            "answer_key": extracted,
+            "corrected": True,
+            "status": "finalizado",
+        }
+        if payload.exam_color:
+            update_data["exam_color"] = payload.exam_color
+        db.update_simulado_attempt(profile_id, attempt_id, update_data)
+
+    details = db.get_simulado_correction_details(profile_id, attempt_id)
+    return {
+        "extracted_key": extracted,
+        "extracted_count": len(extracted),
+        "correction": details,
+    }
+
+
+@app.post("/api/profiles/{profile_id}/simulados/attempts/{attempt_id}/errors")
+async def api_save_simulado_errors(
+    profile_id: int,
+    attempt_id: int,
+    payload: schemas.SimuladoErrorClassificationRequest,
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return db.save_simulado_error_classifications(
+            profile_id=profile_id,
+            attempt_id=attempt_id,
+            items=[it.model_dump() for it in payload.items],
+            add_to_schedule=payload.add_to_schedule,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.api_route(
+    "/api/profiles/{profile_id}/simulados/{simulado_id}/stream/pdf",
+    methods=["GET", "HEAD"],
+)
+async def api_stream_simulado_pdf(
+    profile_id: int, simulado_id: int, request: Request
+) -> Response:
+    _require_profile(profile_id)
+    sim = db.get_simulado(profile_id, simulado_id, include_answer_key=False)
+    if not sim:
+        raise HTTPException(status_code=404, detail="Simulado não encontrado.")
+
+    source = sim.get("pdf_source", "")
+    if not source:
+        raise HTTPException(status_code=404, detail="Este simulado não possui PDF vinculado.")
+
+    range_header = request.headers.get("range")
+    is_head = request.method == "HEAD"
+
+    if source == "url":
+        target_url = sim.get("pdf_path", "").strip()
+        if not target_url.startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="URL de PDF inválida (use http:// ou https://).")
+        cache_key = f"sim-url:{simulado_id}:{target_url}"
+        pdf_bytes = material_renderer.get_cached_bytes(cache_key)
+        if pdf_bytes is None:
+            try:
+                async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+                    resp = await client.get(target_url, headers={"User-Agent": "MedInteli/1.0"})
+                    resp.raise_for_status()
+                    pdf_bytes = resp.content
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"Erro ao carregar PDF da internet: {exc}")
+            if len(pdf_bytes) <= material_renderer.MAX_SINGLE_CACHE_ITEM_BYTES:
+                material_renderer.put_cached_bytes(cache_key, pdf_bytes)
+
+        file_size = len(pdf_bytes)
+        start, end, is_partial = parse_range_header(range_header, file_size)
+        slice_bytes = pdf_bytes[start : end + 1] if file_size > 0 else b""
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(len(slice_bytes)),
+            "Content-Type": "application/pdf",
+            "Content-Disposition": 'inline; filename="simulado.pdf"',
+        }
+        status_code = 206 if is_partial else 200
+        if is_partial:
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        if is_head:
+            return Response(status_code=status_code, headers=headers)
+        return Response(content=slice_bytes, status_code=status_code, media_type="application/pdf", headers=headers)
+
+    if source == "local":
+        file_path = Path(sim.get("pdf_path", "").strip()).expanduser()
+        if not file_path.is_file():
+            raise HTTPException(status_code=404, detail=f"Arquivo local não encontrado: {file_path}")
+        file_size = file_path.stat().st_size
+        start, end, is_partial = parse_range_header(range_header, file_size)
+        content_length = (end - start) + 1 if file_size > 0 else 0
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(content_length),
+            "Content-Type": "application/pdf",
+        }
+        status_code = 206 if is_partial else 200
+        if is_partial:
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        if is_head:
+            return Response(status_code=status_code, headers=headers)
+        return StreamingResponse(
+            stream_local_file_range(file_path, start, end),
+            status_code=status_code,
+            media_type="application/pdf",
+            headers=headers,
+        )
+
+    if source == "telegram":
+        chat_id = sim.get("pdf_chat_id", "")
+        message_id = sim.get("pdf_message_id")
+        if not chat_id or not message_id:
+            raise HTTPException(status_code=400, detail="Ponteiro do Telegram incompleto.")
+        try:
+            _, _, file_size, _ = await telegram_manager.get_message_media_meta(
+                profile_id, chat_id, int(message_id)
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Erro ao consultar Telegram: {exc}")
+
+        start, end, is_partial = parse_range_header(range_header, file_size)
+        content_length = (end - start) + 1 if file_size > 0 else 0
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(content_length),
+            "Content-Type": "application/pdf",
+        }
+        status_code = 206 if is_partial else 200
+        if is_partial:
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        if is_head:
+            return Response(status_code=status_code, headers=headers)
+        return StreamingResponse(
+            telegram_manager.stream_range(profile_id, chat_id, int(message_id), start, end),
+            status_code=status_code,
+            media_type="application/pdf",
+            headers=headers,
+        )
+
+    raise HTTPException(status_code=400, detail=f"Fonte de PDF desconhecida: {source}")
+
+
+# ---------------------------------------------------------------------------
+# Study Agent (Agente de Estudos)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/agent/messages")
+async def api_agent_messages(
+    profile_id: int, lesson_id: int | None = Query(default=None)
+) -> list[dict[str, Any]]:
+    _require_profile(profile_id)
+    return db.list_chat_messages(profile_id, lesson_id=lesson_id)
+
+
+@app.post("/api/profiles/{profile_id}/agent/chat", response_model=schemas.AgentChatResponse)
+async def api_agent_chat(profile_id: int, payload: schemas.AgentChatRequest) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return await agent_service.chat_with_agent(
+        profile_id=profile_id,
+        message=payload.message,
+        lesson_id=payload.lesson_id,
+        pdf_excerpt=payload.pdf_excerpt,
+        reset_conversation=payload.reset_conversation,
+    )
+
+
+@app.delete("/api/profiles/{profile_id}/agent/messages")
+async def api_agent_clear(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    deleted = db.clear_chat_messages(profile_id)
+    return {"cleared": deleted}

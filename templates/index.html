@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MedInteli — Plataforma Pessoal de Estudos</title>
+  <link rel="stylesheet" href="/static/css/style.css?v=20261218c" />
+  <!-- PDF.js for on-demand range-loading of large PDFs -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+</head>
+<body>
+  <!-- Profile Selector Gate -->
+  <div id="profile-gate" class="profile-gate">
+    <div class="gate-container">
+      <div class="gate-header">
+        <div class="brand-badge">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4.8 2.3A.3.3 0 1 0 5 2H4a2 2 0 0 0-2 2v5a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6V4a2 2 0 0 0-2-2h-1a.2.2 0 1 0 .3.3"/><path d="M8 15v1a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6v-4"/><circle cx="20" cy="10" r="2"/></svg>
+          <span>MedInteli</span>
+        </div>
+        <h1>Quem está estudando agora?</h1>
+        <p>Cada perfil tem seus próprios cursos importados do Telegram, progresso salvo, cronograma sob demanda e Agente de Estudos.</p>
+      </div>
+      <div id="gate-profiles-grid" class="profiles-grid"></div>
+      <div class="gate-actions row gap-sm wrap" style="justify-content:center;">
+        <button id="btn-gate-new-profile" class="btn btn-primary btn-lg">+ Criar Novo Perfil</button>
+        <button id="btn-gate-theme" class="btn btn-ghost btn-lg">Tema Claro</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Application Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <span class="brand-icon-box">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4.8 2.3A.3.3 0 1 0 5 2H4a2 2 0 0 0-2 2v5a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6V4a2 2 0 0 0-2-2h-1a.2.2 0 1 0 .3.3"/><path d="M8 15v1a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6v-4"/><circle cx="20" cy="10" r="2"/></svg>
+          </span>
+          <div>
+            <strong>MedInteli</strong>
+            <small id="sidebar-server-origin">Servidor local</small>
+          </div>
+        </div>
+
+        <button id="btn-switch-profile" class="profile-chip" title="Trocar perfil">
+          <span id="sidebar-profile-avatar" class="profile-avatar"></span>
+          <div class="profile-chip-text">
+            <strong id="sidebar-profile-name">Perfil</strong>
+            <small id="sidebar-profile-goal">Trocar perfil</small>
+          </div>
+          <span class="chevron">⇄</span>
+        </button>
+
+        <nav class="nav-menu">
+          <button class="nav-item active" data-view="dashboard">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+            <span>Hoje &amp; Resumo</span>
+          </button>
+          <button class="nav-item" data-view="courses">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+            <span>Meus Cursos</span>
+          </button>
+          <button class="nav-item" data-view="schedule">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>
+            <span>Cronograma</span>
+          </button>
+          <button class="nav-item" data-view="reviews">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+            <span>Revisão</span>
+            <span id="nav-reviews-badge" class="nav-badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-view="simulados">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><path d="M10 2h4"/></svg>
+            <span>Simulados</span>
+          </button>
+          <button class="nav-item" data-view="telegram">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+            <span>Telegram (Nuvem)</span>
+          </button>
+          <button class="nav-item" data-view="agent">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
+            <span>Agente de Estudos</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-bottom">
+        <div class="ram-pill" id="sidebar-ram-pill" title="Consumo de RAM do servidor local MedInteli">
+          <small id="sidebar-ram-text" class="muted">RAM: —</small>
+          <button type="button" id="btn-cleanup-ram" class="btn btn-xs btn-ghost" style="padding:2px 7px;font-size:0.72rem;">Liberar</button>
+        </div>
+        <button id="btn-toggle-theme" class="btn btn-ghost btn-block">Tema Claro (Sálvia/Lima)</button>
+        <button id="btn-profile-settings" class="btn btn-ghost btn-block">Configurações do Perfil</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <!-- VIEW: DASHBOARD -->
+      <section id="view-dashboard" class="view active">
+        <header class="view-header">
+          <div>
+            <h1 id="dash-greeting">Olá!</h1>
+            <p id="dash-subtitle" class="muted">Seu resumo de estudos de hoje com base nos seus cursos importados.</p>
+          </div>
+          <div class="header-actions wrap">
+            <button id="btn-dash-telegram" class="btn btn-ghost">Importar do Telegram</button>
+            <button id="btn-dash-generate" class="btn btn-secondary">Gerar Cronograma</button>
+            <button id="btn-dash-ask-agent" class="btn btn-primary">Falar com Agente</button>
+          </div>
+        </header>
+
+        <div id="dash-empty-onboarding" class="onboarding-card hidden">
+          <h2>Conecte seu Telegram e monte sua estante de estudos</h2>
+          <p>Importe canais inteiros, tópicos de fórum ou aulas específicas do Telegram diretamente para <strong>Meus Cursos</strong> — sem ocupar seu HD e com progresso salvo automaticamente.</p>
+          <div class="row gap-sm wrap">
+            <button id="btn-onboard-telegram" class="btn btn-primary">Conectar Telegram e Importar</button>
+            <button id="btn-onboard-course" class="btn btn-secondary">+ Criar Curso Manual</button>
+            <button id="btn-onboard-demo" class="btn btn-ghost">Carregar Exemplo para Testar</button>
+          </div>
+        </div>
+
+        <div id="dash-overdue-banner" class="alert-banner hidden">
+          <div>
+            <strong>Atenção: você tem <span id="dash-overdue-count">0</span> atividade(s) atrasada(s).</strong>
+            <span>Reagende automaticamente respeitando sua rotina diária.</span>
+          </div>
+          <button id="btn-dash-reschedule" class="btn btn-warning">Reagendar Atrasadas</button>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <span class="stat-label">Hoje</span>
+            <strong id="stat-today">0 / 0</strong>
+            <small id="stat-today-min">0 min planejados</small>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Aulas Concluídas</span>
+            <strong id="stat-lessons">0 / 0</strong>
+            <small id="stat-lessons-pct">0% concluído</small>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Meus Cursos</span>
+            <strong id="stat-courses">0</strong>
+            <small id="stat-courses-tg">0 do Telegram</small>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Atrasadas</span>
+            <strong id="stat-overdue">0</strong>
+            <small>Itens pendentes anteriores</small>
+          </div>
+        </div>
+
+        <div class="dash-columns">
+          <div class="card">
+            <div class="card-header">
+              <h2>Plano de Hoje</h2>
+              <button class="btn btn-sm btn-ghost" data-goto="schedule">Ver tudo →</button>
+            </div>
+            <div id="dash-today-list" class="item-list"></div>
+          </div>
+
+          <div class="stack gap-md">
+            <div class="card">
+              <div class="card-header">
+                <h2>Continuar de Onde Parou</h2>
+              </div>
+              <div id="dash-recent-list" class="item-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Progresso em Meus Cursos</h2>
+                <button class="btn btn-sm btn-ghost" data-goto="courses">Ver cursos →</button>
+              </div>
+              <div id="dash-courses-progress" class="stack gap-sm"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: MEUS CURSOS -->
+      <section id="view-courses" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Meus Cursos</h1>
+            <p class="muted">Canais e tópicos importados do Telegram ficam salvos aqui. Você pode manter, sincronizar ou remover mantendo seu progresso guardado.</p>
+          </div>
+          <div class="header-actions wrap">
+            <button id="btn-courses-go-telegram" class="btn btn-primary">+ Importar do Telegram</button>
+            <button id="btn-new-course" class="btn btn-secondary">+ Curso Manual</button>
+          </div>
+        </header>
+
+        <div id="courses-grid" class="areas-grid"></div>
+
+        <!-- Selected Course Detail -->
+        <div id="course-detail-panel" class="area-detail hidden">
+          <div class="course-hero card">
+            <div class="row space-between align-center wrap gap-sm">
+              <div class="row gap-sm align-center">
+                <button id="btn-close-course-detail" class="btn btn-ghost btn-sm">← Meus Cursos</button>
+                <div>
+                  <div class="row gap-xs align-center wrap">
+                    <h2 id="detail-course-name" style="margin:0;">Curso</h2>
+                    <span id="detail-course-source" class="badge"></span>
+                  </div>
+                  <p id="detail-course-desc" class="muted" style="margin:3px 0 0;"></p>
+                </div>
+              </div>
+              <div class="row gap-xs wrap">
+                <button id="btn-course-sync" class="btn btn-primary btn-sm hidden">↻ Sincronizar</button>
+                <button id="btn-course-pair" class="btn btn-secondary btn-sm" title="Vincular PDFs automaticamente aos vídeos correspondentes">Parear PDFs</button>
+                <button id="btn-course-new-module" class="btn btn-ghost btn-sm">+ Módulo</button>
+                <button id="btn-course-new-lesson" class="btn btn-ghost btn-sm">+ Aula</button>
+                <button id="btn-course-edit" class="btn btn-ghost btn-sm">Editar</button>
+                <button id="btn-course-delete" class="btn btn-danger-ghost btn-sm">Remover</button>
+              </div>
+            </div>
+
+            <div class="course-hero-stats">
+              <div class="row space-between align-center wrap gap-sm" style="margin-bottom:8px;">
+                <div class="row gap-md wrap muted" style="font-size:0.86rem;">
+                  <strong id="detail-stat-progress" style="color:var(--text);">0 / 0 aulas</strong>
+                  <span id="detail-stat-duration">0h 00m de conteúdo</span>
+                  <span id="detail-stat-pdfs">0 PDFs anexados</span>
+                </div>
+                <strong id="detail-stat-pct" style="color:var(--accent-label);">0%</strong>
+              </div>
+              <div class="progress-bar" style="height:10px;">
+                <div id="detail-progress-fill" class="progress-fill" style="width:0%;"></div>
+              </div>
+            </div>
+
+            <div class="course-toolbar">
+              <input type="search" id="course-lesson-search" class="input input-sm" style="flex:1;min-width:200px;" placeholder="Buscar aula ou PDF..." />
+              <div class="row gap-xs wrap" id="course-filter-pills">
+                <button type="button" class="chip chip-sm active" data-lesson-filter="all">Todas</button>
+                <button type="button" class="chip chip-sm" data-lesson-filter="pending">Pendentes</button>
+                <button type="button" class="chip chip-sm" data-lesson-filter="done">Concluídas</button>
+                <button type="button" class="chip chip-sm" data-lesson-filter="pdf">Com PDF</button>
+              </div>
+              <div class="segmented">
+                <button type="button" class="seg-btn active" data-course-view="grid">Cards</button>
+                <button type="button" class="seg-btn" data-course-view="list">Lista</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="course-modules-container" class="stack gap-md" style="margin-top:16px;"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: SCHEDULE -->
+      <section id="view-schedule" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Cronograma Sob Demanda</h1>
+            <p class="muted">Adaptado ao tamanho dos seus cursos, incidência da prova e sua rotina real.</p>
+          </div>
+          <div class="header-actions wrap">
+            <button id="btn-sched-survey" class="btn btn-secondary">Personalizar Plano</button>
+            <button id="btn-sched-reschedule" class="btn btn-ghost">↻ Reagendar Atrasadas</button>
+            <button id="btn-sched-add-item" class="btn btn-ghost">+ Bloco Manual</button>
+            <button id="btn-sched-generate" class="btn btn-primary">Gerar Sob Demanda</button>
+          </div>
+        </header>
+
+        <div id="schedule-viability-panel" class="card hidden" style="margin-bottom:16px;"></div>
+
+        <div class="filter-bar">
+          <select id="sched-filter-course" class="input input-sm">
+            <option value="">Todos os Cursos</option>
+          </select>
+          <select id="sched-filter-status" class="input input-sm">
+            <option value="">Todos os Status</option>
+            <option value="pendente">Pendentes</option>
+            <option value="em_andamento">Em andamento</option>
+            <option value="concluida">Concluídas</option>
+          </select>
+          <button id="btn-sched-ask-agent" class="btn btn-sm btn-ghost">Adequar com Agente IA</button>
+        </div>
+
+        <div id="schedule-timeline" class="stack gap-md"></div>
+      </section>
+
+      <!-- VIEW: REVISÃO ESPAÇADA (CURVA DE EBBINGHAUS) -->
+      <section id="view-reviews" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Revisão Espaçada</h1>
+            <p class="muted">Baseada na Curva do Esquecimento e Retenção de Ebbinghaus: horas depois, 24h, 1 semana e 1 mês.</p>
+          </div>
+          <div class="header-actions">
+            <button id="btn-reviews-refresh" class="btn btn-ghost btn-sm">↻ Atualizar</button>
+          </div>
+        </header>
+
+        <div class="ebbinghaus-card card">
+          <div class="ebbinghaus-grid">
+            <div>
+              <h3 style="margin:0 0 6px;">Curva de Retenção de Ebbinghaus</h3>
+              <p class="muted" style="margin:0 0 14px;">Cada aula concluída gera automaticamente 4 ciclos de revisão para consolidar o conteúdo na memória de longo prazo.</p>
+              <div id="reviews-stage-cards" class="stage-stats-grid"></div>
+            </div>
+            <div class="ebbinghaus-chart">
+              <svg viewBox="0 0 360 155" class="ebbinghaus-svg" aria-label="Curva de Ebbinghaus">
+                <line x1="30" y1="130" x2="345" y2="130" stroke="currentColor" opacity="0.25" />
+                <line x1="30" y1="15" x2="30" y2="130" stroke="currentColor" opacity="0.25" />
+                <!-- Without review decay -->
+                <path d="M30 42 Q 95 105, 190 122 T 340 127" fill="none" stroke="#ef4444" stroke-width="2" stroke-dasharray="4 4" opacity="0.7" />
+                <!-- Review 1 (Horas) -->
+                <path d="M30 42 Q 55 20, 75 24 Q 115 62, 160 95" fill="none" stroke="#eab308" stroke-width="2.5" />
+                <!-- Review 2 (24h) -->
+                <path d="M75 24 Q 110 18, 138 22 Q 185 45, 245 78" fill="none" stroke="#10b981" stroke-width="2.5" />
+                <!-- Review 3 (1 sem) -->
+                <path d="M138 22 Q 182 18, 222 21 Q 275 38, 330 58" fill="none" stroke="#3b82f6" stroke-width="2.5" />
+                <!-- Review 4 (1 mes) -->
+                <path d="M222 21 Q 275 18, 338 22" fill="none" stroke="#8b5cf6" stroke-width="2.5" />
+                <circle cx="75" cy="24" r="4.5" fill="#eab308" />
+                <circle cx="138" cy="22" r="4.5" fill="#10b981" />
+                <circle cx="222" cy="21" r="4.5" fill="#3b82f6" />
+                <circle cx="320" cy="21" r="4.5" fill="#8b5cf6" />
+                <text x="58" y="146" font-size="10" fill="currentColor" opacity="0.75">Horas</text>
+                <text x="126" y="146" font-size="10" fill="currentColor" opacity="0.75">24h</text>
+                <text x="206" y="146" font-size="10" fill="currentColor" opacity="0.75">1 Sem</text>
+                <text x="304" y="146" font-size="10" fill="currentColor" opacity="0.75">1 Mês</text>
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="filter-bar" style="margin-top:16px;" id="reviews-filter-pills">
+          <button type="button" class="chip chip-sm active" data-rev-filter="due">Para Hoje &amp; Atrasadas</button>
+          <button type="button" class="chip chip-sm" data-rev-filter="simulado_errors">Erros de Simulado</button>
+          <button type="button" class="chip chip-sm" data-rev-filter="all">Todas Pendentes</button>
+          <button type="button" class="chip chip-sm" data-rev-filter="horas">Horas depois</button>
+          <button type="button" class="chip chip-sm" data-rev-filter="24h">24 horas</button>
+          <button type="button" class="chip chip-sm" data-rev-filter="1_semana">1 semana</button>
+          <button type="button" class="chip chip-sm" data-rev-filter="1_mes">1 mês</button>
+          <button type="button" class="chip chip-sm" data-rev-filter="done">Concluídas</button>
+        </div>
+
+        <div id="reviews-sim-errors-section" class="stack gap-sm" style="margin-bottom:16px;"></div>
+        <div id="reviews-list" class="stack gap-sm"></div>
+      </section>
+
+      <!-- VIEW: SIMULADOS -->
+      <section id="view-simulados" class="view">
+        <div id="simulados-home">
+          <header class="view-header">
+            <div>
+              <h1>Simulados</h1>
+              <p class="muted">Apenas simulados dos nichos ativos do seu perfil. Importe da Internet (URL), Telegram ou PC, faça cálculos no PDF e corrija ao finalizar.</p>
+            </div>
+            <div class="header-actions wrap">
+              <button id="btn-sim-import-url" class="btn btn-secondary">Importar da Internet (URL)</button>
+              <button id="btn-sim-import-tg" class="btn btn-ghost">Importar do Telegram</button>
+              <button id="btn-sim-new" class="btn btn-primary">+ Novo Simulado</button>
+            </div>
+          </header>
+
+          <div id="sim-niche-tabs" class="filter-bar" style="margin-bottom:14px;"></div>
+
+          <div class="card" style="margin-bottom:16px;">
+            <div class="card-header">
+              <h2>Memória de Tempo por Prova</h2>
+              <span id="sim-memory-subtitle" class="muted" style="font-size:0.82rem;">Filtrado pelas classificações do seu perfil</span>
+            </div>
+            <div id="sim-memory-grid" class="sim-memory-grid"></div>
+          </div>
+
+          <div id="simulados-grid" class="areas-grid"></div>
+
+          <div class="card" style="margin-top:18px;">
+            <div class="card-header">
+              <h2>Histórico Recente de Tentativas</h2>
+            </div>
+            <div id="sim-attempts-list" class="item-list"></div>
+          </div>
+        </div>
+
+        <!-- Simulado Interactive Runner -->
+        <div id="simulado-runner" class="hidden">
+          <header class="player-topbar sim-runner-bar">
+            <div class="row gap-sm align-center">
+              <button id="btn-sim-exit" class="btn btn-ghost btn-sm">← Sair do Simulado</button>
+              <div>
+                <div class="row gap-xs align-center wrap">
+                  <span id="sim-run-type" class="badge badge-success">ENEM</span>
+                  <span id="sim-run-color" class="badge">Cor: Única</span>
+                </div>
+                <h2 id="sim-run-title">Simulado</h2>
+              </div>
+            </div>
+            <div class="row gap-sm align-center wrap">
+              <div class="sim-timer-box" id="sim-timer-box">
+                <span class="muted" style="font-size:0.72rem;display:block;">Tempo restante</span>
+                <strong id="sim-timer-remaining">05:00:00</strong>
+                <small id="sim-timer-elapsed" class="muted">Decorrido: 00:00:00</small>
+              </div>
+              <button id="btn-sim-pause" class="btn btn-secondary btn-sm">Pausar</button>
+              <button id="btn-sim-finish" class="btn btn-primary btn-sm">Finalizar Prova</button>
+            </div>
+          </header>
+
+          <div class="sim-runner-workspace">
+            <div class="media-pane">
+              <div class="pane-label wrap gap-xs">
+                <div class="row gap-xs align-center">
+                  <button id="sim-pdf-prev" class="btn btn-xs btn-ghost">◀</button>
+                  <span class="pdf-page-info">
+                    Pág. <input id="sim-pdf-page-input" type="number" min="1" value="1" class="input-tiny" /> / <span id="sim-pdf-page-count">1</span>
+                  </span>
+                  <button id="sim-pdf-next" class="btn btn-xs btn-ghost">▶</button>
+                  <button id="sim-pdf-zoom-out" class="btn btn-xs btn-ghost">−</button>
+                  <button id="sim-pdf-zoom-in" class="btn btn-xs btn-ghost">+</button>
+                </div>
+                <div id="sim-pdf-annot-toolbar" class="pdf-annot-toolbar"></div>
+              </div>
+              <div id="sim-pdf-scroll" class="pdf-viewer-scroll">
+                <div id="sim-pdf-stage" class="pdf-stage">
+                  <canvas id="sim-pdf-canvas"></canvas>
+                  <canvas id="sim-pdf-annot-canvas" class="pdf-annot-canvas"></canvas>
+                </div>
+                <div id="sim-pdf-empty" class="empty-media hidden">
+                  <p>Nenhum PDF anexado a este simulado. Você pode usar o cartão-resposta e o cronômetro normalmente.</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="card sim-omr-pane">
+              <div class="card-header" style="margin-bottom:10px;">
+                <div>
+                  <h3 style="margin:0;">Cartão-Resposta</h3>
+                  <small id="sim-omr-stats" class="muted">0 / 90 marcadas</small>
+                </div>
+                <button id="btn-sim-save-now" class="btn btn-xs btn-ghost">Salvar</button>
+              </div>
+              <div id="sim-omr-grid" class="sim-omr-grid"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Correção de Simulado (Post-Exam Grading & Error Classification) -->
+        <div id="simulado-correction" class="hidden">
+          <header class="view-header">
+            <div class="row gap-sm align-center wrap">
+              <button id="btn-corr-back" class="btn btn-ghost btn-sm">← Voltar aos Simulados</button>
+              <div>
+                <div class="row gap-xs align-center wrap" style="margin-bottom:4px;">
+                  <span id="corr-exam-type" class="badge badge-success">ENEM</span>
+                  <span id="corr-exam-color" class="badge">Caderno: Única</span>
+                  <span id="corr-status-badge" class="badge badge-warning">Aguardando gabarito</span>
+                </div>
+                <h1 id="corr-title" style="margin:0;font-size:1.35rem;">Correção de Simulado</h1>
+              </div>
+            </div>
+            <div class="header-actions wrap">
+              <button id="btn-corr-go-reviews" class="btn btn-secondary btn-sm">Ver Blocos de Revisão</button>
+            </div>
+          </header>
+
+          <div id="corr-summary-bar" class="stats-grid" style="margin-bottom:16px;"></div>
+
+          <div class="card" id="corr-key-card" style="margin-bottom:16px;">
+            <div class="card-header">
+              <div>
+                <h2 style="margin:0;">Importar Gabarito Oficial</h2>
+                <small class="muted">Busque o gabarito de uma URL da internet, do Telegram, de um arquivo local ou cole manualmente.</small>
+              </div>
+              <div class="row gap-xs align-center">
+                <label class="muted" style="font-size:0.8rem;font-weight:600;">Cor da Prova:</label>
+                <select id="corr-color-select" class="input input-sm" style="width:auto;min-width:120px;"></select>
+              </div>
+            </div>
+
+            <div class="corr-source-tabs" id="corr-source-tabs">
+              <button type="button" class="chip chip-sm active" data-key-src="text">Colar / Digitar</button>
+              <button type="button" class="chip chip-sm" data-key-src="url">URL da Internet</button>
+              <button type="button" class="chip chip-sm" data-key-src="local">Arquivo Local (PC)</button>
+              <button type="button" class="chip chip-sm" data-key-src="telegram">Telegram</button>
+            </div>
+
+            <div id="corr-src-text" class="corr-src-panel">
+              <textarea id="corr-key-text" class="input" rows="3" placeholder="Ex: 1:A 2:C 3:B 4:E ... ou sequência direta ABCDEDCBA..."></textarea>
+            </div>
+            <div id="corr-src-url" class="corr-src-panel hidden">
+              <input type="url" id="corr-key-url" class="input" placeholder="https://.../gabarito-oficial.pdf ou link da página com gabarito" />
+            </div>
+            <div id="corr-src-local" class="corr-src-panel hidden">
+              <input type="text" id="corr-key-local" class="input" placeholder="/caminho/para/gabarito.pdf ou gabarito.txt" />
+            </div>
+            <div id="corr-src-telegram" class="corr-src-panel hidden">
+              <div class="row gap-xs wrap" style="margin-bottom:8px;">
+                <button type="button" id="btn-corr-tg-load" class="btn btn-xs btn-secondary">Carregar Canais do Telegram</button>
+                <select id="corr-tg-dialog" class="input input-sm hidden" style="flex:1;min-width:180px;"></select>
+                <select id="corr-tg-msg-sel" class="input input-sm hidden" style="flex:1;min-width:200px;"></select>
+              </div>
+              <div class="form-row-2">
+                <input type="text" id="corr-tg-chat-id" class="input input-sm" placeholder="Chat ID do Telegram" />
+                <input type="number" id="corr-tg-msg-id" class="input input-sm" placeholder="Message ID do arquivo/gabarito" />
+              </div>
+            </div>
+
+            <div class="row space-between align-center wrap gap-sm" style="margin-top:12px;">
+              <small class="muted">O gabarito oficial atualiza automaticamente o seu cartão-resposta marcado ao final da prova.</small>
+              <button type="button" id="btn-corr-apply-key" class="btn btn-primary btn-sm">Corrigir com este Gabarito</button>
+            </div>
+          </div>
+
+          <div class="card" id="corr-questions-card" style="margin-bottom:16px;">
+            <div class="card-header">
+              <h2 style="margin:0;">Mapa do Gabarito (Certas × Erradas)</h2>
+              <div class="row gap-xs wrap" id="corr-q-filters">
+                <button type="button" class="chip chip-sm active" data-q-filter="all">Todas</button>
+                <button type="button" class="chip chip-sm" data-q-filter="errada">Erradas</button>
+                <button type="button" class="chip chip-sm" data-q-filter="certa">Certas</button>
+                <button type="button" class="chip chip-sm" data-q-filter="em_branco">Em branco</button>
+              </div>
+            </div>
+            <div id="corr-q-grid" class="corr-q-grid"></div>
+          </div>
+
+          <div class="card" id="corr-errors-card">
+            <div class="card-header">
+              <div>
+                <h2 style="margin:0;">Classificação das Questões Erradas &amp; Táticas Anti-Erro</h2>
+                <small class="muted">Classifique cada erro por matéria, motivo e prioridade para inserir em blocos de revisão com tática específica.</small>
+              </div>
+              <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;">
+                <input type="checkbox" id="corr-add-schedule" checked /> Inserir blocos no Cronograma
+              </label>
+            </div>
+            <div id="corr-errors-list" class="stack gap-sm"></div>
+            <div id="corr-errors-footer" class="row space-between align-center wrap gap-sm hidden" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+              <small class="muted">Prioridade Alta entra para revisão hoje • Média em 24h • Baixa em 7 dias.</small>
+              <button type="button" id="btn-corr-save-errors" class="btn btn-primary">Salvar Classificação e Enviar para Blocos de Revisão</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: TELEGRAM -->
+      <section id="view-telegram" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Telegram (Nuvem)</h1>
+            <p class="muted">Importe canais inteiros, tópicos como cursos ou selecione aulas específicas. Tudo fica salvo em Meus Cursos sem ocupar o HD.</p>
+          </div>
+          <div id="tg-header-actions" class="header-actions"></div>
+        </header>
+
+        <div id="tg-status-card" class="card"></div>
+
+        <!-- Auth Form -->
+        <div id="tg-auth-box" class="card hidden" style="margin-top: 14px;">
+          <h2>Conectar Conta do Telegram</h2>
+          <p class="muted">
+            1. Acesse <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> → <strong>API development tools</strong> para obter seu <code>API_ID</code> e <code>API_HASH</code> gratuitos.<br/>
+            2. Informe abaixo com seu telefone. A sessão fica salva apenas no seu PC, isolada para este perfil.
+          </p>
+          <form id="form-tg-start" class="form-grid">
+            <div class="form-row-2">
+              <label>API ID
+                <input type="text" id="tg-api-id" class="input" placeholder="Ex: 12345678" />
+              </label>
+              <label>API Hash
+                <input type="password" id="tg-api-hash" class="input" placeholder="Hash de my.telegram.org" />
+              </label>
+            </div>
+            <label>Telefone (com DDI)
+              <input type="text" id="tg-phone" class="input" placeholder="+5511999999999" required />
+            </label>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Enviar Código no Telegram</button>
+            </div>
+          </form>
+
+          <form id="form-tg-verify" class="form-grid hidden" style="margin-top: 16px;">
+            <div class="form-row-2">
+              <label>Código recebido no Telegram
+                <input type="text" id="tg-code" class="input" placeholder="12345" required />
+              </label>
+              <label>Senha 2FA (se sua conta tiver)
+                <input type="password" id="tg-2fa" class="input" placeholder="Opcional" />
+              </label>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Validar e Conectar</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Curadoria Browser -->
+        <div id="tg-browser" class="tg-browser hidden">
+          <div class="card tg-dialogs-pane">
+            <div class="card-header" style="margin-bottom:10px;">
+              <div>
+                <h3 style="margin:0;">Canais &amp; Grupos</h3>
+                <small id="tg-dialogs-count" class="muted" style="font-size:0.76rem;"></small>
+              </div>
+              <button id="btn-tg-refresh-dialogs" class="btn btn-xs btn-ghost" title="Recarregar">↻</button>
+            </div>
+            <input type="search" id="tg-dialog-search" class="input input-sm" style="width:100%;" placeholder="Buscar canal ou grupo..." />
+            <div class="tg-dialog-filters" id="tg-dialog-filters">
+              <button type="button" class="tg-filter-pill active" data-tg-filter="all">Todos</button>
+              <button type="button" class="tg-filter-pill" data-tg-filter="forum">Fóruns</button>
+              <button type="button" class="tg-filter-pill" data-tg-filter="canal">Canais</button>
+              <button type="button" class="tg-filter-pill" data-tg-filter="saved">Salvos</button>
+            </div>
+            <div id="tg-dialogs-list" class="tg-list"></div>
+          </div>
+
+          <div class="card tg-media-pane">
+            <div id="tg-empty-selection" class="tg-empty-state">
+              <div class="tg-empty-icon">
+                <svg class="icon-svg" style="width:28px;height:28px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+              </div>
+              <h3>Escolha um canal ou grupo ao lado</h3>
+              <p class="muted">Grupos com <strong>Fórum</strong> abrirão seus tópicos em cards organizados para você importar como cursos em 1 clique.</p>
+            </div>
+
+            <div id="tg-active-content" class="hidden">
+              <div class="tg-source-hero">
+                <div>
+                  <div class="row gap-xs align-center wrap">
+                    <h2 id="tg-selected-dialog-name" style="margin:0;font-size:1.2rem;">Canal</h2>
+                  </div>
+                  <div id="tg-source-status-line" class="muted" style="margin-top:4px;font-size:0.86rem;"></div>
+                </div>
+                <div id="tg-quick-import-actions" class="row gap-xs wrap"></div>
+              </div>
+
+              <div id="tg-topics-section" class="tg-topics-section hidden">
+                <div class="row space-between align-center wrap gap-sm" style="margin-bottom:10px;">
+                  <div class="row gap-sm align-center">
+                    <strong style="font-size:0.94rem;">Tópicos do Fórum</strong>
+                    <span id="tg-topics-count" class="badge">0 tópicos</span>
+                  </div>
+                  <div class="row gap-xs align-center wrap">
+                    <input type="search" id="tg-topic-search" class="input input-sm" style="min-width:190px;" placeholder="Filtrar tópico..." />
+                    <button type="button" id="btn-tg-toggle-topics" class="btn btn-xs btn-ghost">Recolher</button>
+                  </div>
+                </div>
+                <div id="tg-topics-bar" class="tg-topics-grid"></div>
+              </div>
+
+              <div id="tg-import-bar" class="tg-import-bar hidden">
+                <button id="btn-tg-select-all" type="button" class="btn btn-xs btn-ghost">Selecionar todos</button>
+                <select id="tg-target-course" class="input input-sm"></select>
+                <select id="tg-target-module" class="input input-sm">
+                  <option value="">Sem módulo</option>
+                </select>
+                <button id="btn-tg-import-selected" class="btn btn-primary btn-sm">
+                  Importar Selecionados (<span id="tg-selected-count">0</span>)
+                </button>
+              </div>
+
+              <div id="tg-media-list" class="item-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: STUDY AGENT -->
+      <section id="view-agent" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Agente de Estudos</h1>
+            <p class="muted">Tire dúvidas, organize cursos importados do Telegram em módulos ou adapte seu cronograma sob demanda.</p>
+          </div>
+          <div class="header-actions wrap">
+            <span id="agent-key-badge" class="badge"></span>
+            <button id="btn-agent-clear" class="btn btn-ghost btn-sm">Limpar Histórico</button>
+          </div>
+        </header>
+
+        <div class="agent-quick-prompts">
+          <button class="chip" data-prompt="Analise meus cursos e aulas pendentes e monte um cronograma sob demanda equilibrado para minha rotina.">Montar cronograma sob demanda</button>
+          <button class="chip" data-prompt="Verifique se tenho aulas atrasadas e reagende de forma realista.">Reagendar atrasadas</button>
+          <button class="chip" data-prompt="Analise os cursos importados do Telegram e organize as aulas em módulos lógicos.">Organizar cursos em módulos</button>
+          <button class="chip" data-prompt="Crie um plano de revisão espaçada para os meus cursos ativos.">Plano de revisão</button>
+        </div>
+
+        <div id="agent-chat-log" class="chat-log"></div>
+
+        <form id="form-agent-chat" class="chat-composer">
+          <textarea id="agent-input" class="input" rows="2" placeholder="Ex: Só consigo estudar 1h30 seg/qua/sex essa semana, adapta meu cronograma dos cursos importados..."></textarea>
+          <button type="submit" id="btn-agent-send" class="btn btn-primary">Enviar</button>
+        </form>
+      </section>
+
+      <!-- VIEW: STUDY PLAYER (MODERN MEDINTELI STYLE) -->
+      <section id="view-player" class="view">
+        <header class="player-topbar player-topbar-styled">
+          <div class="row gap-sm align-center">
+            <button id="btn-player-back" class="btn btn-ghost btn-sm">← Voltar</button>
+            <div>
+              <div class="row gap-xs align-center wrap">
+                <span id="player-course-badge" class="badge badge-success">Curso</span>
+                <span id="player-lesson-index" class="muted" style="font-size:0.78rem;"></span>
+              </div>
+              <h2 id="player-lesson-title">Aula</h2>
+            </div>
+          </div>
+          <div class="row gap-xs wrap align-center">
+            <div class="segmented">
+              <button class="seg-btn active" data-layout="video">Vídeo + Descrição</button>
+              <button class="seg-btn" data-layout="split">Tela Dividida</button>
+              <button class="seg-btn" data-layout="pdf">Só Material</button>
+            </div>
+            <button id="btn-player-complete" class="btn btn-secondary btn-sm">Marcar Concluída</button>
+            <button id="btn-player-agent-drawer" class="btn btn-primary btn-sm">Agente da Aula</button>
+          </div>
+        </header>
+
+        <div id="player-workspace" class="player-workspace layout-video">
+          <!-- Video Pane -->
+          <div id="pane-video" class="media-pane player-video-card">
+            <div class="pane-label">
+              <span>Vídeo da Aula</span>
+              <small id="video-save-status" class="muted"></small>
+            </div>
+            <div id="video-wrapper" class="video-wrapper">
+              <video id="lesson-video" controls preload="metadata"></video>
+              <div id="video-empty" class="empty-media hidden">
+                <p>Nenhum vídeo vinculado a esta aula.</p>
+                <button id="btn-player-edit-lesson" class="btn btn-sm btn-secondary">Vincular Vídeo ou PDF</button>
+              </div>
+            </div>
+            <!-- MedInteli Video Quick Controls (-15s / +15s / Speed) -->
+            <div class="video-controls-bar">
+              <div class="row gap-xs align-center wrap">
+                <button type="button" id="btn-video-back15" class="btn btn-xs btn-secondary" title="Voltar 15 segundos (tecla J)">↺ -15s</button>
+                <button type="button" id="btn-video-fwd15" class="btn btn-xs btn-secondary" title="Avançar 15 segundos (tecla L)">+15s ↻</button>
+                <select id="video-speed-select" class="input-speed" title="Velocidade de reprodução">
+                  <option value="0.75">0.75x</option>
+                  <option value="1" selected>1.0x</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                  <option value="1.75">1.75x</option>
+                  <option value="2">2.0x</option>
+                </select>
+              </div>
+              <small class="muted" style="font-size:0.76rem;">Atalhos: J (-15s) • L (+15s)</small>
+            </div>
+          </div>
+
+          <!-- Universal Material Pane (PDF, DOCX, PPTX slides, TXT, Images + Writing Tools) -->
+          <div id="pane-pdf" class="media-pane">
+            <div class="pane-label wrap gap-xs">
+              <div class="row gap-xs align-center">
+                <span id="material-pane-title">Material da Aula</span>
+                <div id="pdf-controls" class="row gap-xs align-center hidden">
+                  <button id="pdf-prev" class="btn btn-xs btn-ghost">◀</button>
+                  <span class="pdf-page-info">
+                    Pág. <input id="pdf-page-input" type="number" min="1" value="1" class="input-tiny" /> / <span id="pdf-page-count">1</span>
+                  </span>
+                  <button id="pdf-next" class="btn btn-xs btn-ghost">▶</button>
+                  <button id="pdf-zoom-out" class="btn btn-xs btn-ghost">−</button>
+                  <button id="pdf-zoom-in" class="btn btn-xs btn-ghost">+</button>
+                </div>
+              </div>
+              <div id="lesson-pdf-annot-toolbar" class="pdf-annot-toolbar hidden"></div>
+            </div>
+            <div id="pdf-viewer-scroll" class="pdf-viewer-scroll">
+              <div id="lesson-pdf-stage" class="pdf-stage">
+                <canvas id="pdf-canvas"></canvas>
+                <canvas id="pdf-annot-canvas" class="pdf-annot-canvas"></canvas>
+              </div>
+              <div id="material-rich-viewer" class="material-rich-viewer hidden"></div>
+              <div id="pdf-empty" class="empty-media hidden">
+                <p>Nenhum material vinculado a esta aula.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Universal Lesson Navigation Bar (works for Video, Split, and PDF/Material-only lessons) -->
+        <div id="player-lesson-nav" class="player-lesson-nav">
+          <button type="button" id="btn-player-prev-lesson" class="btn btn-sm btn-ghost hidden">← Aula Anterior</button>
+          <span id="player-nav-hint" class="muted" style="font-size:0.82rem;"></span>
+          <button type="button" id="btn-player-next-lesson" class="btn btn-sm btn-primary hidden">Avançar para Próxima Parte →</button>
+        </div>
+
+        <!-- Video Description + Attached PDF Material -->
+        <div id="video-description-card" class="video-description-card">
+          <div class="row space-between align-center wrap gap-sm" style="margin-bottom:8px;">
+            <div class="row gap-sm align-center wrap">
+              <strong>Descrição da Aula &amp; Material Complementar</strong>
+              <span id="player-duration-badge" class="badge"></span>
+            </div>
+            <button id="btn-player-edit-desc" class="btn btn-xs btn-ghost">Editar / Vincular PDF</button>
+          </div>
+          <p id="player-lesson-desc" class="muted" style="margin:0 0 12px;"></p>
+          <div id="player-pdf-attachment"></div>
+        </div>
+
+        <!-- Notes Strip -->
+        <div class="notes-strip">
+          <div class="row space-between align-center">
+            <strong>Minhas Anotações da Aula</strong>
+            <small id="notes-save-status" class="muted">Salvo automaticamente</small>
+          </div>
+          <textarea id="lesson-notes" class="input" rows="3" placeholder="Escreva seus resumos, dúvidas ou pontos-chave desta aula..."></textarea>
+        </div>
+
+        <!-- Lesson Agent Slide-over Drawer -->
+        <aside id="lesson-agent-drawer" class="agent-drawer hidden">
+          <div class="card-header">
+            <div>
+              <strong>Agente nesta Aula</strong>
+              <small class="muted block">Lê o contexto da aula e a página atual do PDF</small>
+            </div>
+            <button id="btn-close-drawer" class="btn btn-xs btn-ghost">✕</button>
+          </div>
+          <div class="agent-quick-prompts compact">
+            <button class="chip chip-sm" data-drawer-prompt="Resuma os pontos principais desta aula e da página atual do PDF.">Resumir página</button>
+            <button class="chip chip-sm" data-drawer-prompt="Crie 3 questões de revisão sobre este assunto para eu testar meu entendimento.">3 Questões</button>
+          </div>
+          <div id="drawer-chat-log" class="chat-log compact"></div>
+          <form id="form-drawer-chat" class="chat-composer compact">
+            <input id="drawer-agent-input" type="text" class="input input-sm" placeholder="Tire sua dúvida sobre a aula..." />
+            <button type="submit" class="btn btn-primary btn-sm">Enviar</button>
+          </form>
+        </aside>
+      </section>
+    </main>
+  </div>
+
+  <!-- Generic Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="modal-title">Modal</h3>
+        <button id="modal-close" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/static/js/app.js?v=20261218c"></script>
+  <script src="/static/js/extras.js?v=20261218c"></script>
+</body>
+</html>
