@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MedInteli — Plataforma Pessoal de Estudos</title>
-  <link rel="stylesheet" href="/static/css/style.css?v=20261218c" />
+  <link rel="stylesheet" href="/static/css/style.css?v=20261218e" />
   <!-- PDF.js for on-demand range-loading of large PDFs -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
 </head>
@@ -287,10 +287,13 @@
       <section id="view-reviews" class="view">
         <header class="view-header">
           <div>
-            <h1>Revisão Espaçada</h1>
-            <p class="muted">Baseada na Curva do Esquecimento e Retenção de Ebbinghaus: horas depois, 24h, 1 semana e 1 mês.</p>
+            <h1>Revisão Espaçada &amp; Flashcards</h1>
+            <p class="muted">Curva de Ebbinghaus (horas, 24h, 1 semana, 1 mês), Flashcards gerados dos seus PDFs/aulas e erros de simulado.</p>
           </div>
-          <div class="header-actions">
+          <div class="header-actions wrap">
+            <button id="btn-fc-study" class="btn btn-primary btn-sm">Estudar Flashcards</button>
+            <button id="btn-fc-generate" class="btn btn-secondary btn-sm">Gerar Flashcards (PDF / Aula)</button>
+            <button id="btn-fc-new" class="btn btn-ghost btn-sm">+ Flashcard Manual</button>
             <button id="btn-reviews-refresh" class="btn btn-ghost btn-sm">↻ Atualizar</button>
           </div>
         </header>
@@ -331,6 +334,7 @@
 
         <div class="filter-bar" style="margin-top:16px;" id="reviews-filter-pills">
           <button type="button" class="chip chip-sm active" data-rev-filter="due">Para Hoje &amp; Atrasadas</button>
+          <button type="button" class="chip chip-sm" data-rev-filter="flashcards">Flashcards</button>
           <button type="button" class="chip chip-sm" data-rev-filter="simulado_errors">Erros de Simulado</button>
           <button type="button" class="chip chip-sm" data-rev-filter="all">Todas Pendentes</button>
           <button type="button" class="chip chip-sm" data-rev-filter="horas">Horas depois</button>
@@ -340,6 +344,7 @@
           <button type="button" class="chip chip-sm" data-rev-filter="done">Concluídas</button>
         </div>
 
+        <div id="reviews-flashcards-section" class="stack gap-sm" style="margin-bottom:16px;"></div>
         <div id="reviews-sim-errors-section" class="stack gap-sm" style="margin-bottom:16px;"></div>
         <div id="reviews-list" class="stack gap-sm"></div>
       </section>
@@ -398,8 +403,8 @@
                 <strong id="sim-timer-remaining">05:00:00</strong>
                 <small id="sim-timer-elapsed" class="muted">Decorrido: 00:00:00</small>
               </div>
-              <button id="btn-sim-pause" class="btn btn-secondary btn-sm">Pausar</button>
-              <button id="btn-sim-finish" class="btn btn-primary btn-sm">Finalizar Prova</button>
+              <button id="btn-sim-pause" class="btn btn-primary btn-sm">▶ Iniciar Cronômetro</button>
+              <button id="btn-sim-finish" class="btn btn-secondary btn-sm">Finalizar Prova</button>
             </div>
           </header>
 
@@ -709,6 +714,7 @@
               <button class="seg-btn" data-layout="split">Tela Dividida</button>
               <button class="seg-btn" data-layout="pdf">Só Material</button>
             </div>
+            <button id="btn-player-flashcards" class="btn btn-secondary btn-sm">Flashcards</button>
             <button id="btn-player-complete" class="btn btn-secondary btn-sm">Marcar Concluída</button>
             <button id="btn-player-agent-drawer" class="btn btn-primary btn-sm">Agente da Aula</button>
           </div>
@@ -841,7 +847,7 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/js/app.js?v=20261218c"></script>
-  <script src="/static/js/extras.js?v=20261218c"></script>
+  <script src="/static/js/app.js?v=20261218h"></script>
+  <script src="/static/js/extras.js?v=20261218h"></script>
 </body>
 </html>

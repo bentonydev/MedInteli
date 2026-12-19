@@ -201,6 +201,34 @@ class ReviewCompleteRequest(BaseModel):
     rating: str = "medio"  # 'facil' | 'medio' | 'dificil'
 
 
+class FlashcardCreateRequest(BaseModel):
+    course_id: Optional[int] = None
+    lesson_id: Optional[int] = None
+    front: str = Field(..., min_length=1, max_length=500)
+    back: str = Field(..., min_length=1, max_length=1500)
+    hint: str = ""
+    source_type: str = "manual"
+    source_label: str = ""
+
+
+class FlashcardUpdateRequest(BaseModel):
+    front: Optional[str] = Field(default=None, min_length=1, max_length=500)
+    back: Optional[str] = Field(default=None, min_length=1, max_length=1500)
+    hint: Optional[str] = None
+    due_date: Optional[str] = None
+
+
+class FlashcardGenerateRequest(BaseModel):
+    lesson_id: int
+    count: int = Field(default=8, ge=2, le=15)
+    focus_notes: str = ""
+    prefer_source: str = "auto"  # 'auto' | 'pdf' | 'aula'
+
+
+class FlashcardReviewRequest(BaseModel):
+    rating: str = "medio"  # 'errei' | 'dificil' | 'medio' | 'facil'
+
+
 class PdfAnnotationSaveRequest(BaseModel):
     strokes: list[dict[str, Any]] = Field(default_factory=list)
 

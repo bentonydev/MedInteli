@@ -310,6 +310,26 @@ def init_db() -> None:
                 UNIQUE(profile_id, attempt_id, question_num)
             );
             CREATE INDEX IF NOT EXISTS idx_sim_errors_profile ON simulado_error_reviews(profile_id, status, due_date);
+
+            CREATE TABLE IF NOT EXISTS flashcards (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                course_id INTEGER REFERENCES areas(id) ON DELETE CASCADE,
+                lesson_id INTEGER REFERENCES lessons(id) ON DELETE CASCADE,
+                front TEXT NOT NULL,
+                back TEXT NOT NULL,
+                hint TEXT NOT NULL DEFAULT '',
+                source_type TEXT NOT NULL DEFAULT 'aula', -- 'pdf' | 'aula' | 'manual'
+                source_label TEXT NOT NULL DEFAULT '',
+                ease_factor REAL NOT NULL DEFAULT 2.5,
+                interval_days INTEGER NOT NULL DEFAULT 0,
+                repetitions INTEGER NOT NULL DEFAULT 0,
+                due_date TEXT NOT NULL,
+                last_reviewed_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_flashcards_profile_due ON flashcards(profile_id, due_date);
+            CREATE INDEX IF NOT EXISTS idx_flashcards_lesson ON flashcards(profile_id, lesson_id);
             """
         )
         _ensure_column(conn, "simulados", "is_diagnostic", "INTEGER NOT NULL DEFAULT 0")
@@ -2043,7 +2063,8 @@ def list_spaced_reviews(
     query = """
         SELECT r.*, a.name AS course_name, a.color AS course_color,
                l.title AS lesson_title, l.pdf_source, l.pdf_title, l.video_source,
-               l.completed_at AS lesson_completed_at
+               l.completed_at AS lesson_completed_at,
+               (SELECT COUNT(*) FROM flashcards f WHERE f.profile_id = r.profile_id AND f.lesson_id = r.lesson_id) AS flashcards_count
         FROM spaced_reviews r
         JOIN areas a ON a.id = r.course_id
         JOIN lessons l ON l.id = r.lesson_id
@@ -2073,10 +2094,12 @@ def list_spaced_reviews(
     sim_errors_pending = [e for e in sim_errors if e["status"] == "pendente"]
     sim_errors_due = sum(1 for e in sim_errors_pending if e["due_date"] <= today_str)
     lesson_due_now = sum(1 for i in pending if i["due_date"] <= today_str)
+    flashcards = list_flashcards(profile_id)
+    flashcards_due = sum(1 for f in flashcards if f["due_date"] <= today_str)
 
     summary = {
         "today": today_str,
-        "due_now": lesson_due_now + sim_errors_due,
+        "due_now": lesson_due_now + sim_errors_due + flashcards_due,
         "lesson_due_now": lesson_due_now,
         "overdue": sum(1 for i in pending if i["due_date"] < today_str),
         "due_today": sum(1 for i in pending if i["due_date"] == today_str),
@@ -2088,8 +2111,10 @@ def list_spaced_reviews(
         "simulado_errors_total": len(sim_errors_pending),
         "simulado_errors_due": sim_errors_due,
         "simulado_errors_completed": sum(1 for e in sim_errors if e["status"] == "concluida"),
+        "flashcards_total": len(flashcards),
+        "flashcards_due": flashcards_due,
     }
-    return {"summary": summary, "items": items, "simulado_errors": sim_errors}
+    return {"summary": summary, "items": items, "simulado_errors": sim_errors, "flashcards": flashcards}
 
 
 def complete_spaced_review(
@@ -2696,6 +2721,218 @@ def list_simulado_attempts(
     return [_decode_attempt(r) for r in rows if r is not None]  # type: ignore[misc]
 
 
+# ---------------------------------------------------------------------------
+# Flashcards (Active Recall + Ebbinghaus Spaced Repetition)
+# ---------------------------------------------------------------------------
+
+
+def list_flashcards(
+    profile_id: int,
+    lesson_id: int | None = None,
+    course_id: int | None = None,
+    due_only: bool = False,
+) -> list[dict[str, Any]]:
+    today_str = datetime.now().date().isoformat()
+    query = """
+        SELECT f.*,
+               a.name AS course_name, a.color AS course_color,
+               l.title AS lesson_title
+        FROM flashcards f
+        LEFT JOIN areas a ON a.id = f.course_id
+        LEFT JOIN lessons l ON l.id = f.lesson_id
+        WHERE f.profile_id = ?
+    """
+    params: list[Any] = [profile_id]
+    if lesson_id is not None:
+        query += " AND f.lesson_id = ?"
+        params.append(int(lesson_id))
+    if course_id is not None:
+        query += " AND f.course_id = ?"
+        params.append(int(course_id))
+    if due_only:
+        query += " AND f.due_date <= ?"
+        params.append(today_str)
+    query += " ORDER BY CASE WHEN f.due_date <= ? THEN 0 ELSE 1 END, f.due_date ASC, f.id DESC"
+    params.append(today_str)
+
+    with get_conn() as conn:
+        rows = conn.execute(query, params).fetchall()
+    items = rows_to_dicts(rows)
+    for it in items:
+        it["is_due"] = it["due_date"] <= today_str
+        it["is_overdue"] = it["due_date"] < today_str
+    return items
+
+
+def create_flashcard(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    now_iso = utc_now()
+    today_str = datetime.now().date().isoformat()
+    course_id = data.get("course_id")
+    lesson_id = data.get("lesson_id")
+    if lesson_id and not course_id:
+        lesson = get_lesson(profile_id, int(lesson_id))
+        if lesson:
+            course_id = lesson["area_id"]
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO flashcards (
+                profile_id, course_id, lesson_id, front, back, hint,
+                source_type, source_label, ease_factor, interval_days,
+                repetitions, due_date, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, ?)
+            """,
+            (
+                profile_id,
+                int(course_id) if course_id else None,
+                int(lesson_id) if lesson_id else None,
+                str(data["front"]).strip(),
+                str(data["back"]).strip(),
+                str(data.get("hint") or "").strip(),
+                str(data.get("source_type") or "manual").strip(),
+                str(data.get("source_label") or "").strip(),
+                str(data.get("due_date") or today_str),
+                now_iso,
+            ),
+        )
+        card_id = int(cur.lastrowid)
+        row = conn.execute(
+            """
+            SELECT f.*, a.name AS course_name, a.color AS course_color, l.title AS lesson_title
+            FROM flashcards f
+            LEFT JOIN areas a ON a.id = f.course_id
+            LEFT JOIN lessons l ON l.id = f.lesson_id
+            WHERE f.id = ?
+            """,
+            (card_id,),
+        ).fetchone()
+    d = dict(row)
+    d["is_due"] = d["due_date"] <= today_str
+    d["is_overdue"] = d["due_date"] < today_str
+    return d
+
+
+def create_flashcards_bulk(profile_id: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Inserts generated flashcards while skipping exact duplicate fronts on the same lesson."""
+    created: list[dict[str, Any]] = []
+    seen_by_lesson: dict[int | None, set[str]] = {}
+    with get_conn() as conn:
+        existing_rows = conn.execute(
+            "SELECT lesson_id, front FROM flashcards WHERE profile_id = ?", (profile_id,)
+        ).fetchall()
+    for r in existing_rows:
+        seen_by_lesson.setdefault(r["lesson_id"], set()).add(_normalize_text(r["front"]))
+
+    for it in items:
+        front = str(it.get("front") or "").strip()
+        back = str(it.get("back") or "").strip()
+        if not front or not back:
+            continue
+        lid = int(it["lesson_id"]) if it.get("lesson_id") else None
+        norm_f = _normalize_text(front)
+        seen = seen_by_lesson.setdefault(lid, set())
+        if norm_f in seen:
+            continue
+        seen.add(norm_f)
+        created.append(create_flashcard(profile_id, it))
+    return created
+
+
+def update_flashcard(profile_id: int, card_id: int, data: dict[str, Any]) -> dict[str, Any] | None:
+    allowed = {"front", "back", "hint", "due_date"}
+    updates = {k: str(v).strip() for k, v in data.items() if k in allowed and v is not None}
+    with get_conn() as conn:
+        if updates:
+            set_clause = ", ".join(f"{k} = ?" for k in updates)
+            conn.execute(
+                f"UPDATE flashcards SET {set_clause} WHERE id = ? AND profile_id = ?",
+                list(updates.values()) + [card_id, profile_id],
+            )
+        row = conn.execute(
+            """
+            SELECT f.*, a.name AS course_name, a.color AS course_color, l.title AS lesson_title
+            FROM flashcards f
+            LEFT JOIN areas a ON a.id = f.course_id
+            LEFT JOIN lessons l ON l.id = f.lesson_id
+            WHERE f.id = ? AND f.profile_id = ?
+            """,
+            (card_id, profile_id),
+        ).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    today_str = datetime.now().date().isoformat()
+    d["is_due"] = d["due_date"] <= today_str
+    d["is_overdue"] = d["due_date"] < today_str
+    return d
+
+
+def delete_flashcard(profile_id: int, card_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM flashcards WHERE id = ? AND profile_id = ?", (card_id, profile_id)
+        )
+        return cur.rowcount > 0
+
+
+def review_flashcard(profile_id: int, card_id: int, rating: str = "medio") -> dict[str, Any] | None:
+    """Applies Ebbinghaus-aligned spaced repetition intervals to a flashcard."""
+    today = datetime.now().date()
+    now_iso = utc_now()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM flashcards WHERE id = ? AND profile_id = ?", (card_id, profile_id)
+        ).fetchone()
+        if not row:
+            return None
+        c = dict(row)
+        reps = int(c.get("repetitions") or 0)
+        ef = float(c.get("ease_factor") or 2.5)
+        r_low = (rating or "medio").strip().lower()
+
+        if r_low in ("errei", "dificil"):
+            reps = 0
+            interval = 1
+            ef = max(1.3, ef - 0.2)
+        elif r_low == "facil":
+            steps = [3, 14, 30, 60, 90]
+            interval = steps[min(reps, len(steps) - 1)]
+            reps += 1
+            ef = min(3.0, ef + 0.1)
+        else:
+            # 'medio' / 'bom' -> classic Ebbinghaus curve (1d -> 7d -> 15d -> 30d -> 60d)
+            steps = [1, 7, 15, 30, 60]
+            interval = steps[min(reps, len(steps) - 1)]
+            reps += 1
+
+        next_due = (today + timedelta(days=interval)).isoformat()
+        conn.execute(
+            """
+            UPDATE flashcards
+            SET ease_factor = ?, interval_days = ?, repetitions = ?, due_date = ?, last_reviewed_at = ?
+            WHERE id = ? AND profile_id = ?
+            """,
+            (round(ef, 2), interval, reps, next_due, now_iso, card_id, profile_id),
+        )
+        updated = conn.execute(
+            """
+            SELECT f.*, a.name AS course_name, a.color AS course_color, l.title AS lesson_title
+            FROM flashcards f
+            LEFT JOIN areas a ON a.id = f.course_id
+            LEFT JOIN lessons l ON l.id = f.lesson_id
+            WHERE f.id = ?
+            """,
+            (card_id,),
+        ).fetchone()
+    if not updated:
+        return None
+    d = dict(updated)
+    d["is_due"] = d["due_date"] <= today.isoformat()
+    d["is_overdue"] = d["due_date"] < today.isoformat()
+    return d
+
+
 def get_simulado_correction_details(
     profile_id: int, attempt_id: int
 ) -> dict[str, Any] | None:
@@ -2991,4 +3228,216 @@ def list_diagnostic_simulado_results(profile_id: int) -> list[dict[str, Any]]:
             (profile_id,),
         ).fetchall()
     return [_decode_attempt(r) for r in rows if r is not None]  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# Flashcards (Active Recall + Ebbinghaus Spaced Repetition)
+# ---------------------------------------------------------------------------
+
+
+def list_flashcards(
+    profile_id: int,
+    lesson_id: int | None = None,
+    course_id: int | None = None,
+    due_only: bool = False,
+) -> list[dict[str, Any]]:
+    today_str = datetime.now().date().isoformat()
+    query = """
+        SELECT f.*,
+               a.name AS course_name, a.color AS course_color,
+               l.title AS lesson_title
+        FROM flashcards f
+        LEFT JOIN areas a ON a.id = f.course_id
+        LEFT JOIN lessons l ON l.id = f.lesson_id
+        WHERE f.profile_id = ?
+    """
+    params: list[Any] = [profile_id]
+    if lesson_id is not None:
+        query += " AND f.lesson_id = ?"
+        params.append(int(lesson_id))
+    if course_id is not None:
+        query += " AND f.course_id = ?"
+        params.append(int(course_id))
+    if due_only:
+        query += " AND f.due_date <= ?"
+        params.append(today_str)
+    query += " ORDER BY CASE WHEN f.due_date <= ? THEN 0 ELSE 1 END, f.due_date ASC, f.id DESC"
+    params.append(today_str)
+
+    with get_conn() as conn:
+        rows = conn.execute(query, params).fetchall()
+    items = rows_to_dicts(rows)
+    for it in items:
+        it["is_due"] = it["due_date"] <= today_str
+        it["is_overdue"] = it["due_date"] < today_str
+    return items
+
+
+def create_flashcard(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    now_iso = utc_now()
+    today_str = datetime.now().date().isoformat()
+    course_id = data.get("course_id")
+    lesson_id = data.get("lesson_id")
+    if lesson_id and not course_id:
+        lesson = get_lesson(profile_id, int(lesson_id))
+        if lesson:
+            course_id = lesson["area_id"]
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO flashcards (
+                profile_id, course_id, lesson_id, front, back, hint,
+                source_type, source_label, ease_factor, interval_days,
+                repetitions, due_date, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, ?)
+            """,
+            (
+                profile_id,
+                int(course_id) if course_id else None,
+                int(lesson_id) if lesson_id else None,
+                str(data["front"]).strip(),
+                str(data["back"]).strip(),
+                str(data.get("hint") or "").strip(),
+                str(data.get("source_type") or "manual").strip(),
+                str(data.get("source_label") or "").strip(),
+                str(data.get("due_date") or today_str),
+                now_iso,
+            ),
+        )
+        card_id = int(cur.lastrowid)
+        row = conn.execute(
+            """
+            SELECT f.*, a.name AS course_name, a.color AS course_color, l.title AS lesson_title
+            FROM flashcards f
+            LEFT JOIN areas a ON a.id = f.course_id
+            LEFT JOIN lessons l ON l.id = f.lesson_id
+            WHERE f.id = ?
+            """,
+            (card_id,),
+        ).fetchone()
+    d = dict(row)
+    d["is_due"] = d["due_date"] <= today_str
+    d["is_overdue"] = d["due_date"] < today_str
+    return d
+
+
+def create_flashcards_bulk(profile_id: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Inserts generated flashcards while skipping exact duplicate fronts on the same lesson."""
+    created: list[dict[str, Any]] = []
+    seen_by_lesson: dict[int | None, set[str]] = {}
+    with get_conn() as conn:
+        existing_rows = conn.execute(
+            "SELECT lesson_id, front FROM flashcards WHERE profile_id = ?", (profile_id,)
+        ).fetchall()
+    for r in existing_rows:
+        seen_by_lesson.setdefault(r["lesson_id"], set()).add(_normalize_text(r["front"]))
+
+    for it in items:
+        front = str(it.get("front") or "").strip()
+        back = str(it.get("back") or "").strip()
+        if not front or not back:
+            continue
+        lid = int(it["lesson_id"]) if it.get("lesson_id") else None
+        norm_f = _normalize_text(front)
+        seen = seen_by_lesson.setdefault(lid, set())
+        if norm_f in seen:
+            continue
+        seen.add(norm_f)
+        created.append(create_flashcard(profile_id, it))
+    return created
+
+
+def update_flashcard(profile_id: int, card_id: int, data: dict[str, Any]) -> dict[str, Any] | None:
+    allowed = {"front", "back", "hint", "due_date"}
+    updates = {k: str(v).strip() for k, v in data.items() if k in allowed and v is not None}
+    with get_conn() as conn:
+        if updates:
+            set_clause = ", ".join(f"{k} = ?" for k in updates)
+            conn.execute(
+                f"UPDATE flashcards SET {set_clause} WHERE id = ? AND profile_id = ?",
+                list(updates.values()) + [card_id, profile_id],
+            )
+        row = conn.execute(
+            """
+            SELECT f.*, a.name AS course_name, a.color AS course_color, l.title AS lesson_title
+            FROM flashcards f
+            LEFT JOIN areas a ON a.id = f.course_id
+            LEFT JOIN lessons l ON l.id = f.lesson_id
+            WHERE f.id = ? AND f.profile_id = ?
+            """,
+            (card_id, profile_id),
+        ).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    today_str = datetime.now().date().isoformat()
+    d["is_due"] = d["due_date"] <= today_str
+    d["is_overdue"] = d["due_date"] < today_str
+    return d
+
+
+def delete_flashcard(profile_id: int, card_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM flashcards WHERE id = ? AND profile_id = ?", (card_id, profile_id)
+        )
+        return cur.rowcount > 0
+
+
+def review_flashcard(profile_id: int, card_id: int, rating: str = "medio") -> dict[str, Any] | None:
+    """Applies Ebbinghaus-aligned spaced repetition intervals to a flashcard."""
+    today = datetime.now().date()
+    now_iso = utc_now()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM flashcards WHERE id = ? AND profile_id = ?", (card_id, profile_id)
+        ).fetchone()
+        if not row:
+            return None
+        c = dict(row)
+        reps = int(c.get("repetitions") or 0)
+        ef = float(c.get("ease_factor") or 2.5)
+        r_low = (rating or "medio").strip().lower()
+
+        if r_low in ("errei", "dificil"):
+            reps = 0
+            interval = 1
+            ef = max(1.3, ef - 0.2)
+        elif r_low == "facil":
+            steps = [3, 14, 30, 60, 90]
+            interval = steps[min(reps, len(steps) - 1)]
+            reps += 1
+            ef = min(3.0, ef + 0.1)
+        else:
+            # 'medio' / 'bom' -> classic Ebbinghaus curve (1d -> 7d -> 15d -> 30d -> 60d)
+            steps = [1, 7, 15, 30, 60]
+            interval = steps[min(reps, len(steps) - 1)]
+            reps += 1
+
+        next_due = (today + timedelta(days=interval)).isoformat()
+        conn.execute(
+            """
+            UPDATE flashcards
+            SET ease_factor = ?, interval_days = ?, repetitions = ?, due_date = ?, last_reviewed_at = ?
+            WHERE id = ? AND profile_id = ?
+            """,
+            (round(ef, 2), interval, reps, next_due, now_iso, card_id, profile_id),
+        )
+        updated = conn.execute(
+            """
+            SELECT f.*, a.name AS course_name, a.color AS course_color, l.title AS lesson_title
+            FROM flashcards f
+            LEFT JOIN areas a ON a.id = f.course_id
+            LEFT JOIN lessons l ON l.id = f.lesson_id
+            WHERE f.id = ?
+            """,
+            (card_id,),
+        ).fetchone()
+    if not updated:
+        return None
+    d = dict(updated)
+    d["is_due"] = d["due_date"] <= today.isoformat()
+    d["is_overdue"] = d["due_date"] < today.isoformat()
+    return d
 

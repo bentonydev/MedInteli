@@ -852,3 +852,75 @@ def test_multi_niche_simulados_correction_and_error_review_blocks(client: TestCl
     sched_after = client.get(f"/api/profiles/{pid}/schedule").json()
     q2_sched = [s for s in sched_after if "Revisão ALTA • Q2" in s["title"]][0]
     assert q2_sched["status"] == "concluida"
+
+
+def test_flashcards_generation_from_material_and_spaced_review(client: TestClient, tmp_path: Path):
+    p = client.post("/api/profiles", json={"name": "Camila", "exam_categories": ["enem"]}).json()
+    pid = p["id"]
+    c = client.post(f"/api/profiles/{pid}/courses", json={"name": "Redação ENEM"}).json()
+
+    # Create a real DOCX study material with clear concepts
+    from docx import Document
+
+    mat_path = tmp_path / "aula_redacao_competencias.docx"
+    doc = Document()
+    doc.add_paragraph("Competência 1: Domínio da modalidade escrita formal da língua portuguesa.")
+    doc.add_paragraph("Competência 2: Compreender a proposta de redação e aplicar repertório sociocultural produtivo.")
+    doc.add_paragraph("Competência 3: Selecionar, relacionar, organizar e interpretar informações em defesa de um ponto de vista.")
+    doc.add_paragraph("Proposta de Intervenção: Deve conter 5 elementos obrigatórios — agente, ação, meio/modo, efeito e detalhamento.")
+    doc.save(str(mat_path))
+
+    lesson = client.post(
+        f"/api/profiles/{pid}/lessons",
+        json={
+            "area_id": c["id"],
+            "title": "AULA 2 - COMO LER UMA PROPOSTA DE REDAÇÃO",
+            "pdf_source": "local",
+            "pdf_path": str(mat_path),
+            "pdf_title": mat_path.name,
+        },
+    ).json()
+    # Mark lesson completed so Ebbinghaus reviews exist too
+    client.patch(f"/api/profiles/{pid}/lessons/{lesson['id']}", json={"completed": 1})
+
+    # Generate flashcards automatically from the attached lesson material (offline fallback without API key)
+    gen = client.post(
+        f"/api/profiles/{pid}/flashcards/generate",
+        json={"lesson_id": lesson["id"], "count": 6, "prefer_source": "auto"},
+    )
+    assert gen.status_code == 200
+    gdata = gen.json()
+    assert gdata["created_count"] >= 4
+    assert gdata["source_type"] == "pdf"
+    assert gdata["extracted_chars"] > 100
+    assert any("Competência 1" in fc["front"] or "Proposta de Intervenção" in fc["front"] for fc in gdata["flashcards"])
+
+    # Verify Reviews endpoint surfaces flashcards & per-lesson flashcards_count
+    revs = client.get(f"/api/profiles/{pid}/reviews").json()
+    assert revs["summary"]["flashcards_total"] == gdata["created_count"]
+    assert revs["summary"]["flashcards_due"] == gdata["created_count"]
+    assert revs["items"][0]["flashcards_count"] == gdata["created_count"]
+
+    # Review a flashcard -> 'medio' moves due_date to +1d, then +7d on second 'medio'
+    fc_id = gdata["flashcards"][0]["id"]
+    r1 = client.post(f"/api/profiles/{pid}/flashcards/{fc_id}/review", json={"rating": "medio"}).json()
+    assert r1["interval_days"] == 1
+    assert r1["repetitions"] == 1
+    r2 = client.post(f"/api/profiles/{pid}/flashcards/{fc_id}/review", json={"rating": "medio"}).json()
+    assert r2["interval_days"] == 7
+    assert r2["repetitions"] == 2
+
+    # Hard/missed resets to 1 day
+    r3 = client.post(f"/api/profiles/{pid}/flashcards/{fc_id}/review", json={"rating": "errei"}).json()
+    assert r3["interval_days"] == 1
+    assert r3["repetitions"] == 0
+
+    # Manual create, update, delete
+    manual = client.post(
+        f"/api/profiles/{pid}/flashcards",
+        json={"lesson_id": lesson["id"], "front": "Qual o tamanho ideal da introdução?", "back": "Entre 6 e 7 linhas com repertório e tese."},
+    ).json()
+    upd = client.patch(f"/api/profiles/{pid}/flashcards/{manual['id']}", json={"hint": "Estrutura ENEM"}).json()
+    assert upd["hint"] == "Estrutura ENEM"
+    deleted = client.delete(f"/api/profiles/{pid}/flashcards/{manual['id']}").json()
+    assert deleted["deleted"] is True

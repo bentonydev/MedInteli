@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import agent_service
 from app import database as db
+from app import flashcards_service
 from app import material_renderer
 from app import scheduler
 from app import schemas
@@ -916,6 +918,79 @@ async def api_complete_simulado_error_review(
 
 
 # ---------------------------------------------------------------------------
+# Flashcards (Active Recall from Lesson PDF/Material or Lesson Notes)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/flashcards")
+async def api_list_flashcards(
+    profile_id: int,
+    lesson_id: int | None = Query(default=None),
+    course_id: int | None = Query(default=None),
+    due_only: bool = Query(default=False),
+) -> list[dict[str, Any]]:
+    _require_profile(profile_id)
+    return db.list_flashcards(
+        profile_id, lesson_id=lesson_id, course_id=course_id, due_only=due_only
+    )
+
+
+@app.post("/api/profiles/{profile_id}/flashcards", status_code=201)
+async def api_create_flashcard(
+    profile_id: int, payload: schemas.FlashcardCreateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.create_flashcard(profile_id, payload.model_dump())
+
+
+@app.post("/api/profiles/{profile_id}/flashcards/generate")
+async def api_generate_flashcards(
+    profile_id: int, payload: schemas.FlashcardGenerateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return await flashcards_service.generate_flashcards_for_lesson(
+            profile_id=profile_id,
+            lesson_id=payload.lesson_id,
+            count=payload.count,
+            focus_notes=payload.focus_notes,
+            prefer_source=payload.prefer_source,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.patch("/api/profiles/{profile_id}/flashcards/{card_id}")
+async def api_update_flashcard(
+    profile_id: int, card_id: int, payload: schemas.FlashcardUpdateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.update_flashcard(profile_id, card_id, payload.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Flashcard não encontrado.")
+    return updated
+
+
+@app.delete("/api/profiles/{profile_id}/flashcards/{card_id}")
+async def api_delete_flashcard(profile_id: int, card_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_flashcard(profile_id, card_id):
+        raise HTTPException(status_code=404, detail="Flashcard não encontrado.")
+    return {"deleted": True}
+
+
+@app.post("/api/profiles/{profile_id}/flashcards/{card_id}/review")
+async def api_review_flashcard(
+    profile_id: int, card_id: int, payload: schemas.FlashcardReviewRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.review_flashcard(profile_id, card_id, rating=payload.rating)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Flashcard não encontrado.")
+    return updated
+
+
+# ---------------------------------------------------------------------------
 # PDF Annotations (Lessons & Simulados)
 # ---------------------------------------------------------------------------
 
@@ -950,6 +1025,78 @@ async def api_save_pdf_annotations(
 # ---------------------------------------------------------------------------
 # Simulados, Exam Time Memory & Correção de Simulado
 # ---------------------------------------------------------------------------
+
+
+SIMULADO_CACHE_DIR = BASE_DIR / "data" / "simulado_cache"
+
+
+def _simulado_cache_path(simulado_id: int) -> Path:
+    return SIMULADO_CACHE_DIR / f"sim_{int(simulado_id)}.pdf"
+
+
+def _normalize_remote_pdf_url(url: str) -> str:
+    """Converts common sharing links (e.g. Google Drive view links) to direct download URLs."""
+    u = (url or "").strip()
+    m = re.search(r"drive\.google\.com/file/d/([a-zA-Z0-9_-]+)", u)
+    if m:
+        return f"https://drive.google.com/uc?export=download&id={m.group(1)}"
+    return u
+
+
+async def _fetch_remote_url(url: str, timeout: float = 90.0, retries: int = 3) -> tuple[bytes, str]:
+    """
+    Fetches a remote PDF/answer-key URL with automatic retries for flaky exam portals
+    (e.g. download.inep.gov.br) and relaxed TLS fallback ONLY on CERTIFICATE_VERIFY_FAILED.
+    """
+    target = _normalize_remote_pdf_url(url)
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/pdf,text/html,application/xhtml+xml,*/*;q=0.8",
+        "Connection": "close",
+    }
+    http_timeout = httpx.Timeout(connect=20.0, read=timeout, write=20.0, pool=20.0)
+    verify_ssl = True
+    last_exc: Exception | None = None
+
+    for attempt in range(1, max(1, retries) + 1):
+        try:
+            async with httpx.AsyncClient(
+                follow_redirects=True,
+                timeout=http_timeout,
+                verify=verify_ssl,
+                http2=False,
+            ) as client:
+                resp = await client.get(target, headers=headers)
+                resp.raise_for_status()
+                return resp.content, (resp.headers.get("content-type") or "")
+        except httpx.HTTPStatusError:
+            raise
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
+            last_exc = exc
+            err_text = f"{exc} {repr(getattr(exc, '__cause__', ''))}".upper()
+            if verify_ssl and ("CERTIFICATE_VERIFY_FAILED" in err_text or "UNABLE TO GET LOCAL ISSUER" in err_text):
+                verify_ssl = False
+                # Retry immediately with relaxed TLS (ICP-Brasil / incomplete intermediate chain)
+                try:
+                    async with httpx.AsyncClient(
+                        follow_redirects=True,
+                        timeout=http_timeout,
+                        verify=False,
+                        http2=False,
+                    ) as client:
+                        resp = await client.get(target, headers=headers)
+                        resp.raise_for_status()
+                        return resp.content, (resp.headers.get("content-type") or "")
+                except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc2:
+                    last_exc = exc2
+            if attempt < retries:
+                await asyncio.sleep(0.6 * attempt)
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def _extract_text_from_pdf_bytes(raw: bytes) -> str:
@@ -1074,6 +1221,12 @@ async def api_delete_simulado(profile_id: int, simulado_id: int) -> dict[str, An
     _require_profile(profile_id)
     if not db.delete_simulado(profile_id, simulado_id):
         raise HTTPException(status_code=404, detail="Simulado não encontrado.")
+    cached = _simulado_cache_path(simulado_id)
+    if cached.is_file():
+        try:
+            cached.unlink()
+        except OSError:
+            pass
     return {"deleted": True}
 
 
@@ -1132,15 +1285,12 @@ async def api_import_simulado_answer_key(
         if not url.startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail="Informe uma URL válida iniciando com http:// ou https://.")
         try:
-            async with httpx.AsyncClient(follow_redirects=True, timeout=25.0) as client:
-                resp = await client.get(url, headers={"User-Agent": "MedInteli/1.0"})
-                resp.raise_for_status()
-                content = resp.content
-                ctype = (resp.headers.get("content-type") or "").lower()
-                if content[:4] == b"%PDF" or "application/pdf" in ctype or url.lower().endswith(".pdf"):
-                    raw_text = _extract_text_from_pdf_bytes(content)
-                else:
-                    raw_text = content.decode("utf-8", errors="ignore")
+            content, ctype_raw = await _fetch_remote_url(url, timeout=30.0)
+            ctype = ctype_raw.lower()
+            if content[:4] == b"%PDF" or "application/pdf" in ctype or url.lower().endswith(".pdf"):
+                raw_text = _extract_text_from_pdf_bytes(content)
+            else:
+                raw_text = content.decode("utf-8", errors="ignore")
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Não foi possível baixar o gabarito da URL: {exc}")
     elif source == "local":
@@ -1234,25 +1384,35 @@ async def api_stream_simulado_pdf(
         target_url = sim.get("pdf_path", "").strip()
         if not target_url.startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail="URL de PDF inválida (use http:// ou https://).")
-        cache_key = f"sim-url:{simulado_id}:{target_url}"
-        pdf_bytes = material_renderer.get_cached_bytes(cache_key)
-        if pdf_bytes is None:
+        disk_cache = _simulado_cache_path(simulado_id)
+        if not disk_cache.is_file() or disk_cache.stat().st_size < 100:
             try:
-                async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
-                    resp = await client.get(target_url, headers={"User-Agent": "MedInteli/1.0"})
-                    resp.raise_for_status()
-                    pdf_bytes = resp.content
+                pdf_bytes, ctype_raw = await _fetch_remote_url(target_url, timeout=90.0, retries=3)
+            except httpx.HTTPStatusError as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"O servidor da prova retornou erro HTTP {exc.response.status_code} para essa URL.",
+                )
             except Exception as exc:
-                raise HTTPException(status_code=502, detail=f"Erro ao carregar PDF da internet: {exc}")
-            if len(pdf_bytes) <= material_renderer.MAX_SINGLE_CACHE_ITEM_BYTES:
-                material_renderer.put_cached_bytes(cache_key, pdf_bytes)
+                err_msg = str(exc).strip() or type(exc).__name__
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Servidor da prova instável ou sem resposta ({err_msg}). Clique em 'Tentar novamente'.",
+                )
+            if pdf_bytes[:4] != b"%PDF" and "application/pdf" not in ctype_raw.lower():
+                raise HTTPException(
+                    status_code=400,
+                    detail="O link informado não retornou um arquivo PDF direto (retornou página HTML ou bloqueio). Use o link direto .pdf.",
+                )
+            SIMULADO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            disk_cache.write_bytes(pdf_bytes)
 
-        file_size = len(pdf_bytes)
+        file_size = disk_cache.stat().st_size
         start, end, is_partial = parse_range_header(range_header, file_size)
-        slice_bytes = pdf_bytes[start : end + 1] if file_size > 0 else b""
+        content_length = (end - start) + 1 if file_size > 0 else 0
         headers = {
             "Accept-Ranges": "bytes",
-            "Content-Length": str(len(slice_bytes)),
+            "Content-Length": str(content_length),
             "Content-Type": "application/pdf",
             "Content-Disposition": 'inline; filename="simulado.pdf"',
         }
@@ -1261,7 +1421,12 @@ async def api_stream_simulado_pdf(
             headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
         if is_head:
             return Response(status_code=status_code, headers=headers)
-        return Response(content=slice_bytes, status_code=status_code, media_type="application/pdf", headers=headers)
+        return StreamingResponse(
+            stream_local_file_range(disk_cache, start, end),
+            status_code=status_code,
+            media_type="application/pdf",
+            headers=headers,
+        )
 
     if source == "local":
         file_path = Path(sim.get("pdf_path", "").strip()).expanduser()

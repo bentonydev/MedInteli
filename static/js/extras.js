@@ -244,6 +244,7 @@ window.simPdfAnnotator = null;
 // ---------------------------------------------------------------------------
 
 let activeReviewFilter = "due";
+let cachedFlashcards = [];
 
 async function loadReviewsView() {
   if (!state.profile) return;
@@ -252,6 +253,8 @@ async function loadReviewsView() {
   const summary = data.summary || {};
   const items = data.items || [];
   const simErrors = data.simulado_errors || [];
+  const flashcards = data.flashcards || [];
+  cachedFlashcards = flashcards;
 
   updateReviewsNavBadge(summary.due_now || 0);
 
@@ -263,8 +266,155 @@ async function loadReviewsView() {
       <div class="stage-stat-box"><strong>${byStage["24h"] || 0}</strong><span>24 horas</span></div>
       <div class="stage-stat-box"><strong>${byStage["1_semana"] || 0}</strong><span>1 semana</span></div>
       <div class="stage-stat-box"><strong>${byStage["1_mes"] || 0}</strong><span>1 mês</span></div>
+      <div class="stage-stat-box"><strong>${summary.flashcards_due || 0}/${summary.flashcards_total || 0}</strong><span>Flashcards</span></div>
       <div class="stage-stat-box"><strong>${summary.simulado_errors_total || 0}</strong><span>Erros Simulado</span></div>
     `;
+  }
+
+  // Render Flashcards section (Deck banner on 'due'/'all', full interactive deck on 'flashcards')
+  const fcSec = document.getElementById("reviews-flashcards-section");
+  if (fcSec) {
+    const dueCards = flashcards.filter((f) => f.is_due);
+    if (activeReviewFilter === "flashcards") {
+      if (!flashcards.length) {
+        fcSec.innerHTML = `
+          <div class="card" style="text-align:center;padding:24px;">
+            <h3 style="margin-top:0;">Nenhum flashcard criado ainda</h3>
+            <p class="muted">Gere flashcards automaticamente a partir do PDF/slides ou anotações de qualquer aula assistida, ou crie manualmente.</p>
+            <div class="row gap-sm justify-center wrap" style="justify-content:center;">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-fc-empty-gen">Gerar Flashcards de uma Aula / PDF</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-fc-empty-new">+ Criar Manualmente</button>
+            </div>
+          </div>
+        `;
+        document.getElementById("btn-fc-empty-gen")?.addEventListener("click", () => showGenerateFlashcardsModal(null));
+        document.getElementById("btn-fc-empty-new")?.addEventListener("click", () => showFlashcardEditorModal(null, null));
+      } else {
+        fcSec.innerHTML = `
+          <div class="card fc-deck-banner">
+            <div>
+              <strong>Baralho de Flashcards (${flashcards.length} carta(s) • ${dueCards.length} para revisar hoje)</strong>
+              <div class="muted" style="font-size:0.82rem;">Gerados dos seus PDFs, slides e aulas assistidas com repetição espaçada de Ebbinghaus.</div>
+            </div>
+            <div class="row gap-xs wrap">
+              ${
+                dueCards.length
+                  ? `<button type="button" class="btn btn-primary btn-sm" id="btn-fc-study-due">Estudar Pendentes (${dueCards.length})</button>`
+                  : ""
+              }
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-fc-study-all">Estudar Todos (${flashcards.length})</button>
+            </div>
+          </div>
+          <div class="fc-grid">
+            ${flashcards
+              .map((c) => {
+                const srcTag = c.source_type === "pdf" ? "PDF" : c.source_type === "aula" ? "Aula" : "Manual";
+                const dueTag = c.is_due
+                  ? `<span class="badge badge-warning">Revisar Hoje</span>`
+                  : `<span class="badge">${formatDateBR(c.due_date)}</span>`;
+                return `
+                  <div class="fc-mini-card ${c.is_due ? "due" : ""}">
+                    <div class="row space-between align-center wrap gap-xs">
+                      <div class="row gap-xs align-center wrap">
+                        <span class="badge badge-success">${srcTag}</span>
+                        ${dueTag}
+                      </div>
+                      <div class="row gap-xs">
+                        <button type="button" class="btn btn-xs btn-ghost" data-fc-edit="${c.id}">Editar</button>
+                        <button type="button" class="btn btn-xs btn-danger-ghost" data-fc-del="${c.id}">×</button>
+                      </div>
+                    </div>
+                    <div class="fc-mini-front">${escapeHtml(c.front)}</div>
+                    <div class="fc-mini-back">${escapeHtml(c.back)}</div>
+                    <div class="muted" style="font-size:0.74rem;margin-top:auto;">
+                      ${escapeHtml(c.lesson_title || c.source_label || "Card manual")}${c.course_name ? ` • ${escapeHtml(c.course_name)}` : ""}
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        `;
+        document.getElementById("btn-fc-study-due")?.addEventListener("click", () => openFlashcardsStudyModal(dueCards, "Flashcards Pendentes"));
+        document.getElementById("btn-fc-study-all")?.addEventListener("click", () => openFlashcardsStudyModal(flashcards, "Todos os Flashcards"));
+        fcSec.querySelectorAll("[data-fc-edit]").forEach((btn) =>
+          btn.addEventListener("click", () => {
+            const card = flashcards.find((x) => x.id === Number(btn.dataset.fcEdit));
+            if (card) showFlashcardEditorModal(card, card.lesson_id);
+          })
+        );
+        fcSec.querySelectorAll("[data-fc-del]").forEach((btn) =>
+          btn.addEventListener("click", async () => {
+            if (!confirm("Remover este flashcard?")) return;
+            await api(`/api/profiles/${pid}/flashcards/${btn.dataset.fcDel}`, { method: "DELETE" });
+            toast("Flashcard removido.");
+            await loadReviewsView();
+          })
+        );
+      }
+    } else if (activeReviewFilter === "due" || activeReviewFilter === "all") {
+      const previewCards = (dueCards.length ? dueCards : flashcards).slice(0, 3);
+      fcSec.innerHTML = `
+        <div class="card fc-deck-banner">
+          <div>
+            <strong>Flashcards das Aulas &amp; PDFs (${flashcards.length} criado(s) • ${dueCards.length} para revisar hoje)</strong>
+            <div class="muted" style="font-size:0.82rem;">
+              ${
+                flashcards.length
+                  ? "Revise ativamente virando as cartas geradas dos seus PDFs, slides e anotações de aula."
+                  : "Crie flashcards automaticamente a partir do PDF ou das anotações de qualquer aula assistida."
+              }
+            </div>
+          </div>
+          <div class="row gap-xs wrap">
+            ${
+              dueCards.length
+                ? `<button type="button" class="btn btn-primary btn-sm" id="btn-fc-banner-start">Estudar Agora (${dueCards.length})</button>`
+                : flashcards.length
+                  ? `<button type="button" class="btn btn-primary btn-sm" id="btn-fc-banner-start-all">Estudar Baralho (${flashcards.length})</button>`
+                  : ""
+            }
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-fc-banner-gen">Gerar de Aula / PDF</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-fc-banner-new">+ Manual</button>
+            ${flashcards.length ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-fc-banner-all">Ver Todos</button>` : ""}
+          </div>
+        </div>
+        ${
+          previewCards.length
+            ? `<div class="fc-grid">
+                ${previewCards
+                  .map((c) => {
+                    const srcTag = c.source_type === "pdf" ? "PDF" : c.source_type === "aula" ? "Aula" : "Manual";
+                    return `
+                      <div class="fc-mini-card ${c.is_due ? "due" : ""}">
+                        <div class="row space-between align-center gap-xs">
+                          <span class="badge badge-success">${srcTag}</span>
+                          <span class="badge ${c.is_due ? "badge-warning" : ""}">${c.is_due ? "Revisar Hoje" : formatDateBR(c.due_date)}</span>
+                        </div>
+                        <div class="fc-mini-front">${escapeHtml(c.front)}</div>
+                        <div class="muted" style="font-size:0.75rem;margin-top:auto;">${escapeHtml(c.lesson_title || c.source_label || "Card manual")}</div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>`
+            : ""
+        }
+      `;
+      document.getElementById("btn-fc-banner-start")?.addEventListener("click", () => openFlashcardsStudyModal(dueCards, "Flashcards de Hoje"));
+      document.getElementById("btn-fc-banner-start-all")?.addEventListener("click", () => openFlashcardsStudyModal(flashcards, "Todos os Flashcards"));
+      document.getElementById("btn-fc-banner-gen")?.addEventListener("click", () => showGenerateFlashcardsModal(null));
+      document.getElementById("btn-fc-banner-new")?.addEventListener("click", () => showFlashcardEditorModal(null, null));
+      document.getElementById("btn-fc-banner-all")?.addEventListener("click", () => {
+        activeReviewFilter = "flashcards";
+        document.querySelectorAll("[data-rev-filter]").forEach((b) =>
+          b.classList.toggle("active", b.dataset.revFilter === "flashcards")
+        );
+        loadReviewsView();
+      });
+    } else {
+      fcSec.innerHTML = "";
+    }
   }
 
   // Render Simulado Error Review Blocks (prioritized with tactics)
@@ -358,7 +508,7 @@ async function loadReviewsView() {
   const listEl = document.getElementById("reviews-list");
   if (!listEl) return;
 
-  if (activeReviewFilter === "simulado_errors") {
+  if (activeReviewFilter === "simulado_errors" || activeReviewFilter === "flashcards") {
     listEl.innerHTML = "";
     return;
   }
@@ -371,7 +521,7 @@ async function loadReviewsView() {
   });
 
   if (!filtered.length) {
-    if (simSec && simSec.innerHTML.trim()) {
+    if ((simSec && simSec.innerHTML.trim()) || (fcSec && fcSec.innerHTML.trim())) {
       listEl.innerHTML = "";
       return;
     }
@@ -413,6 +563,7 @@ async function loadReviewsView() {
           </div>
           <div class="row gap-xs wrap">
             <button class="btn btn-xs btn-secondary" data-rev-open="${r.lesson_id}">Abrir Aula / PDF</button>
+            <button class="btn btn-xs btn-ghost" data-rev-fc="${r.lesson_id}">${r.flashcards_count > 0 ? `Flashcards (${r.flashcards_count})` : "+ Flashcards"}</button>
             ${
               !isDone
                 ? `
@@ -430,6 +581,9 @@ async function loadReviewsView() {
   listEl.querySelectorAll("[data-rev-open]").forEach((b) =>
     b.addEventListener("click", () => openLessonPlayer(Number(b.dataset.revOpen), "reviews"))
   );
+  listEl.querySelectorAll("[data-rev-fc]").forEach((b) =>
+    b.addEventListener("click", () => openLessonFlashcardsHub(Number(b.dataset.revFc)))
+  );
   listEl.querySelectorAll("[data-rev-done]").forEach((b) =>
     b.addEventListener("click", async () => {
       const rating = b.dataset.rating;
@@ -445,6 +599,350 @@ async function loadReviewsView() {
       await loadReviewsView();
     })
   );
+}
+
+// ---------------------------------------------------------------------------
+// 2b. Flashcards — Interactive Flip Deck & PDF/Aula Generator
+// ---------------------------------------------------------------------------
+
+function openFlashcardsStudyModal(cards, deckTitle = "Sessão de Flashcards") {
+  if (!cards || !cards.length) {
+    toast("Nenhum flashcard disponível para estudar agora. Gere a partir de uma aula ou PDF!");
+    return;
+  }
+  const queue = [...cards];
+  let idx = 0;
+  let flipped = false;
+  let showHint = false;
+  let reviewedCount = 0;
+
+  function renderCard() {
+    if (idx >= queue.length) {
+      openModal(
+        deckTitle,
+        `
+        <div class="stack gap-md" style="text-align:center;padding:14px 0;">
+          <h3 style="margin:0;">Sessão concluída!</h3>
+          <p class="muted" style="margin:0;">Você revisou <strong>${reviewedCount}</strong> flashcard(s). Os próximos intervalos já foram agendados pela Curva de Ebbinghaus.</p>
+          <div class="form-actions" style="justify-content:center;">
+            <button type="button" class="btn btn-primary" id="btn-fc-done-close">Fechar e Atualizar</button>
+          </div>
+        </div>
+        `
+      );
+      document.getElementById("btn-fc-done-close")?.addEventListener("click", async () => {
+        closeModal();
+        if (state.currentView === "reviews") await loadReviewsView();
+      });
+      return;
+    }
+
+    const card = queue[idx];
+    const srcTag = card.source_type === "pdf" ? "PDF / Material" : card.source_type === "aula" ? "Aula" : "Manual";
+    const pct = Math.round(((idx + 1) / queue.length) * 100);
+
+    openModal(
+      `${deckTitle} (${idx + 1}/${queue.length})`,
+      `
+      <div class="stack gap-sm">
+        <div class="wizard-progress-track" style="height:6px;">
+          <div class="wizard-progress-fill" style="width:${pct}%;"></div>
+        </div>
+        <div class="row space-between align-center wrap gap-xs">
+          <div class="row gap-xs align-center wrap">
+            <span class="badge badge-success">${srcTag}</span>
+            ${card.lesson_title ? `<span class="badge">${escapeHtml(card.lesson_title)}</span>` : ""}
+          </div>
+          ${
+            card.hint && !flipped
+              ? `<button type="button" class="btn btn-xs btn-ghost" id="btn-fc-hint">${showHint ? "Ocultar Dica" : "Ver Dica"}</button>`
+              : ""
+          }
+        </div>
+
+        <div id="fc-study-card" class="fc-study-card ${flipped ? "flipped" : ""}">
+          <span class="fc-face-label">${flipped ? "Verso — Resposta" : "Frente — Pergunta (clique para virar)"}</span>
+          <div class="fc-face-text">${escapeHtml(flipped ? card.back : card.front)}</div>
+          ${
+            !flipped && showHint && card.hint
+              ? `<div class="muted" style="font-size:0.84rem;border-top:1px dashed var(--border);padding-top:8px;"><strong>Dica:</strong> ${escapeHtml(card.hint)}</div>`
+              : ""
+          }
+        </div>
+
+        ${
+          !flipped
+            ? `
+              <div class="form-actions" style="justify-content:space-between;">
+                <small class="muted">Clique na carta para revelar a resposta</small>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-fc-flip">Mostrar Resposta</button>
+              </div>
+            `
+            : `
+              <div class="fc-rating-row">
+                <button type="button" class="fc-rate-btn hard" data-fc-rate="errei">
+                  <span>Errei / Difícil</span>
+                  <small>Revisar em 24h</small>
+                </button>
+                <button type="button" class="fc-rate-btn good" data-fc-rate="medio">
+                  <span>Lembrei (Bom)</span>
+                  <small>Curva Ebbinghaus</small>
+                </button>
+                <button type="button" class="fc-rate-btn easy" data-fc-rate="facil">
+                  <span>Fácil</span>
+                  <small>Intervalo longo</small>
+                </button>
+              </div>
+            `
+        }
+      </div>
+      `,
+      true
+    );
+
+    const doFlip = () => {
+      flipped = !flipped;
+      renderCard();
+    };
+    document.getElementById("fc-study-card")?.addEventListener("click", doFlip);
+    document.getElementById("btn-fc-flip")?.addEventListener("click", doFlip);
+    document.getElementById("btn-fc-hint")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      showHint = !showHint;
+      renderCard();
+    });
+
+    document.querySelectorAll("[data-fc-rate]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const rating = btn.dataset.fcRate;
+        await api(`/api/profiles/${state.profile.id}/flashcards/${card.id}/review`, {
+          method: "POST",
+          body: { rating },
+        });
+        reviewedCount += 1;
+        idx += 1;
+        flipped = false;
+        showHint = false;
+        renderCard();
+      })
+    );
+  }
+
+  renderCard();
+}
+
+async function showGenerateFlashcardsModal(preselectedLessonId = null) {
+  if (!state.profile) return;
+  const pid = state.profile.id;
+  const lessons = await api(`/api/profiles/${pid}/lessons`);
+  if (!lessons.length) {
+    toast("Adicione ou importe pelo menos uma aula em Meus Cursos antes de gerar flashcards.", true);
+    return;
+  }
+
+  const targetId = preselectedLessonId || state.activeLesson?.id || lessons[0].id;
+  const selectedLesson = lessons.find((l) => l.id === Number(targetId)) || lessons[0];
+
+  openModal(
+    "Gerar Flashcards da Aula / PDF",
+    `
+    <form id="form-gen-fc" class="form-grid">
+      <label>Escolha a Aula
+        <select id="fc-gen-lesson" class="input">
+          ${lessons
+            .map(
+              (l) => `<option value="${l.id}" ${l.id === selectedLesson.id ? "selected" : ""}>${escapeHtml(l.course_name || "")} — ${escapeHtml(l.title)}${l.pdf_source ? " [PDF/Material]" : ""}${l.completed ? " ✓" : ""}</option>`
+            )
+            .join("")}
+        </select>
+      </label>
+      <div class="form-row-2">
+        <label>Base de geração
+          <select id="fc-gen-source" class="input">
+            <option value="auto" selected>Automático (PDF/Slide + Anotações da Aula)</option>
+            <option value="pdf">Priorizar PDF / Material da Aula</option>
+            <option value="aula">Somente Aula e minhas Anotações</option>
+          </select>
+        </label>
+        <label>Quantidade de Flashcards
+          <select id="fc-gen-count" class="input">
+            <option value="5">5 flashcards</option>
+            <option value="8" selected>8 flashcards (Recomendado)</option>
+            <option value="10">10 flashcards</option>
+            <option value="12">12 flashcards</option>
+          </select>
+        </label>
+      </div>
+      <label>Foco específico (opcional)
+        <textarea id="fc-gen-focus" class="input" rows="2" placeholder="Ex: Fórmulas mais cobradas, competências da redação, conceitos que confundo..."></textarea>
+      </label>
+      <small class="muted">Com chave Gemini configurada, a IA lê o conteúdo do PDF/material e gera perguntas de alta retenção. Sem chave, o extrator local cria flashcards direto dos tópicos e definições do material.</small>
+      <div class="form-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="submit" id="btn-fc-gen-submit" class="btn btn-primary">Gerar Flashcards</button>
+      </div>
+    </form>
+    `
+  );
+
+  document.getElementById("form-gen-fc").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("btn-fc-gen-submit");
+    btn.disabled = true;
+    btn.textContent = "Lendo PDF/aula e gerando...";
+    try {
+      const res = await api(`/api/profiles/${pid}/flashcards/generate`, {
+        method: "POST",
+        body: {
+          lesson_id: Number(document.getElementById("fc-gen-lesson").value),
+          prefer_source: document.getElementById("fc-gen-source").value,
+          count: Number(document.getElementById("fc-gen-count").value) || 8,
+          focus_notes: document.getElementById("fc-gen-focus").value.trim(),
+        },
+      });
+      closeModal();
+      const via = res.used_ai ? "via Gemini IA" : "via extrator local";
+      const srcInfo = res.source_type === "pdf" ? `do material "${res.source_label}"` : "da aula";
+      toast(`${res.created_count} flashcard(s) criado(s) ${srcInfo} (${via})!`);
+      if (state.currentView === "reviews") await loadReviewsView();
+      if (res.flashcards && res.flashcards.length) {
+        openFlashcardsStudyModal(res.flashcards, `Novos Flashcards (${res.source_label})`);
+      }
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = "Gerar Flashcards";
+    }
+  });
+}
+
+async function showFlashcardEditorModal(existing = null, defaultLessonId = null) {
+  if (!state.profile) return;
+  const pid = state.profile.id;
+  const lessons = await api(`/api/profiles/${pid}/lessons`);
+  const isEdit = Boolean(existing);
+  const selLesson = existing?.lesson_id || defaultLessonId || "";
+
+  openModal(
+    isEdit ? "Editar Flashcard" : "+ Novo Flashcard Manual",
+    `
+    <form id="form-fc-editor" class="form-grid">
+      ${
+        !isEdit
+          ? `
+            <label>Vincular a uma Aula (opcional)
+              <select id="fc-ed-lesson" class="input">
+                <option value="">Sem aula específica (card avulso)</option>
+                ${lessons
+                  .map(
+                    (l) => `<option value="${l.id}" ${Number(selLesson) === l.id ? "selected" : ""}>${escapeHtml(l.course_name || "")} — ${escapeHtml(l.title)}</option>`
+                  )
+                  .join("")}
+              </select>
+            </label>
+          `
+          : ""
+      }
+      <label>Frente (Pergunta / Gatilho)
+        <textarea id="fc-ed-front" class="input" rows="2" required placeholder="Ex: Quais são os 5 elementos obrigatórios da Proposta de Intervenção no ENEM?">${escapeHtml(existing?.front || "")}</textarea>
+      </label>
+      <label>Verso (Resposta)
+        <textarea id="fc-ed-back" class="input" rows="3" required placeholder="Ex: Agente, Ação, Meio/Modo, Efeito/Finalidade e Detalhamento.">${escapeHtml(existing?.back || "")}</textarea>
+      </label>
+      <label>Dica (opcional)
+        <input type="text" id="fc-ed-hint" class="input" value="${escapeHtml(existing?.hint || "")}" placeholder="Ex: Mnemonico AAMED" />
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="btn btn-primary">${isEdit ? "Salvar Alterações" : "Criar Flashcard"}</button>
+      </div>
+    </form>
+    `
+  );
+
+  document.getElementById("form-fc-editor").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const front = document.getElementById("fc-ed-front").value.trim();
+    const back = document.getElementById("fc-ed-back").value.trim();
+    const hint = document.getElementById("fc-ed-hint").value.trim();
+    if (isEdit) {
+      await api(`/api/profiles/${pid}/flashcards/${existing.id}`, {
+        method: "PATCH",
+        body: { front, back, hint },
+      });
+      toast("Flashcard atualizado!");
+    } else {
+      const lidVal = document.getElementById("fc-ed-lesson")?.value;
+      await api(`/api/profiles/${pid}/flashcards`, {
+        method: "POST",
+        body: {
+          lesson_id: lidVal ? Number(lidVal) : null,
+          front,
+          back,
+          hint,
+          source_type: "manual",
+        },
+      });
+      toast("Flashcard criado!");
+    }
+    closeModal();
+    if (state.currentView === "reviews") await loadReviewsView();
+  });
+}
+
+async function openLessonFlashcardsHub(lessonId) {
+  if (!state.profile || !lessonId) return;
+  const pid = state.profile.id;
+  const [lesson, cards] = await Promise.all([
+    api(`/api/profiles/${pid}/lessons/${lessonId}`),
+    api(`/api/profiles/${pid}/flashcards?lesson_id=${lessonId}`),
+  ]);
+
+  openModal(
+    `Flashcards — ${lesson.title}`,
+    `
+    <div class="stack gap-md">
+      <div class="row space-between align-center wrap gap-xs">
+        <div>
+          <strong>${cards.length} flashcard(s) vinculado(s) a esta aula</strong>
+          <div class="muted" style="font-size:0.82rem;">${lesson.pdf_source ? `Material detectado: ${escapeHtml(lesson.pdf_title || "PDF da aula")}` : "Sem PDF anexado (usa título, descrição e anotações da aula)"}</div>
+        </div>
+        <div class="row gap-xs wrap">
+          ${cards.length ? `<button type="button" class="btn btn-primary btn-sm" id="btn-hub-study">Estudar Agora (${cards.length})</button>` : ""}
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-gen">Gerar do PDF / Aula</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-hub-new">+ Manual</button>
+        </div>
+      </div>
+      ${
+        cards.length
+          ? `<div class="stack gap-xs" style="max-height:320px;overflow-y:auto;">
+              ${cards
+                .map(
+                  (c) => `
+                  <div class="fc-mini-card">
+                    <div class="fc-mini-front">${escapeHtml(c.front)}</div>
+                    <div class="fc-mini-back">${escapeHtml(c.back)}</div>
+                  </div>
+                `
+                )
+                .join("")}
+            </div>`
+          : `<p class="muted" style="margin:0;">Ainda não há flashcards para esta aula. Clique em <strong>Gerar do PDF / Aula</strong> para criar automaticamente!</p>`
+      }
+    </div>
+    `,
+    true
+  );
+
+  document.getElementById("btn-hub-study")?.addEventListener("click", () => {
+    openFlashcardsStudyModal(cards, `Flashcards — ${lesson.title}`);
+  });
+  document.getElementById("btn-hub-gen")?.addEventListener("click", () => {
+    showGenerateFlashcardsModal(lessonId);
+  });
+  document.getElementById("btn-hub-new")?.addEventListener("click", () => {
+    showFlashcardEditorModal(null, lessonId);
+  });
 }
 
 function updateReviewsNavBadge(count) {
@@ -1796,7 +2294,7 @@ async function startSimuladoRunner(simuladoId, forceNew = false) {
   simState.elapsedSec = Number(res.attempt.elapsed_seconds || 0);
   simState.answers = { ...(res.attempt.answers || {}) };
   simState.flagged = new Set(res.attempt.flagged || []);
-  simState.isPaused = false;
+  simState.isPaused = true;
   simState.pdfDoc = null;
   simState.pdfPage = 1;
 
@@ -1808,11 +2306,11 @@ async function startSimuladoRunner(simuladoId, forceNew = false) {
   const colorEl = document.getElementById("sim-run-color");
   if (colorEl) colorEl.textContent = `Caderno: ${colorVal}`;
   document.getElementById("sim-run-title").textContent = simState.activeSim.title;
-  document.getElementById("btn-sim-pause").textContent = "Pausar";
 
+  stopSimuladoTimer();
   renderSimuladoOMR();
+  syncSimuladoTimerButton();
   updateSimuladoTimerUI();
-  startSimuladoTimer();
 
   if (!window.simPdfAnnotator) {
     window.simPdfAnnotator = new PdfAnnotator({
@@ -1823,17 +2321,31 @@ async function startSimuladoRunner(simuladoId, forceNew = false) {
   }
   await window.simPdfAnnotator.attachSource(simState.activeSim.id);
 
+  await loadSimuladoPdfIntoRunner(pid, simState.activeSim.id);
+}
+
+async function loadSimuladoPdfIntoRunner(pid, simuladoId) {
   const stage = document.getElementById("sim-pdf-stage");
   const empty = document.getElementById("sim-pdf-empty");
-  if (simState.activeSim.pdf_source && window.pdfjsLib) {
-    stage.classList.remove("hidden");
-    empty.classList.add("hidden");
+  if (simState.activeSim?.pdf_source && window.pdfjsLib) {
+    stage.classList.add("hidden");
+    empty.classList.remove("hidden");
+    empty.innerHTML = `<p class="muted">Carregando PDF da prova (na 1ª vez pode levar alguns segundos)...</p>`;
     window.pdfjsLib.GlobalWorkerOptions.workerSrc =
       "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
     try {
-      const url = `/api/profiles/${pid}/simulados/${simState.activeSim.id}/stream/pdf`;
+      const url = `/api/profiles/${pid}/simulados/${simuladoId}/stream/pdf`;
       const resp = await fetch(url);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) {
+        let detail = `HTTP ${resp.status}`;
+        try {
+          const errJson = await resp.json();
+          if (errJson?.detail) detail = errJson.detail;
+        } catch {
+          // Non-JSON response
+        }
+        throw new Error(detail);
+      }
       const buf = await resp.arrayBuffer();
       simState.pdfDoc = await window.pdfjsLib.getDocument({
         data: buf,
@@ -1841,11 +2353,21 @@ async function startSimuladoRunner(simuladoId, forceNew = false) {
         isEvalSupported: false,
       }).promise;
       document.getElementById("sim-pdf-page-count").textContent = simState.pdfDoc.numPages;
+      empty.classList.add("hidden");
+      stage.classList.remove("hidden");
       await renderSimuladoPdfPage(1);
     } catch (err) {
       stage.classList.add("hidden");
       empty.classList.remove("hidden");
-      empty.innerHTML = `<p>Erro ao abrir PDF do simulado: ${escapeHtml(err.message)}</p>`;
+      empty.innerHTML = `
+        <div class="stack gap-sm align-center" style="align-items:center;">
+          <p style="margin:0;">Erro ao abrir PDF do simulado: ${escapeHtml(err.message)}</p>
+          <button type="button" id="btn-sim-pdf-retry" class="btn btn-sm btn-primary">Tentar novamente</button>
+        </div>
+      `;
+      document.getElementById("btn-sim-pdf-retry")?.addEventListener("click", () => {
+        loadSimuladoPdfIntoRunner(pid, simuladoId);
+      });
     }
   } else {
     stage.classList.add("hidden");
@@ -1922,16 +2444,33 @@ function updateOMRStats() {
   document.getElementById("sim-omr-stats").textContent = `${answered} / ${totalQ} marcadas`;
 }
 
+function syncSimuladoTimerButton() {
+  const btn = document.getElementById("btn-sim-pause");
+  if (!btn) return;
+  if (simState.isPaused) {
+    btn.textContent = simState.elapsedSec > 0 ? "▶ Retomar" : "▶ Iniciar Cronômetro";
+    btn.className = "btn btn-primary btn-sm";
+  } else {
+    btn.textContent = "⏸ Pausar";
+    btn.className = "btn btn-secondary btn-sm";
+  }
+}
+
 function updateSimuladoTimerUI() {
   if (!simState.activeSim) return;
   const plannedSec = (simState.activeSim.duration_minutes || 300) * 60;
   const remaining = Math.max(0, plannedSec - simState.elapsedSec);
   document.getElementById("sim-timer-remaining").textContent = formatHMS(remaining);
-  document.getElementById("sim-timer-elapsed").textContent = `Decorrido: ${formatHMS(simState.elapsedSec)}`;
+  const statusTxt = simState.isPaused
+    ? simState.elapsedSec === 0
+      ? "Aguardando início"
+      : `Pausado • Decorrido: ${formatHMS(simState.elapsedSec)}`
+    : `Decorrido: ${formatHMS(simState.elapsedSec)}`;
+  document.getElementById("sim-timer-elapsed").textContent = statusTxt;
   const box = document.getElementById("sim-timer-box");
   box.classList.remove("warning", "danger");
-  if (remaining <= 600) box.classList.add("danger");
-  else if (remaining <= 1800) box.classList.add("warning");
+  if (!simState.isPaused && remaining <= 600) box.classList.add("danger");
+  else if (!simState.isPaused && remaining <= 1800) box.classList.add("warning");
 }
 
 function startSimuladoTimer() {
@@ -1967,7 +2506,11 @@ async function saveSimuladoProgress(showToast = false) {
 }
 
 function showFinishSimuladoModal() {
+  const wasPaused = simState.isPaused;
   simState.isPaused = true;
+  stopSimuladoTimer();
+  syncSimuladoTimerButton();
+  updateSimuladoTimerUI();
   const totalQ = simState.activeSim.total_questions || 90;
   const answered = Object.keys(simState.answers).length;
   const curColor = simState.activeAttempt.exam_color || simState.activeSim.exam_color || "Única";
@@ -2008,7 +2551,10 @@ function showFinishSimuladoModal() {
 
   document.getElementById("btn-fin-cancel").addEventListener("click", () => {
     closeModal();
-    simState.isPaused = false;
+    simState.isPaused = wasPaused;
+    if (!wasPaused) startSimuladoTimer();
+    syncSimuladoTimerButton();
+    updateSimuladoTimerUI();
   });
 
   document.getElementById("form-finish-sim").addEventListener("submit", async (e) => {
@@ -2411,8 +2957,25 @@ function bindCorrectionEvents() {
 // ---------------------------------------------------------------------------
 
 function bindExtrasEvents() {
-  // Reviews
+  // Reviews & Flashcards
   document.getElementById("btn-reviews-refresh")?.addEventListener("click", loadReviewsView);
+  document.getElementById("btn-fc-study")?.addEventListener("click", async () => {
+    if (!state.profile) return;
+    const due = await api(`/api/profiles/${state.profile.id}/flashcards?due_only=true`);
+    if (due.length) {
+      openFlashcardsStudyModal(due, "Flashcards Pendentes");
+    } else {
+      const all = await api(`/api/profiles/${state.profile.id}/flashcards`);
+      if (all.length) openFlashcardsStudyModal(all, "Revisão Livre de Flashcards");
+      else showGenerateFlashcardsModal(null);
+    }
+  });
+  document.getElementById("btn-fc-generate")?.addEventListener("click", () => showGenerateFlashcardsModal(null));
+  document.getElementById("btn-fc-new")?.addEventListener("click", () => showFlashcardEditorModal(null, null));
+  document.getElementById("btn-player-flashcards")?.addEventListener("click", () => {
+    if (state.activeLesson?.id) openLessonFlashcardsHub(state.activeLesson.id);
+    else showGenerateFlashcardsModal(null);
+  });
   document.querySelectorAll("[data-rev-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       activeReviewFilter = btn.dataset.revFilter;
@@ -2436,9 +2999,22 @@ function bindExtrasEvents() {
     stopSimuladoTimer();
     await loadSimuladosView();
   });
-  document.getElementById("btn-sim-pause")?.addEventListener("click", (e) => {
-    simState.isPaused = !simState.isPaused;
-    e.target.textContent = simState.isPaused ? "Retomar" : "Pausar";
+  document.getElementById("btn-sim-pause")?.addEventListener("click", async () => {
+    if (simState.isPaused) {
+      const firstStart = simState.elapsedSec === 0;
+      simState.isPaused = false;
+      startSimuladoTimer();
+      syncSimuladoTimerButton();
+      updateSimuladoTimerUI();
+      toast(firstStart ? "Cronômetro iniciado! Boa prova!" : "Cronômetro retomado.");
+    } else {
+      simState.isPaused = true;
+      stopSimuladoTimer();
+      syncSimuladoTimerButton();
+      updateSimuladoTimerUI();
+      await saveSimuladoProgress(false);
+      toast("Cronômetro pausado.");
+    }
   });
   document.getElementById("btn-sim-save-now")?.addEventListener("click", () => saveSimuladoProgress(true));
   document.getElementById("btn-sim-finish")?.addEventListener("click", showFinishSimuladoModal);
@@ -2468,6 +3044,9 @@ window.MedInteliExtras = {
   loadSimuladosView,
   showNewSimuladoModal,
   openSimuladoCorrection,
+  openFlashcardsStudyModal,
+  showGenerateFlashcardsModal,
+  openLessonFlashcardsHub,
   bindExtrasEvents,
 };
 
