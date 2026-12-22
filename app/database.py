@@ -8,7 +8,7 @@ import re
 import sqlite3
 import unicodedata
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Iterator
@@ -330,12 +330,172 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_flashcards_profile_due ON flashcards(profile_id, due_date);
             CREATE INDEX IF NOT EXISTS idx_flashcards_lesson ON flashcards(profile_id, lesson_id);
+
+            CREATE TABLE IF NOT EXISTS questions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER REFERENCES profiles(id) ON DELETE CASCADE, -- NULL = acervo global
+                code TEXT NOT NULL DEFAULT '',
+                exam_name TEXT NOT NULL DEFAULT 'ENEM',
+                exam_year INTEGER NOT NULL DEFAULT 2024,
+                exam_category TEXT NOT NULL DEFAULT 'enem', -- 'enem' | 'vestibular' | 'militar'
+                exam_edition TEXT NOT NULL DEFAULT '',      -- 'Tradicional' | 'PPL / 2ª Aplicação' | 'Libras' | 'Ledor / Acessível' | 'Digital'
+                difficulty TEXT NOT NULL DEFAULT 'facil',   -- 'facil' | 'medio' | 'dificil'
+                subject TEXT NOT NULL DEFAULT 'Geral',
+                topic TEXT NOT NULL DEFAULT '',
+                subtopic TEXT NOT NULL DEFAULT '',
+                statement TEXT NOT NULL,
+                image_url TEXT NOT NULL DEFAULT '',
+                image_svg TEXT NOT NULL DEFAULT '',
+                options_json TEXT NOT NULL DEFAULT '{}',
+                correct_option TEXT NOT NULL DEFAULT 'A',
+                bizu_solution TEXT NOT NULL DEFAULT '',
+                detailed_solution TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'acervo',      -- 'acervo' | 'bsvaz' | 'enem_api' | 'pdf' | 'ia' | 'manual'
+                source_url TEXT NOT NULL DEFAULT '',
+                lesson_id INTEGER REFERENCES lessons(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_questions_filter ON questions(exam_category, difficulty, subject);
+            CREATE INDEX IF NOT EXISTS idx_questions_code ON questions(code);
+            CREATE INDEX IF NOT EXISTS idx_questions_subject_topic ON questions(subject, topic);
+            CREATE INDEX IF NOT EXISTS idx_questions_exam_year ON questions(exam_name, exam_year);
+
+            CREATE TABLE IF NOT EXISTS question_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+                selected_option TEXT NOT NULL,
+                is_correct INTEGER NOT NULL DEFAULT 0,
+                elapsed_seconds INTEGER NOT NULL DEFAULT 0,
+                in_error_notebook INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_q_attempts_profile ON question_attempts(profile_id, question_id, id);
+
+            CREATE TABLE IF NOT EXISTS question_lists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                is_error_notebook INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS question_list_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                list_id INTEGER NOT NULL REFERENCES question_lists(id) ON DELETE CASCADE,
+                question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(list_id, question_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS xp_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                event_type TEXT NOT NULL,  -- 'daily_login' | 'question_correct' | 'question_wrong' | 'simulado' | 'study_time' | 'habit' | 'goal'
+                xp_amount INTEGER NOT NULL DEFAULT 0,
+                label TEXT NOT NULL DEFAULT '',
+                ref_key TEXT NOT NULL DEFAULT '',
+                event_date TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_xp_profile_date ON xp_events(profile_id, event_date);
+
+            CREATE TABLE IF NOT EXISTS goals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'estudo', -- 'estudo' | 'bem_estar' | 'simulado'
+                target_value INTEGER NOT NULL DEFAULT 100,
+                current_value INTEGER NOT NULL DEFAULT 0,
+                unit TEXT NOT NULL DEFAULT '%',
+                deadline TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'ativa',    -- 'ativa' | 'concluida'
+                created_at TEXT NOT NULL,
+                completed_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS habits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'estudo', -- 'bem_estar' | 'estudo'
+                icon TEXT NOT NULL DEFAULT 'check',
+                weekly_target INTEGER NOT NULL DEFAULT 7,
+                position INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS habit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                habit_id INTEGER NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+                log_date TEXT NOT NULL,
+                completed INTEGER NOT NULL DEFAULT 1,
+                UNIQUE(profile_id, habit_id, log_date)
+            );
+
+            CREATE TABLE IF NOT EXISTS mood_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                log_date TEXT NOT NULL,
+                mood_score INTEGER NOT NULL DEFAULT 3, -- 1..5
+                mood_label TEXT NOT NULL DEFAULT 'Neutro',
+                notes TEXT NOT NULL DEFAULT '',
+                UNIQUE(profile_id, log_date)
+            );
+            CREATE TABLE IF NOT EXISTS app_migrations (
+                key TEXT PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );
             """
         )
         _ensure_column(conn, "simulados", "is_diagnostic", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "simulados", "exam_color", "TEXT NOT NULL DEFAULT 'Única'")
         _ensure_column(conn, "simulado_attempts", "exam_color", "TEXT NOT NULL DEFAULT 'Única'")
         _ensure_column(conn, "simulado_attempts", "corrected", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "questions", "exam_edition", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "questions", "subtopic", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "questions", "source_url", "TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_questions_subject_subtopic ON questions(subject, topic, subtopic)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_questions_exam_cat ON questions(exam_category, exam_name)")
+
+        # Always remove 'Redação' from Question Bank on startup so it never reappears
+        conn.execute("DELETE FROM questions WHERE LOWER(subject) IN ('redação', 'redacao')")
+        conn.execute(
+            "UPDATE questions SET subject = 'Linguagens e Interpretação' WHERE LOWER(subject) IN ('português', 'portugues', 'língua portuguesa', 'lingua portuguesa')"
+        )
+
+        # Automatic one-time migration on app update (e.g. after git pull from GitHub):
+        # cleans accidental Telegram sticker lessons and orders ALL imported Telegram courses
+        # across ALL profiles in exact top-to-bottom Telegram chronological order.
+        mig_key = "telegram_order_v1_6_0"
+        already = conn.execute("SELECT 1 FROM app_migrations WHERE key = ?", (mig_key,)).fetchone()
+        if not already:
+            conn.execute(
+                """
+                DELETE FROM lessons
+                WHERE lower(title) LIKE '%sticker%'
+                   OR lower(pdf_title) LIKE '%sticker%'
+                   OR pdf_mime IN ('image/webp', 'application/x-tgsticker')
+                """
+            )
+            tg_courses = conn.execute(
+                "SELECT id, profile_id FROM areas WHERE telegram_chat_id != '' AND telegram_chat_id IS NOT NULL"
+            ).fetchall()
+            conn.execute(
+                "INSERT OR IGNORE INTO app_migrations (key, applied_at) VALUES (?, ?)",
+                (mig_key, utc_now()),
+            )
+        else:
+            tg_courses = []
+
+    for row in tg_courses:
+        try:
+            repair_course_telegram_order(int(row["profile_id"]), int(row["id"]))
+        except Exception:
+            pass
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -1166,6 +1326,14 @@ def update_lesson(profile_id: int, lesson_id: int, data: dict[str, Any]) -> dict
                     if just_completed:
                         _create_spaced_reviews_for_lesson(conn, dict(row))
                         _create_daily_post_lesson_task(conn, dict(row))
+                        _insert_xp_event(
+                            conn,
+                            profile_id,
+                            "lesson",
+                            25,
+                            f"Aula concluída: {row['title'][:60]}",
+                            ref_key=f"lesson_done:{lesson_id}",
+                        )
     return get_lesson(profile_id, lesson_id)
 
 
@@ -1202,15 +1370,21 @@ def _normalize_text(text: str) -> str:
     return s
 
 
-def _extract_lesson_number(text: str) -> int | None:
+def _extract_lesson_number_typed(text: str) -> tuple[int | None, bool]:
+    """Returns (lesson_number, is_explicit_lesson_keyword)."""
     norm = _normalize_text(text)
     m = re.search(r"\b(?:aula|episodio|ep|licao|cap|capitulo)\s*0*(\d+)\b", norm)
     if m:
-        return int(m.group(1))
+        return int(m.group(1)), True
     m2 = re.match(r"^0*(\d+)\b", norm)
     if m2:
-        return int(m2.group(1))
-    return None
+        return int(m2.group(1)), False
+    return None, False
+
+
+def _extract_lesson_number(text: str) -> int | None:
+    num, _ = _extract_lesson_number_typed(text)
+    return num
 
 
 def _meaningful_tokens(text: str) -> set[str]:
@@ -1218,7 +1392,12 @@ def _meaningful_tokens(text: str) -> set[str]:
     return {t for t in norm.split() if len(t) > 1 and t not in _STOP_WORDS and not t.isdigit()}
 
 
-def compute_media_match_score(title_a: str, title_b: str) -> float:
+def compute_media_match_score(
+    title_a: str,
+    title_b: str,
+    msg_id_a: int | None = None,
+    msg_id_b: int | None = None,
+) -> float:
     """Returns similarity score in [0.0, 1.0] for pairing a video lesson with its companion PDF."""
     norm_a = _normalize_text(title_a)
     norm_b = _normalize_text(title_b)
@@ -1227,42 +1406,66 @@ def compute_media_match_score(title_a: str, title_b: str) -> float:
     if norm_a == norm_b:
         return 1.0
 
-    num_a = _extract_lesson_number(title_a)
-    num_b = _extract_lesson_number(title_b)
+    num_a, exp_a = _extract_lesson_number_typed(title_a)
+    num_b, exp_b = _extract_lesson_number_typed(title_b)
     tokens_a = _meaningful_tokens(title_a)
     tokens_b = _meaningful_tokens(title_b)
+    shared_tokens = tokens_a & tokens_b
     overlap = 0.0
     if tokens_a and tokens_b:
-        overlap = len(tokens_a & tokens_b) / min(len(tokens_a), len(tokens_b))
+        overlap = len(shared_tokens) / min(len(tokens_a), len(tokens_b))
+
+    # Guard against cross-module hijacking when two Telegram messages are far apart
+    far_apart = (
+        msg_id_a is not None
+        and msg_id_b is not None
+        and msg_id_a > 0
+        and msg_id_b > 0
+        and abs(int(msg_id_a) - int(msg_id_b)) > 40
+    )
 
     if num_a is not None and num_b is not None:
         if num_a != num_b:
             return 0.0
-        # Same explicit lesson number (e.g. "AULA 2 - COMO LER..." vs "AULA 2_ COMO LER...pdf")
-        return 0.85 + (0.15 * overlap)
+        if exp_a and exp_b:
+            # Both explicitly name "Aula N" (e.g. "AULA 2 - COMO LER..." vs "AULA 2_ COMO LER...pdf")
+            if overlap >= 0.25 or (not far_apart and min(len(tokens_a), len(tokens_b)) <= 1):
+                return 0.85 + (0.15 * overlap)
+            return 0.0
+        # At least one is only a bare leading number (e.g. "3) Período" vs "[ENEM] Guia - Aula 3"):
+        # require real topic word overlap so sub-lessons never hijack unrelated module PDFs!
+        if overlap >= 0.50 and len(shared_tokens) >= 1 and (not far_apart or overlap >= 0.70):
+            return 0.82 + (0.18 * overlap)
+        return 0.0
 
     ratio = SequenceMatcher(None, norm_a, norm_b).ratio()
-    if overlap >= 0.65 and len(tokens_a & tokens_b) >= 2:
+    if overlap >= 0.65 and len(shared_tokens) >= 2:
+        if far_apart and overlap < 0.75:
+            return 0.0
         return max(0.80, 0.70 + 0.30 * overlap)
-    if ratio >= 0.78:
+    if ratio >= 0.82 and (not far_apart or overlap >= 0.65):
         return ratio
     return 0.0
 
 
-def _natural_lesson_sort_key(lesson: dict[str, Any]) -> tuple[int, int, int]:
-    norm = _normalize_text(lesson.get("title", ""))
-    num = _extract_lesson_number(lesson.get("title", ""))
-    if num is not None:
-        return (1, num, int(lesson.get("id", 0)))
-    if any(k in norm for k in ("inaugural", "apresentacao", "boas vindas", "introducao geral")):
-        return (0, 0, int(lesson.get("id", 0)))
-    return (2, int(lesson.get("position", 0)), int(lesson.get("id", 0)))
+def _telegram_lesson_sort_key(lesson: dict[str, Any]) -> tuple[int, int, int]:
+    """
+    Preserves the exact top-to-bottom Telegram order (message_id ASC = Aula 1 at the top).
+    Manual non-Telegram lessons keep their explicit (position, id) order.
+    """
+    v_msg = lesson.get("video_message_id")
+    p_msg = lesson.get("pdf_message_id")
+    msg_id = int(v_msg) if v_msg else (int(p_msg) if p_msg else None)
+    if msg_id is not None and msg_id > 0:
+        return (0, msg_id, int(lesson.get("id", 0)))
+    return (1, int(lesson.get("position", 0)), int(lesson.get("id", 0)))
 
 
 def auto_pair_course_pdfs(profile_id: int, course_id: int, reorder_naturally: bool = True) -> dict[str, Any]:
     """
     Finds standalone PDF lessons in a course and pairs them into their matching video lessons,
-    preserving PDF title & progress, and optionally sorts lessons in natural Aula 1..N order.
+    preserving PDF title & progress, and keeps lessons in exact Telegram chronological order
+    (Aula 1 at the top, never scrambling modules).
     """
     lessons = list_lessons(profile_id, area_id=course_id)
     video_only = [l for l in lessons if l.get("video_source") and not l.get("pdf_source")]
@@ -1280,7 +1483,12 @@ def auto_pair_course_pdfs(profile_id: int, course_id: int, reorder_naturally: bo
             # Prefer matching inside the same module when modules are used
             if pdf_l.get("module_id") and vid_l.get("module_id") and pdf_l["module_id"] != vid_l["module_id"]:
                 continue
-            score = compute_media_match_score(vid_l["title"], pdf_l["title"])
+            score = compute_media_match_score(
+                vid_l["title"],
+                pdf_l["title"],
+                msg_id_a=vid_l.get("video_message_id"),
+                msg_id_b=pdf_l.get("pdf_message_id"),
+            )
             if score > best_score:
                 best_score = score
                 best_vid = vid_l
@@ -1325,7 +1533,7 @@ def auto_pair_course_pdfs(profile_id: int, course_id: int, reorder_naturally: bo
 
     if reorder_naturally:
         remaining = list_lessons(profile_id, area_id=course_id)
-        remaining.sort(key=_natural_lesson_sort_key)
+        remaining.sort(key=_telegram_lesson_sort_key)
         with get_conn() as conn:
             for idx, l in enumerate(remaining):
                 conn.execute(
@@ -1337,6 +1545,73 @@ def auto_pair_course_pdfs(profile_id: int, course_id: int, reorder_naturally: bo
         "course_id": course_id,
         "paired_count": len(paired_pairs),
         "pairs": paired_pairs,
+    }
+
+
+def repair_course_telegram_order(profile_id: int, course_id: int) -> dict[str, Any]:
+    """
+    Repairs an existing Telegram course:
+    1) Detaches any wrongly-paired cross-module PDFs back into their own lesson rows at their true message_id
+       (without losing any study progress);
+    2) Re-runs strict PDF pairing;
+    3) Re-indexes all lessons strictly in Telegram chronological order (message_id ASC = top-to-bottom).
+    """
+    lessons = list_lessons(profile_id, area_id=course_id)
+    unpaired_count = 0
+
+    for l in lessons:
+        if not (l.get("video_source") == "telegram" and l.get("pdf_source") == "telegram"):
+            continue
+        pdf_title = (l.get("pdf_title") or "").strip()
+        if not pdf_title:
+            continue
+        v_msg = l.get("video_message_id")
+        p_msg = l.get("pdf_message_id")
+        score = compute_media_match_score(
+            l.get("title", ""),
+            pdf_title,
+            msg_id_a=v_msg,
+            msg_id_b=p_msg,
+        )
+        if score < 0.78:
+            # Detach wrongly-paired PDF back into its own standalone lesson at its true Telegram position
+            create_lesson(
+                profile_id,
+                {
+                    "area_id": course_id,
+                    "module_id": l.get("module_id"),
+                    "title": pdf_title or f"Material #{p_msg}",
+                    "estimated_minutes": 25,
+                    "pdf_source": "telegram",
+                    "pdf_chat_id": l.get("pdf_chat_id", ""),
+                    "pdf_message_id": p_msg,
+                    "pdf_title": pdf_title,
+                    "pdf_mime": l.get("pdf_mime", ""),
+                    "pdf_size": int(l.get("pdf_size", 0) or 0),
+                    "pdf_page": int(l.get("pdf_page", 1) or 1),
+                },
+            )
+            update_lesson(
+                profile_id,
+                l["id"],
+                {
+                    "pdf_source": "",
+                    "pdf_chat_id": "",
+                    "pdf_message_id": None,
+                    "pdf_path": "",
+                    "pdf_title": "",
+                    "pdf_mime": "",
+                    "pdf_size": 0,
+                    "pdf_page": 1,
+                },
+            )
+            unpaired_count += 1
+
+    pair_res = auto_pair_course_pdfs(profile_id, course_id, reorder_naturally=True)
+    return {
+        "course_id": course_id,
+        "unpaired_count": unpaired_count,
+        "paired_count": pair_res["paired_count"],
     }
 
 
@@ -1454,9 +1729,14 @@ def import_telegram_items_into_course(
                     continue
                 if media_kind == "video" and cand.get("video_source"):
                     continue
+                cand_msg_id = (
+                    cand.get("video_message_id")
+                    if media_kind in ("pdf", "material", "doc", "slide")
+                    else cand.get("pdf_message_id")
+                )
                 score = max(
-                    compute_media_match_score(cand.get("title", ""), title),
-                    compute_media_match_score(cand.get("title", ""), raw_filename),
+                    compute_media_match_score(cand.get("title", ""), title, msg_id_a=cand_msg_id, msg_id_b=msg_id),
+                    compute_media_match_score(cand.get("title", ""), raw_filename, msg_id_a=cand_msg_id, msg_id_b=msg_id),
                 )
                 if score > best_score:
                     best_score = score
@@ -1543,6 +1823,16 @@ def import_telegram_items_into_course(
     if pair_video_pdf:
         pair_res = auto_pair_course_pdfs(profile_id, course_id, reorder_naturally=True)
         paired_count += pair_res["paired_count"]
+    else:
+        # Even without video/PDF pairing, preserve exact Telegram chronological order (Aula 1 at top)
+        remaining = list_lessons(profile_id, area_id=course_id)
+        remaining.sort(key=_telegram_lesson_sort_key)
+        with get_conn() as conn:
+            for idx, l in enumerate(remaining):
+                conn.execute(
+                    "UPDATE lessons SET position = ? WHERE id = ? AND profile_id = ?",
+                    (idx, l["id"], profile_id),
+                )
 
     update_area(profile_id, course_id, {"last_synced_at": utc_now()})
 
@@ -2695,6 +2985,15 @@ def update_simulado_attempt(
             elapsed_seconds=None if was_finished else elapsed,
             accuracy_pct=acc,
         )
+        if not was_finished:
+            bonus = int(round((acc or 0) * 0.5)) if acc is not None else 0
+            award_xp(
+                profile_id,
+                "simulado",
+                120 + bonus,
+                f"Simulado finalizado: {sim['title'][:60]}",
+                ref_key=f"simulado_finish:{attempt_id}",
+            )
     return result
 
 
@@ -2931,6 +3230,1334 @@ def review_flashcard(profile_id: int, card_id: int, rating: str = "medio") -> di
     d["is_due"] = d["due_date"] <= today.isoformat()
     d["is_overdue"] = d["due_date"] < today.isoformat()
     return d
+
+
+# ---------------------------------------------------------------------------
+# XP, Medals & Gamification (starting at Bronze)
+# ---------------------------------------------------------------------------
+
+MEDAL_TIERS: list[dict[str, Any]] = [
+    {"key": "bronze_1", "name": "Bronze I", "tier": "bronze", "min_xp": 0, "color": "#cd7f32"},
+    {"key": "bronze_2", "name": "Bronze II", "tier": "bronze", "min_xp": 150, "color": "#cd7f32"},
+    {"key": "bronze_3", "name": "Bronze III", "tier": "bronze", "min_xp": 350, "color": "#cd7f32"},
+    {"key": "prata_1", "name": "Prata I", "tier": "prata", "min_xp": 600, "color": "#94a3b8"},
+    {"key": "prata_2", "name": "Prata II", "tier": "prata", "min_xp": 1000, "color": "#cbd5e1"},
+    {"key": "prata_3", "name": "Prata III", "tier": "prata", "min_xp": 1500, "color": "#e2e8f0"},
+    {"key": "ouro_1", "name": "Ouro I", "tier": "ouro", "min_xp": 2200, "color": "#eab308"},
+    {"key": "ouro_2", "name": "Ouro II", "tier": "ouro", "min_xp": 3200, "color": "#f59e0b"},
+    {"key": "ouro_3", "name": "Ouro III", "tier": "ouro", "min_xp": 4500, "color": "#fbbf24"},
+    {"key": "platina", "name": "Platina", "tier": "platina", "min_xp": 6500, "color": "#38bdf8"},
+    {"key": "diamante", "name": "Diamante", "tier": "diamante", "min_xp": 9500, "color": "#a855f7"},
+    {"key": "lendario", "name": "Lendário", "tier": "lendario", "min_xp": 14000, "color": "#10b981"},
+]
+
+
+def _insert_xp_event(
+    conn: sqlite3.Connection,
+    profile_id: int,
+    event_type: str,
+    xp_amount: int,
+    label: str = "",
+    ref_key: str = "",
+) -> bool:
+    if xp_amount <= 0:
+        return False
+    today_str = datetime.now().date().isoformat()
+    if ref_key:
+        exists = conn.execute(
+            "SELECT id FROM xp_events WHERE profile_id = ? AND ref_key = ? LIMIT 1",
+            (profile_id, ref_key),
+        ).fetchone()
+        if exists:
+            return False
+    conn.execute(
+        """
+        INSERT INTO xp_events (profile_id, event_type, xp_amount, label, ref_key, event_date, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (profile_id, event_type, int(xp_amount), label[:180], ref_key[:120], today_str, utc_now()),
+    )
+    return True
+
+
+def award_xp(
+    profile_id: int,
+    event_type: str,
+    xp_amount: int,
+    label: str = "",
+    ref_key: str = "",
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        added = _insert_xp_event(conn, profile_id, event_type, xp_amount, label, ref_key)
+    summary = get_xp_summary(profile_id)
+    summary["awarded_now"] = int(xp_amount) if added else 0
+    return summary
+
+
+def record_daily_access_xp(profile_id: int) -> dict[str, Any]:
+    today_str = datetime.now().date().isoformat()
+    return award_xp(
+        profile_id,
+        "daily_login",
+        15,
+        f"Acesso diário à plataforma ({today_str})",
+        ref_key=f"daily_login:{today_str}",
+    )
+
+
+DAILY_THINKERS: list[dict[str, str]] = [
+    {
+        "slug": "aristoteles",
+        "name": "Aristóteles",
+        "role": "Filósofo",
+        "era": "384–322 a.C.",
+        "photo": "/static/img/thinkers/aristoteles.jpg",
+        "quote": "Nós somos aquilo que fazemos repetidamente. Excelência, portanto, não é um ato, mas um hábito.",
+    },
+    {
+        "slug": "socrates",
+        "name": "Sócrates",
+        "role": "Filósofo",
+        "era": "470–399 a.C.",
+        "photo": "/static/img/thinkers/socrates.jpg",
+        "quote": "Uma vida sem reflexão não merece ser vivida.",
+    },
+    {
+        "slug": "platao",
+        "name": "Platão",
+        "role": "Filósofo",
+        "era": "428–348 a.C.",
+        "photo": "/static/img/thinkers/platao.jpg",
+        "quote": "A primeira e a melhor vitória é conquistar a si mesmo.",
+    },
+    {
+        "slug": "kant",
+        "name": "Immanuel Kant",
+        "role": "Filósofo",
+        "era": "1724–1804",
+        "photo": "/static/img/thinkers/kant.jpg",
+        "quote": "Ousa saber! Tenha coragem de fazer uso do teu próprio entendimento.",
+    },
+    {
+        "slug": "descartes",
+        "name": "René Descartes",
+        "role": "Filósofo",
+        "era": "1596–1650",
+        "photo": "/static/img/thinkers/descartes.jpg",
+        "quote": "Não basta ter um bom espírito; o principal é aplicá-lo bem.",
+    },
+    {
+        "slug": "nietzsche",
+        "name": "Friedrich Nietzsche",
+        "role": "Filósofo",
+        "era": "1844–1900",
+        "photo": "/static/img/thinkers/nietzsche.jpg",
+        "quote": "Quem tem um porquê para viver pode suportar quase qualquer como.",
+    },
+    {
+        "slug": "arendt",
+        "name": "Hannah Arendt",
+        "role": "Filósofa Política",
+        "era": "1906–1975",
+        "photo": "/static/img/thinkers/arendt.jpg",
+        "quote": "A educação é o ponto em que decidimos se amamos o mundo o bastante para assumirmos a responsabilidade por ele.",
+    },
+    {
+        "slug": "foucault",
+        "name": "Michel Foucault",
+        "role": "Filósofo",
+        "era": "1926–1984",
+        "photo": "/static/img/thinkers/foucault.jpg",
+        "quote": "O saber é a única ferramenta capaz de nos fazer pensar de outro modo além daquilo que já sabemos.",
+    },
+    {
+        "slug": "beauvoir",
+        "name": "Simone de Beauvoir",
+        "role": "Filósofa",
+        "era": "1908–1986",
+        "photo": "/static/img/thinkers/beauvoir.jpg",
+        "quote": "Mude sua vida hoje. Não aposte no futuro, aja agora, sem demora.",
+    },
+    {
+        "slug": "sartre",
+        "name": "Jean-Paul Sartre",
+        "role": "Filósofo",
+        "era": "1905–1980",
+        "photo": "/static/img/thinkers/sartre.jpg",
+        "quote": "Não importa o que fizeram de nós; o que importa é o que fazemos com aquilo que fizeram de nós.",
+    },
+    {
+        "slug": "durkheim",
+        "name": "Émile Durkheim",
+        "role": "Sociólogo",
+        "era": "1858–1917",
+        "photo": "/static/img/thinkers/durkheim.jpg",
+        "quote": "A disciplina regulariza a vontade e é a própria condição da verdadeira liberdade.",
+    },
+    {
+        "slug": "weber",
+        "name": "Max Weber",
+        "role": "Sociólogo",
+        "era": "1864–1920",
+        "photo": "/static/img/thinkers/weber.jpg",
+        "quote": "O homem não teria alcançado o possível se, repetidas vezes, não tivesse tentado o impossível.",
+    },
+    {
+        "slug": "marx",
+        "name": "Karl Marx",
+        "role": "Sociólogo e Filósofo",
+        "era": "1818–1883",
+        "photo": "/static/img/thinkers/marx.jpg",
+        "quote": "Não há estrada real para a ciência, e só têm probabilidade de chegar aos seus cumes luminosos aqueles que não temem a fadiga de escalar suas trilhas íngremes.",
+    },
+    {
+        "slug": "bourdieu",
+        "name": "Pierre Bourdieu",
+        "role": "Sociólogo",
+        "era": "1930–2002",
+        "photo": "/static/img/thinkers/bourdieu.jpg",
+        "quote": "Compreender o mundo social é o primeiro passo para conquistar autonomia diante dele.",
+    },
+    {
+        "slug": "bauman",
+        "name": "Zygmunt Bauman",
+        "role": "Sociólogo",
+        "era": "1925–2017",
+        "photo": "/static/img/thinkers/bauman.jpg",
+        "quote": "Aprender continuamente não é um luxo; é a arte de permanecer lúcido em tempos de mudança.",
+    },
+    {
+        "slug": "paulo_freire",
+        "name": "Paulo Freire",
+        "role": "Educador e Filósofo",
+        "era": "1921–1997",
+        "photo": "/static/img/thinkers/paulo_freire.jpg",
+        "quote": "A educação não transforma o mundo. A educação muda as pessoas. Pessoas transformam o mundo.",
+    },
+    {
+        "slug": "maquiavel",
+        "name": "Nicolau Maquiavel",
+        "role": "Filósofo Político",
+        "era": "1469–1527",
+        "photo": "/static/img/thinkers/maquiavel.jpg",
+        "quote": "Onde há grande vontade, não pode haver grandes dificuldades.",
+    },
+    {
+        "slug": "rousseau",
+        "name": "Jean-Jacques Rousseau",
+        "role": "Filósofo",
+        "era": "1712–1778",
+        "photo": "/static/img/thinkers/rousseau.jpg",
+        "quote": "A paciência é amarga, mas o seu fruto é doce.",
+    },
+]
+
+
+def get_daily_thinker(for_date: date | None = None) -> dict[str, str]:
+    """Returns exactly 1 philosopher/sociologist and quote per calendar day (repeats cleanly across days)."""
+    d = for_date or datetime.now().date()
+    item = DAILY_THINKERS[d.toordinal() % len(DAILY_THINKERS)]
+    return {**item, "date": d.isoformat()}
+
+
+def get_xp_summary(profile_id: int) -> dict[str, Any]:
+    today = datetime.now().date()
+    today_str = today.isoformat()
+    start_28 = (today - timedelta(days=27)).isoformat()
+    with get_conn() as conn:
+        total_xp = int(
+            conn.execute(
+                "SELECT COALESCE(SUM(xp_amount), 0) FROM xp_events WHERE profile_id = ? AND event_type != 'study_time'",
+                (profile_id,),
+            ).fetchone()[0]
+        )
+        today_xp = int(
+            conn.execute(
+                "SELECT COALESCE(SUM(xp_amount), 0) FROM xp_events WHERE profile_id = ? AND event_date = ? AND event_type != 'study_time'",
+                (profile_id, today_str),
+            ).fetchone()[0]
+        )
+        active_dates = [
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT event_date FROM xp_events WHERE profile_id = ? AND event_type != 'study_time' ORDER BY event_date DESC LIMIT 365",
+                (profile_id,),
+            ).fetchall()
+        ]
+        daily_rows = conn.execute(
+            """
+            SELECT event_date, COALESCE(SUM(xp_amount), 0) AS xp, COUNT(*) AS actions
+            FROM xp_events
+            WHERE profile_id = ? AND event_date >= ? AND event_type != 'study_time'
+            GROUP BY event_date
+            """,
+            (profile_id, start_28),
+        ).fetchall()
+        daily_map = {r[0]: {"xp": int(r[1]), "actions": int(r[2])} for r in daily_rows}
+
+        q_total = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM question_attempts WHERE profile_id = ?", (profile_id,)
+            ).fetchone()[0]
+        )
+        q_correct = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM question_attempts WHERE profile_id = ? AND is_correct = 1",
+                (profile_id,),
+            ).fetchone()[0]
+        )
+        sim_done = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM simulado_attempts WHERE profile_id = ? AND status = 'finalizado'",
+                (profile_id,),
+            ).fetchone()[0]
+        )
+        goals_done = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM goals WHERE profile_id = ? AND status = 'concluida'",
+                (profile_id,),
+            ).fetchone()[0]
+        )
+        recent = rows_to_dicts(
+            conn.execute(
+                "SELECT * FROM xp_events WHERE profile_id = ? AND event_type != 'study_time' ORDER BY id DESC LIMIT 12",
+                (profile_id,),
+            ).fetchall()
+        )
+
+    # Calculate current consecutive streak & best historical streak
+    date_set = set(active_dates)
+    streak = 0
+    cursor = today
+    while cursor.isoformat() in date_set:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    best_streak = 0
+    sorted_dates = sorted(date.fromisoformat(ds) for ds in date_set if ds)
+    run = 0
+    prev_d: date | None = None
+    for d_obj in sorted_dates:
+        if prev_d and (d_obj - prev_d).days == 1:
+            run += 1
+        else:
+            run = 1
+        if run > best_streak:
+            best_streak = run
+        prev_d = d_obj
+
+    weekday_pt = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+    days_28: list[dict[str, Any]] = []
+    for offset_i in range(27, -1, -1):
+        d_obj = today - timedelta(days=offset_i)
+        d_iso = d_obj.isoformat()
+        info = daily_map.get(d_iso, {"xp": 0, "actions": 0})
+        studied = d_iso in date_set
+        days_28.append(
+            {
+                "date": d_iso,
+                "label": d_obj.strftime("%d/%m"),
+                "weekday": weekday_pt[d_obj.weekday()],
+                "xp": info["xp"],
+                "actions": info["actions"],
+                "studied": studied,
+                "is_today": offset_i == 0,
+            }
+        )
+    streak_chart = {
+        "current_streak": streak,
+        "best_streak": max(best_streak, streak),
+        "active_days_28": sum(1 for x in days_28 if x["studied"]),
+        "days": days_28,
+    }
+
+    current_medal = MEDAL_TIERS[0]
+    next_medal = MEDAL_TIERS[1] if len(MEDAL_TIERS) > 1 else None
+    for idx, tier in enumerate(MEDAL_TIERS):
+        if total_xp >= tier["min_xp"]:
+            current_medal = tier
+            next_medal = MEDAL_TIERS[idx + 1] if idx + 1 < len(MEDAL_TIERS) else None
+
+    if next_medal:
+        span = max(1, next_medal["min_xp"] - current_medal["min_xp"])
+        progress_pct = min(100, round(((total_xp - current_medal["min_xp"]) / span) * 100))
+        xp_to_next = max(0, next_medal["min_xp"] - total_xp)
+    else:
+        progress_pct = 100
+        xp_to_next = 0
+
+    achievements = [
+        {
+            "key": "first_step",
+            "title": "Primeiro Passo",
+            "desc": "Acessou a plataforma e iniciou sua jornada",
+            "tier": "bronze",
+            "unlocked": total_xp >= 15,
+        },
+        {
+            "key": "q_10",
+            "title": "Aquecimento de Questões",
+            "desc": "Resolveu 10+ questões no Banco de Questões",
+            "tier": "bronze",
+            "unlocked": q_total >= 10,
+        },
+        {
+            "key": "q_50",
+            "title": "Caçador de Questões",
+            "desc": "Resolveu 50+ questões com constância",
+            "tier": "prata",
+            "unlocked": q_total >= 50,
+        },
+        {
+            "key": "simulado_1",
+            "title": "Fogo Real",
+            "desc": "Concluiu pelo menos 1 simulado completo",
+            "tier": "prata",
+            "unlocked": sim_done >= 1,
+        },
+        {
+            "key": "streak_7",
+            "title": "Disciplina de Ferro",
+            "desc": "Manteve 7 dias seguidos de estudo ativo",
+            "tier": "ouro",
+            "unlocked": streak >= 7,
+        },
+        {
+            "key": "goals_3",
+            "title": "Cumpridor de Metas",
+            "desc": "Concluiu 3+ metas pessoais",
+            "tier": "ouro",
+            "unlocked": goals_done >= 3,
+        },
+    ]
+
+    return {
+        "total_xp": total_xp,
+        "today_xp": today_xp,
+        "streak_days": streak,
+        "streak_chart": streak_chart,
+        "current_medal": current_medal,
+        "next_medal": next_medal,
+        "progress_pct": progress_pct,
+        "xp_to_next": xp_to_next,
+        "medals_catalog": MEDAL_TIERS,
+        "achievements": achievements,
+        "stats": {
+            "questions_answered": q_total,
+            "questions_correct": q_correct,
+            "accuracy_pct": round((q_correct / q_total) * 100, 1) if q_total else 0.0,
+            "simulados_done": sim_done,
+            "goals_done": goals_done,
+        },
+        "recent_events": recent,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Question Bank (Banco de Questões), Error Notebook & Lists
+# ---------------------------------------------------------------------------
+
+
+def _decode_question_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["options"] = json.loads(d.pop("options_json", "{}"))
+    except json.JSONDecodeError:
+        d["options"] = {}
+    return d
+
+
+def count_questions() -> int:
+    with get_conn() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0])
+
+
+def insert_questions_bulk(items: list[dict[str, Any]], profile_id: int | None = None) -> int:
+    """Inserts questions while skipping duplicates by code or identical statement prefix."""
+    now_iso = utc_now()
+    inserted = 0
+    with get_conn() as conn:
+        existing_codes = {
+            r[0] for r in conn.execute("SELECT code FROM questions WHERE code != ''").fetchall()
+        }
+        existing_stmts = {
+            _normalize_text(r[0])[:110] for r in conn.execute("SELECT statement FROM questions").fetchall()
+        }
+        for idx, q in enumerate(items):
+            stmt = str(q.get("statement") or "").strip()
+            if len(stmt) < 12:
+                continue
+            code = str(q.get("code") or "").strip()
+            stmt_key = _normalize_text(stmt)[:110]
+            if (code and code in existing_codes) or stmt_key in existing_stmts:
+                continue
+            if not code:
+                prefix = {"enem": "EN", "vestibular": "VS", "militar": "ML"}.get(
+                    str(q.get("exam_category") or "enem").lower(), "MI"
+                )
+                code = f"{prefix}{abs(hash(stmt_key)) % 9000 + 1000}"
+            opts = q.get("options") or {}
+            conn.execute(
+                """
+                INSERT INTO questions (
+                    profile_id, code, exam_name, exam_year, exam_category, difficulty,
+                    subject, topic, statement, image_url, image_svg, options_json,
+                    correct_option, bizu_solution, detailed_solution, source, lesson_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile_id,
+                    code,
+                    str(q.get("exam_name") or "ENEM").strip(),
+                    int(q.get("exam_year") or 2024),
+                    str(q.get("exam_category") or "enem").strip().lower(),
+                    str(q.get("difficulty") or "facil").strip().lower(),
+                    str(q.get("subject") or "Geral").strip(),
+                    str(q.get("topic") or "").strip(),
+                    stmt,
+                    str(q.get("image_url") or "").strip(),
+                    str(q.get("image_svg") or "").strip(),
+                    json.dumps(opts, ensure_ascii=False),
+                    str(q.get("correct_option") or "A").strip().upper()[:1],
+                    str(q.get("bizu_solution") or "").strip(),
+                    str(q.get("detailed_solution") or "").strip(),
+                    str(q.get("source") or "acervo").strip(),
+                    int(q["lesson_id"]) if q.get("lesson_id") else None,
+                    now_iso,
+                ),
+            )
+            existing_codes.add(code)
+            existing_stmts.add(stmt_key)
+            inserted += 1
+    return inserted
+
+
+def create_question(profile_id: int | None, data: dict[str, Any]) -> dict[str, Any]:
+    now_iso = utc_now()
+    code = str(data.get("code") or "").strip()
+    if not code:
+        code = f"MI{abs(hash(data['statement'] + now_iso)) % 9000 + 1000}"
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO questions (
+                profile_id, code, exam_name, exam_year, exam_category, exam_edition, difficulty,
+                subject, topic, subtopic, statement, image_url, image_svg, options_json,
+                correct_option, bizu_solution, detailed_solution, source, source_url, lesson_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                profile_id,
+                code,
+                str(data.get("exam_name") or "ENEM").strip(),
+                int(data.get("exam_year") or 2024),
+                str(data.get("exam_category") or "enem").strip().lower(),
+                str(data.get("exam_edition") or "").strip(),
+                str(data.get("difficulty") or "facil").strip().lower(),
+                str(data.get("subject") or "Geral").strip(),
+                str(data.get("topic") or "").strip(),
+                str(data.get("subtopic") or "").strip(),
+                str(data["statement"]).strip(),
+                str(data.get("image_url") or "").strip(),
+                str(data.get("image_svg") or "").strip(),
+                json.dumps(data.get("options") or {}, ensure_ascii=False),
+                str(data.get("correct_option") or "A").strip().upper()[:1],
+                str(data.get("bizu_solution") or "").strip(),
+                str(data.get("detailed_solution") or "").strip(),
+                str(data.get("source") or "manual").strip(),
+                str(data.get("source_url") or "").strip(),
+                int(data["lesson_id"]) if data.get("lesson_id") else None,
+                now_iso,
+            ),
+        )
+        row = conn.execute("SELECT * FROM questions WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _decode_question_row(row)
+
+
+def bulk_insert_questions(items: list[dict[str, Any]], profile_id: int | None = None) -> int:
+    """Fast, low-RAM batch insertion deduplicated by question code."""
+    if not items:
+        return 0
+    now_iso = utc_now()
+    with get_conn() as conn:
+        existing_codes = {
+            r[0]
+            for r in conn.execute("SELECT code FROM questions WHERE code != ''").fetchall()
+        }
+        batch: list[tuple[Any, ...]] = []
+        for q in items:
+            code = str(q.get("code") or "").strip()
+            if code and code in existing_codes:
+                continue
+            if code:
+                existing_codes.add(code)
+            batch.append(
+                (
+                    profile_id,
+                    code,
+                    str(q.get("exam_name") or "ENEM").strip(),
+                    int(q.get("exam_year") or 2024),
+                    str(q.get("exam_category") or "enem").strip().lower(),
+                    str(q.get("exam_edition") or "").strip(),
+                    str(q.get("difficulty") or "medio").strip().lower(),
+                    str(q.get("subject") or "Geral").strip(),
+                    str(q.get("topic") or "").strip(),
+                    str(q.get("subtopic") or "").strip(),
+                    str(q["statement"]).strip(),
+                    str(q.get("image_url") or "").strip(),
+                    str(q.get("image_svg") or "").strip(),
+                    json.dumps(q.get("options") or {}, ensure_ascii=False),
+                    str(q.get("correct_option") or "").strip().upper()[:1],
+                    str(q.get("bizu_solution") or "").strip(),
+                    str(q.get("detailed_solution") or "").strip(),
+                    str(q.get("source") or "acervo").strip(),
+                    str(q.get("source_url") or "").strip(),
+                    None,
+                    now_iso,
+                )
+            )
+        if batch:
+            conn.executemany(
+                """
+                INSERT INTO questions (
+                    profile_id, code, exam_name, exam_year, exam_category, exam_edition, difficulty,
+                    subject, topic, subtopic, statement, image_url, image_svg, options_json,
+                    correct_option, bizu_solution, detailed_solution, source, source_url, lesson_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                batch,
+            )
+    return len(batch)
+
+
+def list_questions(
+    profile_id: int,
+    difficulty: str | None = None,
+    exam_category: str | None = None,
+    exam_name: str | None = None,
+    exam_edition: str | None = None,
+    exam_year: int | None = None,
+    subject: str | None = None,
+    topic: str | None = None,
+    topics: list[str] | None = None,
+    subtopics: list[str] | None = None,
+    status: str | None = None,  # 'all' | 'unanswered' | 'correct' | 'wrong'
+    code: str | None = None,
+    search: str | None = None,
+    only_errors: bool = False,
+    only_unanswered: bool = False,
+    list_id: int | None = None,
+    lesson_id: int | None = None,
+    random_order: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    where = ["(q.profile_id IS NULL OR q.profile_id = ?)", "LOWER(q.subject) NOT IN ('redação', 'redacao')"]
+    params: list[Any] = [profile_id]
+
+    if difficulty:
+        where.append("q.difficulty = ?")
+        params.append(difficulty.strip().lower())
+    if exam_category:
+        where.append("q.exam_category = ?")
+        params.append(exam_category.strip().lower())
+    if exam_name:
+        where.append("LOWER(q.exam_name) LIKE ?")
+        params.append(f"%{exam_name.strip().lower()}%")
+    if exam_edition:
+        where.append("LOWER(q.exam_edition) LIKE ?")
+        params.append(f"%{exam_edition.strip().lower()}%")
+    if exam_year is not None:
+        where.append("q.exam_year = ?")
+        params.append(int(exam_year))
+    if subject:
+        where.append("LOWER(q.subject) = ?")
+        params.append(subject.strip().lower())
+    if topic:
+        where.append("LOWER(q.topic) LIKE ?")
+        params.append(f"%{topic.strip().lower()}%")
+
+    clean_topics = [t.strip().lower() for t in (topics or []) if t and t.strip()]
+    clean_subtopics = [s.strip().lower() for s in (subtopics or []) if s and s.strip()]
+    if clean_topics and clean_subtopics:
+        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in clean_topics)
+        s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
+        where.append(f"(({t_conds}) AND ({s_conds}))")
+        params.extend(clean_topics + clean_subtopics)
+    elif clean_topics:
+        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in clean_topics)
+        where.append(f"({t_conds})")
+        params.extend(clean_topics)
+    elif clean_subtopics:
+        s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
+        where.append(f"({s_conds})")
+        params.extend(clean_subtopics)
+
+    if code:
+        c_like = f"%{code.strip().lower()}%"
+        where.append("LOWER(q.code) LIKE ?")
+        params.append(c_like)
+    if search:
+        s_like = f"%{search.strip().lower()}%"
+        where.append(
+            "(LOWER(q.statement) LIKE ? OR LOWER(q.code) LIKE ? OR LOWER(q.subject) LIKE ? OR LOWER(q.topic) LIKE ? OR LOWER(q.subtopic) LIKE ? OR LOWER(q.exam_name) LIKE ?)"
+        )
+        params.extend([s_like, s_like, s_like, s_like, s_like, s_like])
+    if lesson_id is not None:
+        where.append("q.lesson_id = ?")
+        params.append(int(lesson_id))
+
+    join_extra = ""
+    if list_id is not None:
+        join_extra = "JOIN question_list_items qli ON qli.question_id = q.id AND qli.list_id = ?"
+        params = [int(list_id)] + params
+
+    eff_status = (status or "").strip().lower()
+    if only_errors:
+        where.append(
+            """
+            EXISTS (
+                SELECT 1 FROM question_attempts qa
+                WHERE qa.profile_id = ? AND qa.question_id = q.id AND qa.in_error_notebook = 1
+                  AND qa.id = (SELECT MAX(id) FROM question_attempts qa2 WHERE qa2.profile_id = ? AND qa2.question_id = q.id)
+            )
+            """
+        )
+        params.extend([profile_id, profile_id])
+    elif only_unanswered or eff_status == "unanswered":
+        where.append(
+            "NOT EXISTS (SELECT 1 FROM question_attempts qa WHERE qa.profile_id = ? AND qa.question_id = q.id)"
+        )
+        params.append(profile_id)
+    elif eff_status == "correct":
+        where.append(
+            """
+            EXISTS (
+                SELECT 1 FROM question_attempts qa
+                WHERE qa.profile_id = ? AND qa.question_id = q.id AND qa.is_correct = 1
+                  AND qa.id = (SELECT MAX(id) FROM question_attempts qa2 WHERE qa2.profile_id = ? AND qa2.question_id = q.id)
+            )
+            """
+        )
+        params.extend([profile_id, profile_id])
+    elif eff_status == "wrong":
+        where.append(
+            """
+            EXISTS (
+                SELECT 1 FROM question_attempts qa
+                WHERE qa.profile_id = ? AND qa.question_id = q.id AND qa.is_correct = 0
+                  AND qa.id = (SELECT MAX(id) FROM question_attempts qa2 WHERE qa2.profile_id = ? AND qa2.question_id = q.id)
+            )
+            """
+        )
+        params.extend([profile_id, profile_id])
+
+    where_sql = " AND ".join(where)
+    with get_conn() as conn:
+        total = int(
+            conn.execute(
+                f"SELECT COUNT(*) FROM questions q {join_extra} WHERE {where_sql}",
+                params,
+            ).fetchone()[0]
+        )
+        order_sql = "RANDOM()" if random_order else "q.exam_year DESC, q.id ASC"
+        rows = conn.execute(
+            f"""
+            SELECT q.*
+            FROM questions q
+            {join_extra}
+            WHERE {where_sql}
+            ORDER BY {order_sql}
+            LIMIT ? OFFSET ?
+            """,
+            params + [int(limit), int(offset)],
+        ).fetchall()
+
+        q_ids = [int(r["id"]) for r in rows]
+        latest_attempts: dict[int, dict[str, Any]] = {}
+        list_memberships: dict[int, list[int]] = {}
+        if q_ids:
+            ph = ",".join("?" for _ in q_ids)
+            att_rows = conn.execute(
+                f"""
+                SELECT qa.*
+                FROM question_attempts qa
+                WHERE qa.profile_id = ? AND qa.question_id IN ({ph})
+                  AND qa.id IN (
+                      SELECT MAX(id) FROM question_attempts
+                      WHERE profile_id = ? AND question_id IN ({ph})
+                      GROUP BY question_id
+                  )
+                """,
+                [profile_id] + q_ids + [profile_id] + q_ids,
+            ).fetchall()
+            for ar in att_rows:
+                latest_attempts[int(ar["question_id"])] = dict(ar)
+
+            mem_rows = conn.execute(
+                f"""
+                SELECT qli.question_id, qli.list_id
+                FROM question_list_items qli
+                JOIN question_lists ql ON ql.id = qli.list_id
+                WHERE ql.profile_id = ? AND qli.question_id IN ({ph})
+                """,
+                [profile_id] + q_ids,
+            ).fetchall()
+            for mr in mem_rows:
+                list_memberships.setdefault(int(mr["question_id"]), []).append(int(mr["list_id"]))
+
+    items = []
+    for r in rows:
+        d = _decode_question_row(r)
+        att = latest_attempts.get(d["id"])
+        d["last_attempt"] = att
+        d["in_error_notebook"] = bool(att and att.get("in_error_notebook"))
+        d["list_ids"] = list_memberships.get(d["id"], [])
+        items.append(d)
+
+    return {"total": total, "items": items}
+
+
+def get_question_bank_facets(profile_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        subj_rows = conn.execute(
+            """
+            SELECT subject, COUNT(*) AS cnt
+            FROM questions
+            WHERE (profile_id IS NULL OR profile_id = ?)
+              AND subject != ''
+              AND LOWER(subject) NOT IN ('redação', 'redacao')
+            GROUP BY subject
+            ORDER BY cnt DESC, subject ASC
+            """,
+            (profile_id,),
+        ).fetchall()
+        subjects = [r[0] for r in subj_rows]
+        subject_counts = {r[0]: int(r[1]) for r in subj_rows}
+
+        exam_rows = conn.execute(
+            """
+            SELECT exam_name, exam_category, COUNT(*) AS cnt
+            FROM questions
+            WHERE (profile_id IS NULL OR profile_id = ?) AND exam_name != ''
+            GROUP BY exam_name, exam_category
+            ORDER BY cnt DESC, exam_name ASC
+            """,
+            (profile_id,),
+        ).fetchall()
+        exams = list(dict.fromkeys(r[0] for r in exam_rows))
+        exam_details = [{"name": r[0], "category": r[1], "count": int(r[2])} for r in exam_rows]
+
+        raw_editions = [
+            r[0]
+            for r in conn.execute(
+                """
+                SELECT DISTINCT exam_edition
+                FROM questions
+                WHERE (profile_id IS NULL OR profile_id = ?) AND exam_category = 'enem' AND exam_edition != ''
+                ORDER BY exam_edition ASC
+                """,
+                (profile_id,),
+            ).fetchall()
+        ]
+        editions = list(dict.fromkeys(raw_editions))
+        years = [
+            int(r[0])
+            for r in conn.execute(
+                """
+                SELECT DISTINCT exam_year
+                FROM questions
+                WHERE (profile_id IS NULL OR profile_id = ?) AND exam_year > 0
+                ORDER BY exam_year DESC
+                """,
+                (profile_id,),
+            ).fetchall()
+        ]
+        tax_rows = conn.execute(
+            """
+            SELECT subject, topic, subtopic, COUNT(*) AS cnt
+            FROM questions
+            WHERE (profile_id IS NULL OR profile_id = ?) AND subject != '' AND topic != ''
+            GROUP BY subject, topic, subtopic
+            ORDER BY subject ASC, cnt DESC
+            """,
+            (profile_id,),
+        ).fetchall()
+        taxonomy: dict[str, dict[str, list[str]]] = {}
+        for tr in tax_rows:
+            s_name, t_name, st_name = tr[0], tr[1], tr[2]
+            t_map = taxonomy.setdefault(s_name, {})
+            st_list = t_map.setdefault(t_name, [])
+            if st_name and st_name not in st_list:
+                st_list.append(st_name)
+
+        by_diff = {
+            r[0]: int(r[1])
+            for r in conn.execute(
+                "SELECT difficulty, COUNT(*) FROM questions WHERE (profile_id IS NULL OR profile_id = ?) GROUP BY difficulty",
+                (profile_id,),
+            ).fetchall()
+        }
+        by_cat = {
+            r[0]: int(r[1])
+            for r in conn.execute(
+                "SELECT exam_category, COUNT(*) FROM questions WHERE (profile_id IS NULL OR profile_id = ?) GROUP BY exam_category",
+                (profile_id,),
+            ).fetchall()
+        }
+        error_count = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM question_attempts qa
+                WHERE qa.profile_id = ? AND qa.in_error_notebook = 1
+                  AND qa.id = (SELECT MAX(id) FROM question_attempts qa2 WHERE qa2.profile_id = ? AND qa2.question_id = qa.question_id)
+                """,
+                (profile_id, profile_id),
+            ).fetchone()[0]
+        )
+    return {
+        "subjects": subjects,
+        "subject_counts": subject_counts,
+        "exams": exams,
+        "exam_details": exam_details,
+        "editions": editions,
+        "years": years,
+        "taxonomy": taxonomy,
+        "by_difficulty": {
+            "facil": by_diff.get("facil", 0),
+            "medio": by_diff.get("medio", 0),
+            "dificil": by_diff.get("dificil", 0),
+        },
+        "by_category": {
+            "enem": by_cat.get("enem", 0),
+            "vestibular": by_cat.get("vestibular", 0),
+            "militar": by_cat.get("militar", 0),
+        },
+        "total": sum(by_diff.values()),
+        "error_notebook_count": error_count,
+    }
+
+
+def record_question_attempt(
+    profile_id: int,
+    question_id: int,
+    selected_option: str,
+    elapsed_seconds: int = 0,
+    add_to_error_notebook: bool | None = None,
+) -> dict[str, Any] | None:
+    sel = str(selected_option or "").strip().upper()[:1]
+    with get_conn() as conn:
+        q_row = conn.execute("SELECT * FROM questions WHERE id = ?", (question_id,)).fetchone()
+        if not q_row:
+            return None
+        q = _decode_question_row(q_row)
+        is_correct = 1 if sel == str(q["correct_option"]).upper() else 0
+        in_err = (1 if add_to_error_notebook else 0) if add_to_error_notebook is not None else (0 if is_correct else 1)
+
+        cur = conn.execute(
+            """
+            INSERT INTO question_attempts (
+                profile_id, question_id, selected_option, is_correct, elapsed_seconds, in_error_notebook, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (profile_id, question_id, sel, is_correct, max(0, int(elapsed_seconds)), in_err, utc_now()),
+        )
+        attempt_id = int(cur.lastrowid)
+
+        # Differentiated XP: correct pays higher by difficulty, wrong still gives effort XP!
+        diff = str(q.get("difficulty") or "facil").lower()
+        xp_map_correct = {"facil": 20, "medio": 30, "dificil": 40}
+        xp_gain = xp_map_correct.get(diff, 20) if is_correct else 5
+        ev_type = "question_correct" if is_correct else "question_wrong"
+        ev_label = (
+            f"Acerto ({diff.capitalize()}) • {q['exam_name']} {q['exam_year']}"
+            if is_correct
+            else f"Treino/Erro ({diff.capitalize()}) • {q['exam_name']} {q['exam_year']}"
+        )
+        _insert_xp_event(conn, profile_id, ev_type, xp_gain, ev_label)
+        att_row = conn.execute("SELECT * FROM question_attempts WHERE id = ?", (attempt_id,)).fetchone()
+
+    return {
+        "attempt": dict(att_row),
+        "is_correct": bool(is_correct),
+        "correct_option": q["correct_option"],
+        "bizu_solution": q["bizu_solution"],
+        "detailed_solution": q["detailed_solution"],
+        "in_error_notebook": bool(in_err),
+        "xp_gained": xp_gain,
+        "xp_summary": get_xp_summary(profile_id),
+    }
+
+
+def toggle_question_error_notebook(
+    profile_id: int, question_id: int, in_notebook: bool
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        last = conn.execute(
+            "SELECT id FROM question_attempts WHERE profile_id = ? AND question_id = ? ORDER BY id DESC LIMIT 1",
+            (profile_id, question_id),
+        ).fetchone()
+        if last:
+            conn.execute(
+                "UPDATE question_attempts SET in_error_notebook = ? WHERE id = ?",
+                (1 if in_notebook else 0, last["id"]),
+            )
+        elif in_notebook:
+            conn.execute(
+                """
+                INSERT INTO question_attempts (profile_id, question_id, selected_option, is_correct, elapsed_seconds, in_error_notebook, created_at)
+                VALUES (?, ?, '', 0, 0, 1, ?)
+                """,
+                (profile_id, question_id, utc_now()),
+            )
+    return {"question_id": question_id, "in_error_notebook": in_notebook}
+
+
+def list_question_lists(profile_id: int) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT ql.*,
+                   (SELECT COUNT(*) FROM question_list_items qli WHERE qli.list_id = ql.id) AS items_count
+            FROM question_lists ql
+            WHERE ql.profile_id = ?
+            ORDER BY ql.id DESC
+            """,
+            (profile_id,),
+        ).fetchall()
+    return rows_to_dicts(rows)
+
+
+def create_question_list(
+    profile_id: int, name: str, description: str = "", question_ids: list[int] | None = None
+) -> dict[str, Any]:
+    now_iso = utc_now()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO question_lists (profile_id, name, description, is_error_notebook, created_at) VALUES (?, ?, ?, 0, ?)",
+            (profile_id, name.strip(), description.strip(), now_iso),
+        )
+        lid = int(cur.lastrowid)
+        for pos, qid in enumerate(question_ids or []):
+            conn.execute(
+                "INSERT OR IGNORE INTO question_list_items (list_id, question_id, position) VALUES (?, ?, ?)",
+                (lid, int(qid), pos),
+            )
+        row = conn.execute(
+            """
+            SELECT ql.*, (SELECT COUNT(*) FROM question_list_items qli WHERE qli.list_id = ql.id) AS items_count
+            FROM question_lists ql WHERE ql.id = ?
+            """,
+            (lid,),
+        ).fetchone()
+    return dict(row)
+
+
+def add_question_to_list(profile_id: int, list_id: int, question_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        own = conn.execute(
+            "SELECT id FROM question_lists WHERE id = ? AND profile_id = ?", (list_id, profile_id)
+        ).fetchone()
+        if not own:
+            raise ValueError("Lista não encontrada.")
+        max_pos = conn.execute(
+            "SELECT COALESCE(MAX(position), -1) FROM question_list_items WHERE list_id = ?", (list_id,)
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT OR IGNORE INTO question_list_items (list_id, question_id, position) VALUES (?, ?, ?)",
+            (list_id, int(question_id), int(max_pos) + 1),
+        )
+    return {"added": True, "list_id": list_id, "question_id": question_id}
+
+
+def remove_question_from_list(profile_id: int, list_id: int, question_id: int) -> bool:
+    with get_conn() as conn:
+        own = conn.execute(
+            "SELECT id FROM question_lists WHERE id = ? AND profile_id = ?", (list_id, profile_id)
+        ).fetchone()
+        if not own:
+            return False
+        cur = conn.execute(
+            "DELETE FROM question_list_items WHERE list_id = ? AND question_id = ?",
+            (list_id, int(question_id)),
+        )
+        return cur.rowcount > 0
+
+
+def delete_question_list(profile_id: int, list_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM question_lists WHERE id = ? AND profile_id = ?", (list_id, profile_id)
+        )
+        return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Goals, Habits & Mood Tracker ("Metas")
+# ---------------------------------------------------------------------------
+
+DEFAULT_HABITS: list[tuple[str, str, str, int]] = [
+    ("Água (8+ copos)", "bem_estar", "droplet", 7),
+    ("Sono (7h+)", "bem_estar", "moon", 7),
+    ("Exercício físico (30min+)", "bem_estar", "activity", 5),
+    ("Mindfulness / Meditação", "bem_estar", "sun", 5),
+    ("Alimentação saudável", "bem_estar", "heart", 7),
+    ("Meta diária cumprida", "estudo", "target", 6),
+    ("Flashcards feitos", "estudo", "layers", 6),
+    ("Questões feitas", "estudo", "check_square", 6),
+]
+
+
+def ensure_default_habits(profile_id: int) -> None:
+    with get_conn() as conn:
+        count = int(
+            conn.execute("SELECT COUNT(*) FROM habits WHERE profile_id = ?", (profile_id,)).fetchone()[0]
+        )
+        if count > 0:
+            return
+        now_iso = utc_now()
+        for pos, (title, cat, icon, target) in enumerate(DEFAULT_HABITS):
+            conn.execute(
+                """
+                INSERT INTO habits (profile_id, title, category, icon, weekly_target, position, active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (profile_id, title, cat, icon, target, pos, now_iso),
+            )
+
+
+def get_metas_week(profile_id: int, week_start_str: str | None = None) -> dict[str, Any]:
+    ensure_default_habits(profile_id)
+    today = datetime.now().date()
+    if week_start_str:
+        try:
+            ref_day = date.fromisoformat(week_start_str)
+        except ValueError:
+            ref_day = today
+    else:
+        ref_day = today
+    monday = ref_day - timedelta(days=ref_day.weekday())
+    days = [(monday + timedelta(days=i)) for i in range(7)]
+    day_isos = [d.isoformat() for d in days]
+    wd_names = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+
+    with get_conn() as conn:
+        habits = rows_to_dicts(
+            conn.execute(
+                "SELECT * FROM habits WHERE profile_id = ? AND active = 1 ORDER BY CASE category WHEN 'bem_estar' THEN 0 ELSE 1 END, position ASC, id ASC",
+                (profile_id,),
+            ).fetchall()
+        )
+        h_logs = conn.execute(
+            """
+            SELECT habit_id, log_date, completed FROM habit_logs
+            WHERE profile_id = ? AND log_date >= ? AND log_date <= ? AND completed = 1
+            """,
+            (profile_id, day_isos[0], day_isos[-1]),
+        ).fetchall()
+        mood_rows = conn.execute(
+            """
+            SELECT log_date, mood_score, mood_label, notes FROM mood_logs
+            WHERE profile_id = ? AND log_date >= ? AND log_date <= ?
+            """,
+            (profile_id, day_isos[0], day_isos[-1]),
+        ).fetchall()
+        goals = rows_to_dicts(
+            conn.execute(
+                "SELECT * FROM goals WHERE profile_id = ? ORDER BY CASE status WHEN 'ativa' THEN 0 ELSE 1 END, id DESC",
+                (profile_id,),
+            ).fetchall()
+        )
+
+    done_map: dict[int, set[str]] = {}
+    for hl in h_logs:
+        done_map.setdefault(int(hl["habit_id"]), set()).add(hl["log_date"])
+
+    mood_map = {r["log_date"]: dict(r) for r in mood_rows}
+
+    for h in habits:
+        h_days = done_map.get(h["id"], set())
+        h["days"] = {iso: (iso in h_days) for iso in day_isos}
+        h["completed_count"] = len(h_days)
+
+    total_habits = max(1, len(habits))
+    chart_series = []
+    for idx, d in enumerate(days):
+        iso = d.isoformat()
+        day_done = sum(1 for h in habits if h["days"].get(iso))
+        habit_pct = round((day_done / total_habits) * 100)
+        m = mood_map.get(iso)
+        chart_series.append(
+            {
+                "date": iso,
+                "label": wd_names[idx],
+                "day_num": d.day,
+                "is_today": iso == today.isoformat(),
+                "habits_done": day_done,
+                "habits_total": len(habits),
+                "habit_pct": habit_pct,
+                "mood_score": int(m["mood_score"]) if m else None,
+                "mood_label": m["mood_label"] if m else "",
+            }
+        )
+
+    return {
+        "week_start": day_isos[0],
+        "week_end": day_isos[-1],
+        "days": [
+            {"date": d.isoformat(), "weekday": wd_names[i], "day_num": d.day, "is_today": d == today}
+            for i, d in enumerate(days)
+        ],
+        "habits": habits,
+        "chart": chart_series,
+        "goals": goals,
+        "xp": get_xp_summary(profile_id),
+    }
+
+
+def toggle_habit_log(profile_id: int, habit_id: int, log_date: str, completed: bool) -> dict[str, Any]:
+    with get_conn() as conn:
+        h = conn.execute(
+            "SELECT * FROM habits WHERE id = ? AND profile_id = ?", (habit_id, profile_id)
+        ).fetchone()
+        if not h:
+            raise ValueError("Hábito não encontrado.")
+        if completed:
+            conn.execute(
+                """
+                INSERT INTO habit_logs (profile_id, habit_id, log_date, completed)
+                VALUES (?, ?, ?, 1)
+                ON CONFLICT(profile_id, habit_id, log_date) DO UPDATE SET completed = 1
+                """,
+                (profile_id, habit_id, log_date),
+            )
+            _insert_xp_event(
+                conn,
+                profile_id,
+                "habit",
+                15,
+                f"Hábito cumprido: {h['title']}",
+                ref_key=f"habit:{habit_id}:{log_date}",
+            )
+        else:
+            conn.execute(
+                "DELETE FROM habit_logs WHERE profile_id = ? AND habit_id = ? AND log_date = ?",
+                (profile_id, habit_id, log_date),
+            )
+    return {"habit_id": habit_id, "log_date": log_date, "completed": completed, "xp": get_xp_summary(profile_id)}
+
+
+def create_habit(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    with get_conn() as conn:
+        max_pos = conn.execute(
+            "SELECT COALESCE(MAX(position), -1) FROM habits WHERE profile_id = ?", (profile_id,)
+        ).fetchone()[0]
+        cur = conn.execute(
+            """
+            INSERT INTO habits (profile_id, title, category, icon, weekly_target, position, active, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (
+                profile_id,
+                str(data["title"]).strip(),
+                str(data.get("category") or "estudo").strip(),
+                str(data.get("icon") or "check").strip(),
+                max(1, min(7, int(data.get("weekly_target") or 7))),
+                int(max_pos) + 1,
+                utc_now(),
+            ),
+        )
+        row = conn.execute("SELECT * FROM habits WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+def delete_habit(profile_id: int, habit_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM habits WHERE id = ? AND profile_id = ?", (habit_id, profile_id))
+        return cur.rowcount > 0
+
+
+def set_mood_log(
+    profile_id: int, log_date: str, mood_score: int, mood_label: str = "", notes: str = ""
+) -> dict[str, Any]:
+    score = max(1, min(5, int(mood_score)))
+    default_labels = {1: "Estressado", 2: "Cansado", 3: "Neutro", 4: "Bem", 5: "Ótimo"}
+    lbl = mood_label.strip() or default_labels.get(score, "Neutro")
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO mood_logs (profile_id, log_date, mood_score, mood_label, notes)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(profile_id, log_date) DO UPDATE SET
+                mood_score = excluded.mood_score,
+                mood_label = excluded.mood_label,
+                notes = excluded.notes
+            """,
+            (profile_id, log_date, score, lbl, notes.strip()),
+        )
+    return {"log_date": log_date, "mood_score": score, "mood_label": lbl, "notes": notes.strip()}
+
+
+def create_goal(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO goals (profile_id, title, category, target_value, current_value, unit, deadline, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'ativa', ?)
+            """,
+            (
+                profile_id,
+                str(data["title"]).strip(),
+                str(data.get("category") or "estudo").strip(),
+                max(1, int(data.get("target_value") or 100)),
+                max(0, int(data.get("current_value") or 0)),
+                str(data.get("unit") or "%").strip(),
+                str(data.get("deadline") or "").strip(),
+                utc_now(),
+            ),
+        )
+        row = conn.execute("SELECT * FROM goals WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+def update_goal(profile_id: int, goal_id: int, data: dict[str, Any]) -> dict[str, Any] | None:
+    allowed = {"title", "category", "target_value", "current_value", "unit", "deadline", "status"}
+    updates = {k: v for k, v in data.items() if k in allowed and v is not None}
+    with get_conn() as conn:
+        prev = conn.execute(
+            "SELECT * FROM goals WHERE id = ? AND profile_id = ?", (goal_id, profile_id)
+        ).fetchone()
+        if not prev:
+            return None
+        prev_d = dict(prev)
+        new_curr = int(updates.get("current_value", prev_d["current_value"]))
+        new_tgt = int(updates.get("target_value", prev_d["target_value"]))
+        if new_curr >= new_tgt and updates.get("status") != "ativa":
+            updates["status"] = "concluida"
+        if updates.get("status") == "concluida" and prev_d["status"] != "concluida":
+            updates["completed_at"] = utc_now()
+            _insert_xp_event(
+                conn,
+                profile_id,
+                "goal",
+                50,
+                f"Meta alcançada: {updates.get('title', prev_d['title'])[:60]}",
+                ref_key=f"goal_done:{goal_id}",
+            )
+        if updates:
+            set_clause = ", ".join(f"{k} = ?" for k in updates)
+            conn.execute(
+                f"UPDATE goals SET {set_clause} WHERE id = ? AND profile_id = ?",
+                list(updates.values()) + [goal_id, profile_id],
+            )
+        row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
+    return row_to_dict(row)
+
+
+def delete_goal(profile_id: int, goal_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM goals WHERE id = ? AND profile_id = ?", (goal_id, profile_id))
+        return cur.rowcount > 0
 
 
 def get_simulado_correction_details(
@@ -3440,4 +5067,1332 @@ def review_flashcard(profile_id: int, card_id: int, rating: str = "medio") -> di
     d["is_due"] = d["due_date"] <= today.isoformat()
     d["is_overdue"] = d["due_date"] < today.isoformat()
     return d
+
+
+# ---------------------------------------------------------------------------
+# XP, Medals & Gamification (starting at Bronze)
+# ---------------------------------------------------------------------------
+
+MEDAL_TIERS: list[dict[str, Any]] = [
+    {"key": "bronze_1", "name": "Bronze I", "tier": "bronze", "min_xp": 0, "color": "#cd7f32"},
+    {"key": "bronze_2", "name": "Bronze II", "tier": "bronze", "min_xp": 150, "color": "#cd7f32"},
+    {"key": "bronze_3", "name": "Bronze III", "tier": "bronze", "min_xp": 350, "color": "#cd7f32"},
+    {"key": "prata_1", "name": "Prata I", "tier": "prata", "min_xp": 600, "color": "#94a3b8"},
+    {"key": "prata_2", "name": "Prata II", "tier": "prata", "min_xp": 1000, "color": "#cbd5e1"},
+    {"key": "prata_3", "name": "Prata III", "tier": "prata", "min_xp": 1500, "color": "#e2e8f0"},
+    {"key": "ouro_1", "name": "Ouro I", "tier": "ouro", "min_xp": 2200, "color": "#eab308"},
+    {"key": "ouro_2", "name": "Ouro II", "tier": "ouro", "min_xp": 3200, "color": "#f59e0b"},
+    {"key": "ouro_3", "name": "Ouro III", "tier": "ouro", "min_xp": 4500, "color": "#fbbf24"},
+    {"key": "platina", "name": "Platina", "tier": "platina", "min_xp": 6500, "color": "#38bdf8"},
+    {"key": "diamante", "name": "Diamante", "tier": "diamante", "min_xp": 9500, "color": "#a855f7"},
+    {"key": "lendario", "name": "Lendário", "tier": "lendario", "min_xp": 14000, "color": "#10b981"},
+]
+
+
+def _insert_xp_event(
+    conn: sqlite3.Connection,
+    profile_id: int,
+    event_type: str,
+    xp_amount: int,
+    label: str = "",
+    ref_key: str = "",
+) -> bool:
+    if xp_amount <= 0:
+        return False
+    today_str = datetime.now().date().isoformat()
+    if ref_key:
+        exists = conn.execute(
+            "SELECT id FROM xp_events WHERE profile_id = ? AND ref_key = ? LIMIT 1",
+            (profile_id, ref_key),
+        ).fetchone()
+        if exists:
+            return False
+    conn.execute(
+        """
+        INSERT INTO xp_events (profile_id, event_type, xp_amount, label, ref_key, event_date, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (profile_id, event_type, int(xp_amount), label[:180], ref_key[:120], today_str, utc_now()),
+    )
+    return True
+
+
+def award_xp(
+    profile_id: int,
+    event_type: str,
+    xp_amount: int,
+    label: str = "",
+    ref_key: str = "",
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        added = _insert_xp_event(conn, profile_id, event_type, xp_amount, label, ref_key)
+    summary = get_xp_summary(profile_id)
+    summary["awarded_now"] = int(xp_amount) if added else 0
+    return summary
+
+
+def record_daily_access_xp(profile_id: int) -> dict[str, Any]:
+    today_str = datetime.now().date().isoformat()
+    return award_xp(
+        profile_id,
+        "daily_login",
+        15,
+        f"Acesso diário à plataforma ({today_str})",
+        ref_key=f"daily_login:{today_str}",
+    )
+
+
+DAILY_THINKERS: list[dict[str, str]] = [
+    {
+        "slug": "aristoteles",
+        "name": "Aristóteles",
+        "role": "Filósofo",
+        "era": "384–322 a.C.",
+        "photo": "/static/img/thinkers/aristoteles.jpg",
+        "quote": "Nós somos aquilo que fazemos repetidamente. Excelência, portanto, não é um ato, mas um hábito.",
+    },
+    {
+        "slug": "socrates",
+        "name": "Sócrates",
+        "role": "Filósofo",
+        "era": "470–399 a.C.",
+        "photo": "/static/img/thinkers/socrates.jpg",
+        "quote": "Uma vida sem reflexão não merece ser vivida.",
+    },
+    {
+        "slug": "platao",
+        "name": "Platão",
+        "role": "Filósofo",
+        "era": "428–348 a.C.",
+        "photo": "/static/img/thinkers/platao.jpg",
+        "quote": "A primeira e a melhor vitória é conquistar a si mesmo.",
+    },
+    {
+        "slug": "kant",
+        "name": "Immanuel Kant",
+        "role": "Filósofo",
+        "era": "1724–1804",
+        "photo": "/static/img/thinkers/kant.jpg",
+        "quote": "Ousa saber! Tenha coragem de fazer uso do teu próprio entendimento.",
+    },
+    {
+        "slug": "descartes",
+        "name": "René Descartes",
+        "role": "Filósofo",
+        "era": "1596–1650",
+        "photo": "/static/img/thinkers/descartes.jpg",
+        "quote": "Não basta ter um bom espírito; o principal é aplicá-lo bem.",
+    },
+    {
+        "slug": "nietzsche",
+        "name": "Friedrich Nietzsche",
+        "role": "Filósofo",
+        "era": "1844–1900",
+        "photo": "/static/img/thinkers/nietzsche.jpg",
+        "quote": "Quem tem um porquê para viver pode suportar quase qualquer como.",
+    },
+    {
+        "slug": "arendt",
+        "name": "Hannah Arendt",
+        "role": "Filósofa Política",
+        "era": "1906–1975",
+        "photo": "/static/img/thinkers/arendt.jpg",
+        "quote": "A educação é o ponto em que decidimos se amamos o mundo o bastante para assumirmos a responsabilidade por ele.",
+    },
+    {
+        "slug": "foucault",
+        "name": "Michel Foucault",
+        "role": "Filósofo",
+        "era": "1926–1984",
+        "photo": "/static/img/thinkers/foucault.jpg",
+        "quote": "O saber é a única ferramenta capaz de nos fazer pensar de outro modo além daquilo que já sabemos.",
+    },
+    {
+        "slug": "beauvoir",
+        "name": "Simone de Beauvoir",
+        "role": "Filósofa",
+        "era": "1908–1986",
+        "photo": "/static/img/thinkers/beauvoir.jpg",
+        "quote": "Mude sua vida hoje. Não aposte no futuro, aja agora, sem demora.",
+    },
+    {
+        "slug": "sartre",
+        "name": "Jean-Paul Sartre",
+        "role": "Filósofo",
+        "era": "1905–1980",
+        "photo": "/static/img/thinkers/sartre.jpg",
+        "quote": "Não importa o que fizeram de nós; o que importa é o que fazemos com aquilo que fizeram de nós.",
+    },
+    {
+        "slug": "durkheim",
+        "name": "Émile Durkheim",
+        "role": "Sociólogo",
+        "era": "1858–1917",
+        "photo": "/static/img/thinkers/durkheim.jpg",
+        "quote": "A disciplina regulariza a vontade e é a própria condição da verdadeira liberdade.",
+    },
+    {
+        "slug": "weber",
+        "name": "Max Weber",
+        "role": "Sociólogo",
+        "era": "1864–1920",
+        "photo": "/static/img/thinkers/weber.jpg",
+        "quote": "O homem não teria alcançado o possível se, repetidas vezes, não tivesse tentado o impossível.",
+    },
+    {
+        "slug": "marx",
+        "name": "Karl Marx",
+        "role": "Sociólogo e Filósofo",
+        "era": "1818–1883",
+        "photo": "/static/img/thinkers/marx.jpg",
+        "quote": "Não há estrada real para a ciência, e só têm probabilidade de chegar aos seus cumes luminosos aqueles que não temem a fadiga de escalar suas trilhas íngremes.",
+    },
+    {
+        "slug": "bourdieu",
+        "name": "Pierre Bourdieu",
+        "role": "Sociólogo",
+        "era": "1930–2002",
+        "photo": "/static/img/thinkers/bourdieu.jpg",
+        "quote": "Compreender o mundo social é o primeiro passo para conquistar autonomia diante dele.",
+    },
+    {
+        "slug": "bauman",
+        "name": "Zygmunt Bauman",
+        "role": "Sociólogo",
+        "era": "1925–2017",
+        "photo": "/static/img/thinkers/bauman.jpg",
+        "quote": "Aprender continuamente não é um luxo; é a arte de permanecer lúcido em tempos de mudança.",
+    },
+    {
+        "slug": "paulo_freire",
+        "name": "Paulo Freire",
+        "role": "Educador e Filósofo",
+        "era": "1921–1997",
+        "photo": "/static/img/thinkers/paulo_freire.jpg",
+        "quote": "A educação não transforma o mundo. A educação muda as pessoas. Pessoas transformam o mundo.",
+    },
+    {
+        "slug": "maquiavel",
+        "name": "Nicolau Maquiavel",
+        "role": "Filósofo Político",
+        "era": "1469–1527",
+        "photo": "/static/img/thinkers/maquiavel.jpg",
+        "quote": "Onde há grande vontade, não pode haver grandes dificuldades.",
+    },
+    {
+        "slug": "rousseau",
+        "name": "Jean-Jacques Rousseau",
+        "role": "Filósofo",
+        "era": "1712–1778",
+        "photo": "/static/img/thinkers/rousseau.jpg",
+        "quote": "A paciência é amarga, mas o seu fruto é doce.",
+    },
+]
+
+
+def get_daily_thinker(for_date: date | None = None) -> dict[str, str]:
+    """Returns exactly 1 philosopher/sociologist and quote per calendar day (repeats cleanly across days)."""
+    d = for_date or datetime.now().date()
+    item = DAILY_THINKERS[d.toordinal() % len(DAILY_THINKERS)]
+    return {**item, "date": d.isoformat()}
+
+
+def get_xp_summary(profile_id: int) -> dict[str, Any]:
+    today = datetime.now().date()
+    today_str = today.isoformat()
+    start_28 = (today - timedelta(days=27)).isoformat()
+    with get_conn() as conn:
+        total_xp = int(
+            conn.execute(
+                "SELECT COALESCE(SUM(xp_amount), 0) FROM xp_events WHERE profile_id = ? AND event_type != 'study_time'",
+                (profile_id,),
+            ).fetchone()[0]
+        )
+        today_xp = int(
+            conn.execute(
+                "SELECT COALESCE(SUM(xp_amount), 0) FROM xp_events WHERE profile_id = ? AND event_date = ? AND event_type != 'study_time'",
+                (profile_id, today_str),
+            ).fetchone()[0]
+        )
+        active_dates = [
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT event_date FROM xp_events WHERE profile_id = ? AND event_type != 'study_time' ORDER BY event_date DESC LIMIT 365",
+                (profile_id,),
+            ).fetchall()
+        ]
+        daily_rows = conn.execute(
+            """
+            SELECT event_date, COALESCE(SUM(xp_amount), 0) AS xp, COUNT(*) AS actions
+            FROM xp_events
+            WHERE profile_id = ? AND event_date >= ? AND event_type != 'study_time'
+            GROUP BY event_date
+            """,
+            (profile_id, start_28),
+        ).fetchall()
+        daily_map = {r[0]: {"xp": int(r[1]), "actions": int(r[2])} for r in daily_rows}
+
+        q_total = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM question_attempts WHERE profile_id = ?", (profile_id,)
+            ).fetchone()[0]
+        )
+        q_correct = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM question_attempts WHERE profile_id = ? AND is_correct = 1",
+                (profile_id,),
+            ).fetchone()[0]
+        )
+        sim_done = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM simulado_attempts WHERE profile_id = ? AND status = 'finalizado'",
+                (profile_id,),
+            ).fetchone()[0]
+        )
+        goals_done = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM goals WHERE profile_id = ? AND status = 'concluida'",
+                (profile_id,),
+            ).fetchone()[0]
+        )
+        recent = rows_to_dicts(
+            conn.execute(
+                "SELECT * FROM xp_events WHERE profile_id = ? AND event_type != 'study_time' ORDER BY id DESC LIMIT 12",
+                (profile_id,),
+            ).fetchall()
+        )
+
+    # Calculate current consecutive streak & best historical streak
+    date_set = set(active_dates)
+    streak = 0
+    cursor = today
+    while cursor.isoformat() in date_set:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    best_streak = 0
+    sorted_dates = sorted(date.fromisoformat(ds) for ds in date_set if ds)
+    run = 0
+    prev_d: date | None = None
+    for d_obj in sorted_dates:
+        if prev_d and (d_obj - prev_d).days == 1:
+            run += 1
+        else:
+            run = 1
+        if run > best_streak:
+            best_streak = run
+        prev_d = d_obj
+
+    weekday_pt = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+    days_28: list[dict[str, Any]] = []
+    for offset_i in range(27, -1, -1):
+        d_obj = today - timedelta(days=offset_i)
+        d_iso = d_obj.isoformat()
+        info = daily_map.get(d_iso, {"xp": 0, "actions": 0})
+        studied = d_iso in date_set
+        days_28.append(
+            {
+                "date": d_iso,
+                "label": d_obj.strftime("%d/%m"),
+                "weekday": weekday_pt[d_obj.weekday()],
+                "xp": info["xp"],
+                "actions": info["actions"],
+                "studied": studied,
+                "is_today": offset_i == 0,
+            }
+        )
+    streak_chart = {
+        "current_streak": streak,
+        "best_streak": max(best_streak, streak),
+        "active_days_28": sum(1 for x in days_28 if x["studied"]),
+        "days": days_28,
+    }
+
+    current_medal = MEDAL_TIERS[0]
+    next_medal = MEDAL_TIERS[1] if len(MEDAL_TIERS) > 1 else None
+    for idx, tier in enumerate(MEDAL_TIERS):
+        if total_xp >= tier["min_xp"]:
+            current_medal = tier
+            next_medal = MEDAL_TIERS[idx + 1] if idx + 1 < len(MEDAL_TIERS) else None
+
+    if next_medal:
+        span = max(1, next_medal["min_xp"] - current_medal["min_xp"])
+        progress_pct = min(100, round(((total_xp - current_medal["min_xp"]) / span) * 100))
+        xp_to_next = max(0, next_medal["min_xp"] - total_xp)
+    else:
+        progress_pct = 100
+        xp_to_next = 0
+
+    achievements = [
+        {
+            "key": "first_step",
+            "title": "Primeiro Passo",
+            "desc": "Acessou a plataforma e iniciou sua jornada",
+            "tier": "bronze",
+            "unlocked": total_xp >= 15,
+        },
+        {
+            "key": "q_10",
+            "title": "Aquecimento de Questões",
+            "desc": "Resolveu 10+ questões no Banco de Questões",
+            "tier": "bronze",
+            "unlocked": q_total >= 10,
+        },
+        {
+            "key": "q_50",
+            "title": "Caçador de Questões",
+            "desc": "Resolveu 50+ questões com constância",
+            "tier": "prata",
+            "unlocked": q_total >= 50,
+        },
+        {
+            "key": "simulado_1",
+            "title": "Fogo Real",
+            "desc": "Concluiu pelo menos 1 simulado completo",
+            "tier": "prata",
+            "unlocked": sim_done >= 1,
+        },
+        {
+            "key": "streak_7",
+            "title": "Disciplina de Ferro",
+            "desc": "Manteve 7 dias seguidos de estudo ativo",
+            "tier": "ouro",
+            "unlocked": streak >= 7,
+        },
+        {
+            "key": "goals_3",
+            "title": "Cumpridor de Metas",
+            "desc": "Concluiu 3+ metas pessoais",
+            "tier": "ouro",
+            "unlocked": goals_done >= 3,
+        },
+    ]
+
+    return {
+        "total_xp": total_xp,
+        "today_xp": today_xp,
+        "streak_days": streak,
+        "streak_chart": streak_chart,
+        "current_medal": current_medal,
+        "next_medal": next_medal,
+        "progress_pct": progress_pct,
+        "xp_to_next": xp_to_next,
+        "medals_catalog": MEDAL_TIERS,
+        "achievements": achievements,
+        "stats": {
+            "questions_answered": q_total,
+            "questions_correct": q_correct,
+            "accuracy_pct": round((q_correct / q_total) * 100, 1) if q_total else 0.0,
+            "simulados_done": sim_done,
+            "goals_done": goals_done,
+        },
+        "recent_events": recent,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Question Bank (Banco de Questões), Error Notebook & Lists
+# ---------------------------------------------------------------------------
+
+
+def _decode_question_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["options"] = json.loads(d.pop("options_json", "{}"))
+    except json.JSONDecodeError:
+        d["options"] = {}
+    return d
+
+
+def count_questions() -> int:
+    with get_conn() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0])
+
+
+def insert_questions_bulk(items: list[dict[str, Any]], profile_id: int | None = None) -> int:
+    """Inserts questions while skipping duplicates by code or identical statement prefix."""
+    now_iso = utc_now()
+    inserted = 0
+    with get_conn() as conn:
+        existing_codes = {
+            r[0] for r in conn.execute("SELECT code FROM questions WHERE code != ''").fetchall()
+        }
+        existing_stmts = {
+            _normalize_text(r[0])[:110] for r in conn.execute("SELECT statement FROM questions").fetchall()
+        }
+        for idx, q in enumerate(items):
+            stmt = str(q.get("statement") or "").strip()
+            if len(stmt) < 12:
+                continue
+            code = str(q.get("code") or "").strip()
+            stmt_key = _normalize_text(stmt)[:110]
+            if (code and code in existing_codes) or stmt_key in existing_stmts:
+                continue
+            if not code:
+                prefix = {"enem": "EN", "vestibular": "VS", "militar": "ML"}.get(
+                    str(q.get("exam_category") or "enem").lower(), "MI"
+                )
+                code = f"{prefix}{abs(hash(stmt_key)) % 9000 + 1000}"
+            opts = q.get("options") or {}
+            conn.execute(
+                """
+                INSERT INTO questions (
+                    profile_id, code, exam_name, exam_year, exam_category, difficulty,
+                    subject, topic, statement, image_url, image_svg, options_json,
+                    correct_option, bizu_solution, detailed_solution, source, lesson_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile_id,
+                    code,
+                    str(q.get("exam_name") or "ENEM").strip(),
+                    int(q.get("exam_year") or 2024),
+                    str(q.get("exam_category") or "enem").strip().lower(),
+                    str(q.get("difficulty") or "facil").strip().lower(),
+                    str(q.get("subject") or "Geral").strip(),
+                    str(q.get("topic") or "").strip(),
+                    stmt,
+                    str(q.get("image_url") or "").strip(),
+                    str(q.get("image_svg") or "").strip(),
+                    json.dumps(opts, ensure_ascii=False),
+                    str(q.get("correct_option") or "A").strip().upper()[:1],
+                    str(q.get("bizu_solution") or "").strip(),
+                    str(q.get("detailed_solution") or "").strip(),
+                    str(q.get("source") or "acervo").strip(),
+                    int(q["lesson_id"]) if q.get("lesson_id") else None,
+                    now_iso,
+                ),
+            )
+            existing_codes.add(code)
+            existing_stmts.add(stmt_key)
+            inserted += 1
+    return inserted
+
+
+def create_question(profile_id: int | None, data: dict[str, Any]) -> dict[str, Any]:
+    now_iso = utc_now()
+    code = str(data.get("code") or "").strip()
+    if not code:
+        code = f"MI{abs(hash(data['statement'] + now_iso)) % 9000 + 1000}"
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO questions (
+                profile_id, code, exam_name, exam_year, exam_category, exam_edition, difficulty,
+                subject, topic, subtopic, statement, image_url, image_svg, options_json,
+                correct_option, bizu_solution, detailed_solution, source, source_url, lesson_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                profile_id,
+                code,
+                str(data.get("exam_name") or "ENEM").strip(),
+                int(data.get("exam_year") or 2024),
+                str(data.get("exam_category") or "enem").strip().lower(),
+                str(data.get("exam_edition") or "").strip(),
+                str(data.get("difficulty") or "facil").strip().lower(),
+                str(data.get("subject") or "Geral").strip(),
+                str(data.get("topic") or "").strip(),
+                str(data.get("subtopic") or "").strip(),
+                str(data["statement"]).strip(),
+                str(data.get("image_url") or "").strip(),
+                str(data.get("image_svg") or "").strip(),
+                json.dumps(data.get("options") or {}, ensure_ascii=False),
+                str(data.get("correct_option") or "A").strip().upper()[:1],
+                str(data.get("bizu_solution") or "").strip(),
+                str(data.get("detailed_solution") or "").strip(),
+                str(data.get("source") or "manual").strip(),
+                str(data.get("source_url") or "").strip(),
+                int(data["lesson_id"]) if data.get("lesson_id") else None,
+                now_iso,
+            ),
+        )
+        row = conn.execute("SELECT * FROM questions WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _decode_question_row(row)
+
+
+def bulk_insert_questions(items: list[dict[str, Any]], profile_id: int | None = None) -> int:
+    """Fast, low-RAM batch insertion deduplicated by question code."""
+    if not items:
+        return 0
+    now_iso = utc_now()
+    with get_conn() as conn:
+        existing_codes = {
+            r[0]
+            for r in conn.execute("SELECT code FROM questions WHERE code != ''").fetchall()
+        }
+        batch: list[tuple[Any, ...]] = []
+        for q in items:
+            code = str(q.get("code") or "").strip()
+            if code and code in existing_codes:
+                continue
+            if code:
+                existing_codes.add(code)
+            batch.append(
+                (
+                    profile_id,
+                    code,
+                    str(q.get("exam_name") or "ENEM").strip(),
+                    int(q.get("exam_year") or 2024),
+                    str(q.get("exam_category") or "enem").strip().lower(),
+                    str(q.get("exam_edition") or "").strip(),
+                    str(q.get("difficulty") or "medio").strip().lower(),
+                    str(q.get("subject") or "Geral").strip(),
+                    str(q.get("topic") or "").strip(),
+                    str(q.get("subtopic") or "").strip(),
+                    str(q["statement"]).strip(),
+                    str(q.get("image_url") or "").strip(),
+                    str(q.get("image_svg") or "").strip(),
+                    json.dumps(q.get("options") or {}, ensure_ascii=False),
+                    str(q.get("correct_option") or "").strip().upper()[:1],
+                    str(q.get("bizu_solution") or "").strip(),
+                    str(q.get("detailed_solution") or "").strip(),
+                    str(q.get("source") or "acervo").strip(),
+                    str(q.get("source_url") or "").strip(),
+                    None,
+                    now_iso,
+                )
+            )
+        if batch:
+            conn.executemany(
+                """
+                INSERT INTO questions (
+                    profile_id, code, exam_name, exam_year, exam_category, exam_edition, difficulty,
+                    subject, topic, subtopic, statement, image_url, image_svg, options_json,
+                    correct_option, bizu_solution, detailed_solution, source, source_url, lesson_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                batch,
+            )
+    return len(batch)
+
+
+def list_questions(
+    profile_id: int,
+    difficulty: str | None = None,
+    exam_category: str | None = None,
+    exam_name: str | None = None,
+    exam_edition: str | None = None,
+    exam_year: int | None = None,
+    subject: str | None = None,
+    topic: str | None = None,
+    topics: list[str] | None = None,
+    subtopics: list[str] | None = None,
+    status: str | None = None,  # 'all' | 'unanswered' | 'correct' | 'wrong'
+    code: str | None = None,
+    search: str | None = None,
+    only_errors: bool = False,
+    only_unanswered: bool = False,
+    list_id: int | None = None,
+    lesson_id: int | None = None,
+    random_order: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    where = ["(q.profile_id IS NULL OR q.profile_id = ?)", "LOWER(q.subject) NOT IN ('redação', 'redacao')"]
+    params: list[Any] = [profile_id]
+
+    if difficulty:
+        where.append("q.difficulty = ?")
+        params.append(difficulty.strip().lower())
+    if exam_category:
+        where.append("q.exam_category = ?")
+        params.append(exam_category.strip().lower())
+    if exam_name:
+        where.append("LOWER(q.exam_name) LIKE ?")
+        params.append(f"%{exam_name.strip().lower()}%")
+    if exam_edition:
+        where.append("LOWER(q.exam_edition) LIKE ?")
+        params.append(f"%{exam_edition.strip().lower()}%")
+    if exam_year is not None:
+        where.append("q.exam_year = ?")
+        params.append(int(exam_year))
+    if subject:
+        where.append("LOWER(q.subject) = ?")
+        params.append(subject.strip().lower())
+    if topic:
+        where.append("LOWER(q.topic) LIKE ?")
+        params.append(f"%{topic.strip().lower()}%")
+
+    clean_topics = [t.strip().lower() for t in (topics or []) if t and t.strip()]
+    clean_subtopics = [s.strip().lower() for s in (subtopics or []) if s and s.strip()]
+    if clean_topics and clean_subtopics:
+        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in clean_topics)
+        s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
+        where.append(f"(({t_conds}) AND ({s_conds}))")
+        params.extend(clean_topics + clean_subtopics)
+    elif clean_topics:
+        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in clean_topics)
+        where.append(f"({t_conds})")
+        params.extend(clean_topics)
+    elif clean_subtopics:
+        s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
+        where.append(f"({s_conds})")
+        params.extend(clean_subtopics)
+
+    if code:
+        c_like = f"%{code.strip().lower()}%"
+        where.append("LOWER(q.code) LIKE ?")
+        params.append(c_like)
+    if search:
+        s_like = f"%{search.strip().lower()}%"
+        where.append(
+            "(LOWER(q.statement) LIKE ? OR LOWER(q.code) LIKE ? OR LOWER(q.subject) LIKE ? OR LOWER(q.topic) LIKE ? OR LOWER(q.subtopic) LIKE ? OR LOWER(q.exam_name) LIKE ?)"
+        )
+        params.extend([s_like, s_like, s_like, s_like, s_like, s_like])
+    if lesson_id is not None:
+        where.append("q.lesson_id = ?")
+        params.append(int(lesson_id))
+
+    join_extra = ""
+    if list_id is not None:
+        join_extra = "JOIN question_list_items qli ON qli.question_id = q.id AND qli.list_id = ?"
+        params = [int(list_id)] + params
+
+    eff_status = (status or "").strip().lower()
+    if only_errors:
+        where.append(
+            """
+            EXISTS (
+                SELECT 1 FROM question_attempts qa
+                WHERE qa.profile_id = ? AND qa.question_id = q.id AND qa.in_error_notebook = 1
+                  AND qa.id = (SELECT MAX(id) FROM question_attempts qa2 WHERE qa2.profile_id = ? AND qa2.question_id = q.id)
+            )
+            """
+        )
+        params.extend([profile_id, profile_id])
+    elif only_unanswered or eff_status == "unanswered":
+        where.append(
+            "NOT EXISTS (SELECT 1 FROM question_attempts qa WHERE qa.profile_id = ? AND qa.question_id = q.id)"
+        )
+        params.append(profile_id)
+    elif eff_status == "correct":
+        where.append(
+            """
+            EXISTS (
+                SELECT 1 FROM question_attempts qa
+                WHERE qa.profile_id = ? AND qa.question_id = q.id AND qa.is_correct = 1
+                  AND qa.id = (SELECT MAX(id) FROM question_attempts qa2 WHERE qa2.profile_id = ? AND qa2.question_id = q.id)
+            )
+            """
+        )
+        params.extend([profile_id, profile_id])
+    elif eff_status == "wrong":
+        where.append(
+            """
+            EXISTS (
+                SELECT 1 FROM question_attempts qa
+                WHERE qa.profile_id = ? AND qa.question_id = q.id AND qa.is_correct = 0
+                  AND qa.id = (SELECT MAX(id) FROM question_attempts qa2 WHERE qa2.profile_id = ? AND qa2.question_id = q.id)
+            )
+            """
+        )
+        params.extend([profile_id, profile_id])
+
+    where_sql = " AND ".join(where)
+    with get_conn() as conn:
+        total = int(
+            conn.execute(
+                f"SELECT COUNT(*) FROM questions q {join_extra} WHERE {where_sql}",
+                params,
+            ).fetchone()[0]
+        )
+        order_sql = "RANDOM()" if random_order else "q.exam_year DESC, q.id ASC"
+        rows = conn.execute(
+            f"""
+            SELECT q.*
+            FROM questions q
+            {join_extra}
+            WHERE {where_sql}
+            ORDER BY {order_sql}
+            LIMIT ? OFFSET ?
+            """,
+            params + [int(limit), int(offset)],
+        ).fetchall()
+
+        q_ids = [int(r["id"]) for r in rows]
+        latest_attempts: dict[int, dict[str, Any]] = {}
+        list_memberships: dict[int, list[int]] = {}
+        if q_ids:
+            ph = ",".join("?" for _ in q_ids)
+            att_rows = conn.execute(
+                f"""
+                SELECT qa.*
+                FROM question_attempts qa
+                WHERE qa.profile_id = ? AND qa.question_id IN ({ph})
+                  AND qa.id IN (
+                      SELECT MAX(id) FROM question_attempts
+                      WHERE profile_id = ? AND question_id IN ({ph})
+                      GROUP BY question_id
+                  )
+                """,
+                [profile_id] + q_ids + [profile_id] + q_ids,
+            ).fetchall()
+            for ar in att_rows:
+                latest_attempts[int(ar["question_id"])] = dict(ar)
+
+            mem_rows = conn.execute(
+                f"""
+                SELECT qli.question_id, qli.list_id
+                FROM question_list_items qli
+                JOIN question_lists ql ON ql.id = qli.list_id
+                WHERE ql.profile_id = ? AND qli.question_id IN ({ph})
+                """,
+                [profile_id] + q_ids,
+            ).fetchall()
+            for mr in mem_rows:
+                list_memberships.setdefault(int(mr["question_id"]), []).append(int(mr["list_id"]))
+
+    items = []
+    for r in rows:
+        d = _decode_question_row(r)
+        att = latest_attempts.get(d["id"])
+        d["last_attempt"] = att
+        d["in_error_notebook"] = bool(att and att.get("in_error_notebook"))
+        d["list_ids"] = list_memberships.get(d["id"], [])
+        items.append(d)
+
+    return {"total": total, "items": items}
+
+
+def get_question_bank_facets(profile_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        subj_rows = conn.execute(
+            """
+            SELECT subject, COUNT(*) AS cnt
+            FROM questions
+            WHERE (profile_id IS NULL OR profile_id = ?)
+              AND subject != ''
+              AND LOWER(subject) NOT IN ('redação', 'redacao')
+            GROUP BY subject
+            ORDER BY cnt DESC, subject ASC
+            """,
+            (profile_id,),
+        ).fetchall()
+        subjects = [r[0] for r in subj_rows]
+        subject_counts = {r[0]: int(r[1]) for r in subj_rows}
+
+        exam_rows = conn.execute(
+            """
+            SELECT exam_name, exam_category, COUNT(*) AS cnt
+            FROM questions
+            WHERE (profile_id IS NULL OR profile_id = ?) AND exam_name != ''
+            GROUP BY exam_name, exam_category
+            ORDER BY cnt DESC, exam_name ASC
+            """,
+            (profile_id,),
+        ).fetchall()
+        exams = list(dict.fromkeys(r[0] for r in exam_rows))
+        exam_details = [{"name": r[0], "category": r[1], "count": int(r[2])} for r in exam_rows]
+
+        raw_editions = [
+            r[0]
+            for r in conn.execute(
+                """
+                SELECT DISTINCT exam_edition
+                FROM questions
+                WHERE (profile_id IS NULL OR profile_id = ?) AND exam_category = 'enem' AND exam_edition != ''
+                ORDER BY exam_edition ASC
+                """,
+                (profile_id,),
+            ).fetchall()
+        ]
+        editions = list(dict.fromkeys(raw_editions))
+        years = [
+            int(r[0])
+            for r in conn.execute(
+                """
+                SELECT DISTINCT exam_year
+                FROM questions
+                WHERE (profile_id IS NULL OR profile_id = ?) AND exam_year > 0
+                ORDER BY exam_year DESC
+                """,
+                (profile_id,),
+            ).fetchall()
+        ]
+        tax_rows = conn.execute(
+            """
+            SELECT subject, topic, subtopic, COUNT(*) AS cnt
+            FROM questions
+            WHERE (profile_id IS NULL OR profile_id = ?) AND subject != '' AND topic != ''
+            GROUP BY subject, topic, subtopic
+            ORDER BY subject ASC, cnt DESC
+            """,
+            (profile_id,),
+        ).fetchall()
+        taxonomy: dict[str, dict[str, list[str]]] = {}
+        for tr in tax_rows:
+            s_name, t_name, st_name = tr[0], tr[1], tr[2]
+            t_map = taxonomy.setdefault(s_name, {})
+            st_list = t_map.setdefault(t_name, [])
+            if st_name and st_name not in st_list:
+                st_list.append(st_name)
+
+        by_diff = {
+            r[0]: int(r[1])
+            for r in conn.execute(
+                "SELECT difficulty, COUNT(*) FROM questions WHERE (profile_id IS NULL OR profile_id = ?) GROUP BY difficulty",
+                (profile_id,),
+            ).fetchall()
+        }
+        by_cat = {
+            r[0]: int(r[1])
+            for r in conn.execute(
+                "SELECT exam_category, COUNT(*) FROM questions WHERE (profile_id IS NULL OR profile_id = ?) GROUP BY exam_category",
+                (profile_id,),
+            ).fetchall()
+        }
+        error_count = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM question_attempts qa
+                WHERE qa.profile_id = ? AND qa.in_error_notebook = 1
+                  AND qa.id = (SELECT MAX(id) FROM question_attempts qa2 WHERE qa2.profile_id = ? AND qa2.question_id = qa.question_id)
+                """,
+                (profile_id, profile_id),
+            ).fetchone()[0]
+        )
+    return {
+        "subjects": subjects,
+        "subject_counts": subject_counts,
+        "exams": exams,
+        "exam_details": exam_details,
+        "editions": editions,
+        "years": years,
+        "taxonomy": taxonomy,
+        "by_difficulty": {
+            "facil": by_diff.get("facil", 0),
+            "medio": by_diff.get("medio", 0),
+            "dificil": by_diff.get("dificil", 0),
+        },
+        "by_category": {
+            "enem": by_cat.get("enem", 0),
+            "vestibular": by_cat.get("vestibular", 0),
+            "militar": by_cat.get("militar", 0),
+        },
+        "total": sum(by_diff.values()),
+        "error_notebook_count": error_count,
+    }
+
+
+def record_question_attempt(
+    profile_id: int,
+    question_id: int,
+    selected_option: str,
+    elapsed_seconds: int = 0,
+    add_to_error_notebook: bool | None = None,
+) -> dict[str, Any] | None:
+    sel = str(selected_option or "").strip().upper()[:1]
+    with get_conn() as conn:
+        q_row = conn.execute("SELECT * FROM questions WHERE id = ?", (question_id,)).fetchone()
+        if not q_row:
+            return None
+        q = _decode_question_row(q_row)
+        is_correct = 1 if sel == str(q["correct_option"]).upper() else 0
+        in_err = (1 if add_to_error_notebook else 0) if add_to_error_notebook is not None else (0 if is_correct else 1)
+
+        cur = conn.execute(
+            """
+            INSERT INTO question_attempts (
+                profile_id, question_id, selected_option, is_correct, elapsed_seconds, in_error_notebook, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (profile_id, question_id, sel, is_correct, max(0, int(elapsed_seconds)), in_err, utc_now()),
+        )
+        attempt_id = int(cur.lastrowid)
+
+        # Differentiated XP: correct pays higher by difficulty, wrong still gives effort XP!
+        diff = str(q.get("difficulty") or "facil").lower()
+        xp_map_correct = {"facil": 20, "medio": 30, "dificil": 40}
+        xp_gain = xp_map_correct.get(diff, 20) if is_correct else 5
+        ev_type = "question_correct" if is_correct else "question_wrong"
+        ev_label = (
+            f"Acerto ({diff.capitalize()}) • {q['exam_name']} {q['exam_year']}"
+            if is_correct
+            else f"Treino/Erro ({diff.capitalize()}) • {q['exam_name']} {q['exam_year']}"
+        )
+        _insert_xp_event(conn, profile_id, ev_type, xp_gain, ev_label)
+        att_row = conn.execute("SELECT * FROM question_attempts WHERE id = ?", (attempt_id,)).fetchone()
+
+    return {
+        "attempt": dict(att_row),
+        "is_correct": bool(is_correct),
+        "correct_option": q["correct_option"],
+        "bizu_solution": q["bizu_solution"],
+        "detailed_solution": q["detailed_solution"],
+        "in_error_notebook": bool(in_err),
+        "xp_gained": xp_gain,
+        "xp_summary": get_xp_summary(profile_id),
+    }
+
+
+def toggle_question_error_notebook(
+    profile_id: int, question_id: int, in_notebook: bool
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        last = conn.execute(
+            "SELECT id FROM question_attempts WHERE profile_id = ? AND question_id = ? ORDER BY id DESC LIMIT 1",
+            (profile_id, question_id),
+        ).fetchone()
+        if last:
+            conn.execute(
+                "UPDATE question_attempts SET in_error_notebook = ? WHERE id = ?",
+                (1 if in_notebook else 0, last["id"]),
+            )
+        elif in_notebook:
+            conn.execute(
+                """
+                INSERT INTO question_attempts (profile_id, question_id, selected_option, is_correct, elapsed_seconds, in_error_notebook, created_at)
+                VALUES (?, ?, '', 0, 0, 1, ?)
+                """,
+                (profile_id, question_id, utc_now()),
+            )
+    return {"question_id": question_id, "in_error_notebook": in_notebook}
+
+
+def list_question_lists(profile_id: int) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT ql.*,
+                   (SELECT COUNT(*) FROM question_list_items qli WHERE qli.list_id = ql.id) AS items_count
+            FROM question_lists ql
+            WHERE ql.profile_id = ?
+            ORDER BY ql.id DESC
+            """,
+            (profile_id,),
+        ).fetchall()
+    return rows_to_dicts(rows)
+
+
+def create_question_list(
+    profile_id: int, name: str, description: str = "", question_ids: list[int] | None = None
+) -> dict[str, Any]:
+    now_iso = utc_now()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO question_lists (profile_id, name, description, is_error_notebook, created_at) VALUES (?, ?, ?, 0, ?)",
+            (profile_id, name.strip(), description.strip(), now_iso),
+        )
+        lid = int(cur.lastrowid)
+        for pos, qid in enumerate(question_ids or []):
+            conn.execute(
+                "INSERT OR IGNORE INTO question_list_items (list_id, question_id, position) VALUES (?, ?, ?)",
+                (lid, int(qid), pos),
+            )
+        row = conn.execute(
+            """
+            SELECT ql.*, (SELECT COUNT(*) FROM question_list_items qli WHERE qli.list_id = ql.id) AS items_count
+            FROM question_lists ql WHERE ql.id = ?
+            """,
+            (lid,),
+        ).fetchone()
+    return dict(row)
+
+
+def add_question_to_list(profile_id: int, list_id: int, question_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        own = conn.execute(
+            "SELECT id FROM question_lists WHERE id = ? AND profile_id = ?", (list_id, profile_id)
+        ).fetchone()
+        if not own:
+            raise ValueError("Lista não encontrada.")
+        max_pos = conn.execute(
+            "SELECT COALESCE(MAX(position), -1) FROM question_list_items WHERE list_id = ?", (list_id,)
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT OR IGNORE INTO question_list_items (list_id, question_id, position) VALUES (?, ?, ?)",
+            (list_id, int(question_id), int(max_pos) + 1),
+        )
+    return {"added": True, "list_id": list_id, "question_id": question_id}
+
+
+def remove_question_from_list(profile_id: int, list_id: int, question_id: int) -> bool:
+    with get_conn() as conn:
+        own = conn.execute(
+            "SELECT id FROM question_lists WHERE id = ? AND profile_id = ?", (list_id, profile_id)
+        ).fetchone()
+        if not own:
+            return False
+        cur = conn.execute(
+            "DELETE FROM question_list_items WHERE list_id = ? AND question_id = ?",
+            (list_id, int(question_id)),
+        )
+        return cur.rowcount > 0
+
+
+def delete_question_list(profile_id: int, list_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM question_lists WHERE id = ? AND profile_id = ?", (list_id, profile_id)
+        )
+        return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Goals, Habits & Mood Tracker ("Metas")
+# ---------------------------------------------------------------------------
+
+DEFAULT_HABITS: list[tuple[str, str, str, int]] = [
+    ("Água (8+ copos)", "bem_estar", "droplet", 7),
+    ("Sono (7h+)", "bem_estar", "moon", 7),
+    ("Exercício físico (30min+)", "bem_estar", "activity", 5),
+    ("Mindfulness / Meditação", "bem_estar", "sun", 5),
+    ("Alimentação saudável", "bem_estar", "heart", 7),
+    ("Meta diária cumprida", "estudo", "target", 6),
+    ("Flashcards feitos", "estudo", "layers", 6),
+    ("Questões feitas", "estudo", "check_square", 6),
+]
+
+
+def ensure_default_habits(profile_id: int) -> None:
+    with get_conn() as conn:
+        count = int(
+            conn.execute("SELECT COUNT(*) FROM habits WHERE profile_id = ?", (profile_id,)).fetchone()[0]
+        )
+        if count > 0:
+            return
+        now_iso = utc_now()
+        for pos, (title, cat, icon, target) in enumerate(DEFAULT_HABITS):
+            conn.execute(
+                """
+                INSERT INTO habits (profile_id, title, category, icon, weekly_target, position, active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (profile_id, title, cat, icon, target, pos, now_iso),
+            )
+
+
+def get_metas_week(profile_id: int, week_start_str: str | None = None) -> dict[str, Any]:
+    ensure_default_habits(profile_id)
+    today = datetime.now().date()
+    if week_start_str:
+        try:
+            ref_day = date.fromisoformat(week_start_str)
+        except ValueError:
+            ref_day = today
+    else:
+        ref_day = today
+    monday = ref_day - timedelta(days=ref_day.weekday())
+    days = [(monday + timedelta(days=i)) for i in range(7)]
+    day_isos = [d.isoformat() for d in days]
+    wd_names = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+
+    with get_conn() as conn:
+        habits = rows_to_dicts(
+            conn.execute(
+                "SELECT * FROM habits WHERE profile_id = ? AND active = 1 ORDER BY CASE category WHEN 'bem_estar' THEN 0 ELSE 1 END, position ASC, id ASC",
+                (profile_id,),
+            ).fetchall()
+        )
+        h_logs = conn.execute(
+            """
+            SELECT habit_id, log_date, completed FROM habit_logs
+            WHERE profile_id = ? AND log_date >= ? AND log_date <= ? AND completed = 1
+            """,
+            (profile_id, day_isos[0], day_isos[-1]),
+        ).fetchall()
+        mood_rows = conn.execute(
+            """
+            SELECT log_date, mood_score, mood_label, notes FROM mood_logs
+            WHERE profile_id = ? AND log_date >= ? AND log_date <= ?
+            """,
+            (profile_id, day_isos[0], day_isos[-1]),
+        ).fetchall()
+        goals = rows_to_dicts(
+            conn.execute(
+                "SELECT * FROM goals WHERE profile_id = ? ORDER BY CASE status WHEN 'ativa' THEN 0 ELSE 1 END, id DESC",
+                (profile_id,),
+            ).fetchall()
+        )
+
+    done_map: dict[int, set[str]] = {}
+    for hl in h_logs:
+        done_map.setdefault(int(hl["habit_id"]), set()).add(hl["log_date"])
+
+    mood_map = {r["log_date"]: dict(r) for r in mood_rows}
+
+    for h in habits:
+        h_days = done_map.get(h["id"], set())
+        h["days"] = {iso: (iso in h_days) for iso in day_isos}
+        h["completed_count"] = len(h_days)
+
+    total_habits = max(1, len(habits))
+    chart_series = []
+    for idx, d in enumerate(days):
+        iso = d.isoformat()
+        day_done = sum(1 for h in habits if h["days"].get(iso))
+        habit_pct = round((day_done / total_habits) * 100)
+        m = mood_map.get(iso)
+        chart_series.append(
+            {
+                "date": iso,
+                "label": wd_names[idx],
+                "day_num": d.day,
+                "is_today": iso == today.isoformat(),
+                "habits_done": day_done,
+                "habits_total": len(habits),
+                "habit_pct": habit_pct,
+                "mood_score": int(m["mood_score"]) if m else None,
+                "mood_label": m["mood_label"] if m else "",
+            }
+        )
+
+    return {
+        "week_start": day_isos[0],
+        "week_end": day_isos[-1],
+        "days": [
+            {"date": d.isoformat(), "weekday": wd_names[i], "day_num": d.day, "is_today": d == today}
+            for i, d in enumerate(days)
+        ],
+        "habits": habits,
+        "chart": chart_series,
+        "goals": goals,
+        "xp": get_xp_summary(profile_id),
+    }
+
+
+def toggle_habit_log(profile_id: int, habit_id: int, log_date: str, completed: bool) -> dict[str, Any]:
+    with get_conn() as conn:
+        h = conn.execute(
+            "SELECT * FROM habits WHERE id = ? AND profile_id = ?", (habit_id, profile_id)
+        ).fetchone()
+        if not h:
+            raise ValueError("Hábito não encontrado.")
+        if completed:
+            conn.execute(
+                """
+                INSERT INTO habit_logs (profile_id, habit_id, log_date, completed)
+                VALUES (?, ?, ?, 1)
+                ON CONFLICT(profile_id, habit_id, log_date) DO UPDATE SET completed = 1
+                """,
+                (profile_id, habit_id, log_date),
+            )
+            _insert_xp_event(
+                conn,
+                profile_id,
+                "habit",
+                15,
+                f"Hábito cumprido: {h['title']}",
+                ref_key=f"habit:{habit_id}:{log_date}",
+            )
+        else:
+            conn.execute(
+                "DELETE FROM habit_logs WHERE profile_id = ? AND habit_id = ? AND log_date = ?",
+                (profile_id, habit_id, log_date),
+            )
+    return {"habit_id": habit_id, "log_date": log_date, "completed": completed, "xp": get_xp_summary(profile_id)}
+
+
+def create_habit(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    with get_conn() as conn:
+        max_pos = conn.execute(
+            "SELECT COALESCE(MAX(position), -1) FROM habits WHERE profile_id = ?", (profile_id,)
+        ).fetchone()[0]
+        cur = conn.execute(
+            """
+            INSERT INTO habits (profile_id, title, category, icon, weekly_target, position, active, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (
+                profile_id,
+                str(data["title"]).strip(),
+                str(data.get("category") or "estudo").strip(),
+                str(data.get("icon") or "check").strip(),
+                max(1, min(7, int(data.get("weekly_target") or 7))),
+                int(max_pos) + 1,
+                utc_now(),
+            ),
+        )
+        row = conn.execute("SELECT * FROM habits WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+def delete_habit(profile_id: int, habit_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM habits WHERE id = ? AND profile_id = ?", (habit_id, profile_id))
+        return cur.rowcount > 0
+
+
+def set_mood_log(
+    profile_id: int, log_date: str, mood_score: int, mood_label: str = "", notes: str = ""
+) -> dict[str, Any]:
+    score = max(1, min(5, int(mood_score)))
+    default_labels = {1: "Estressado", 2: "Cansado", 3: "Neutro", 4: "Bem", 5: "Ótimo"}
+    lbl = mood_label.strip() or default_labels.get(score, "Neutro")
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO mood_logs (profile_id, log_date, mood_score, mood_label, notes)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(profile_id, log_date) DO UPDATE SET
+                mood_score = excluded.mood_score,
+                mood_label = excluded.mood_label,
+                notes = excluded.notes
+            """,
+            (profile_id, log_date, score, lbl, notes.strip()),
+        )
+    return {"log_date": log_date, "mood_score": score, "mood_label": lbl, "notes": notes.strip()}
+
+
+def create_goal(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO goals (profile_id, title, category, target_value, current_value, unit, deadline, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'ativa', ?)
+            """,
+            (
+                profile_id,
+                str(data["title"]).strip(),
+                str(data.get("category") or "estudo").strip(),
+                max(1, int(data.get("target_value") or 100)),
+                max(0, int(data.get("current_value") or 0)),
+                str(data.get("unit") or "%").strip(),
+                str(data.get("deadline") or "").strip(),
+                utc_now(),
+            ),
+        )
+        row = conn.execute("SELECT * FROM goals WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+def update_goal(profile_id: int, goal_id: int, data: dict[str, Any]) -> dict[str, Any] | None:
+    allowed = {"title", "category", "target_value", "current_value", "unit", "deadline", "status"}
+    updates = {k: v for k, v in data.items() if k in allowed and v is not None}
+    with get_conn() as conn:
+        prev = conn.execute(
+            "SELECT * FROM goals WHERE id = ? AND profile_id = ?", (goal_id, profile_id)
+        ).fetchone()
+        if not prev:
+            return None
+        prev_d = dict(prev)
+        new_curr = int(updates.get("current_value", prev_d["current_value"]))
+        new_tgt = int(updates.get("target_value", prev_d["target_value"]))
+        if new_curr >= new_tgt and updates.get("status") != "ativa":
+            updates["status"] = "concluida"
+        if updates.get("status") == "concluida" and prev_d["status"] != "concluida":
+            updates["completed_at"] = utc_now()
+            _insert_xp_event(
+                conn,
+                profile_id,
+                "goal",
+                50,
+                f"Meta alcançada: {updates.get('title', prev_d['title'])[:60]}",
+                ref_key=f"goal_done:{goal_id}",
+            )
+        if updates:
+            set_clause = ", ".join(f"{k} = ?" for k in updates)
+            conn.execute(
+                f"UPDATE goals SET {set_clause} WHERE id = ? AND profile_id = ?",
+                list(updates.values()) + [goal_id, profile_id],
+            )
+        row = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
+    return row_to_dict(row)
+
+
+def delete_goal(profile_id: int, goal_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM goals WHERE id = ? AND profile_id = ?", (goal_id, profile_id))
+        return cur.rowcount > 0
 

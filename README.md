@@ -1,6 +1,10 @@
-# MedInteli
+<p align="center">
+  <img src="static/img/logo-legacy.png" alt="Logo Legacy" width="104" style="border-radius:18px;" />
+</p>
 
-Plataforma pessoal de estudos **100% local no PC**, feita para funcionar com baixo consumo de RAM, múltiplos perfis individuais, integração com Telegram (sem baixar vídeos no HD), revisão espaçada, simulados com correção pós-prova e agente de estudos com IA (Google Gemini).
+<h1 align="center">Legacy</h1>
+
+Plataforma pessoal de estudos **100% local no PC**, feita para funcionar com baixo consumo de RAM, múltiplos perfis individuais, banco embutido com **30.800+ questões oficiais brasileiras**, integração com Telegram (sem baixar vídeos no HD), revisão espaçada, simulados com correção pós-prova e agente de estudos com IA (Google Gemini).
 
 ---
 
@@ -18,9 +22,10 @@ Plataforma pessoal de estudos **100% local no PC**, feita para funcionar com bai
   - O gabarito oficial **só é solicitado após finalizar a prova** (caso você queira corrigir), salvando seu cartão-resposta junto com a **cor da prova/caderno**.
   - Na tela **Correção de Simulado**, importe o gabarito oficial por **URL da internet**, **Telegram**, **arquivo local** (`.pdf`, `.txt`, `.csv`) ou **texto colado**, visualize acertos/erros e classifique as questões erradas com **prioridade** e **tática para não errar mais**, enviando tudo para blocos de revisão e para o cronograma.
 - **Agente de Estudos (Gemini):** tira dúvidas com o contexto da aula e da página atual do PDF e pode montar/reagendar seu cronograma automaticamente.
-- **Dois Temas Visuais:**
-  - **Tema Escuro:** preto profundo, azul-escuro, branco e verde esmeralda.
-  - **Tema Claro:** sálvia suave, verde-lima e rosa orquídea.
+- **Dois Temas Visuais Exclusivos (Obsidiana Cromada & Platina):**
+  - **Tema Escuro (Obsidiana Cromada):** preto profundo (`#080708`), cartões grafite (`#121215`) e prata líquida (`#cbd5e1` → `#f8fafc`).
+  - **Tema Claro (Platina & Grafite):** platina suave (`#f4f4f6`), cartões brancos e destaque grafite escuro (`#18181b`).
+- **Banco de Questões Embutido (30.800+ questões oficiais):** o acervo (`assets/acervo_questoes_oficial.parquet`) já vem diretamente no projeto e é indexado automaticamente de forma 100% offline na primeira execução — cobrindo 40 bancas brasileiras (4.100+ ENEM, FUVEST, UNICAMP, UERJ, UFRGS, UnB, PAS, UPE, ITA, IME, AFA, EsPCEx, EFOMM, EPCAR, Escola Naval e mais), com painel de filtros por Disciplina, Assuntos Primários/Secundários, Status, Banca/Edição e Dificuldade independente da banca.
 - **Controle de RAM & Coexistência Local:** cache em memória limitado a 20 MB com liberação automática ao trocar de aula/simulado, indicador de RAM na barra lateral e seleção automática de porta livre caso outro servidor local já esteja rodando na porta `8765`.
 
 ---
@@ -46,8 +51,8 @@ sudo apt update && sudo apt install -y libreoffice poppler-utils
 ### 1. Clone o repositório
 
 ```bash
-git clone https://github.com/SEU_USUARIO/medinteli.git
-cd medinteli
+git clone https://github.com/bentonydev/MedInteli.git
+cd MedInteli
 ```
 
 ### 2. Crie e ative o ambiente virtual Python
@@ -118,28 +123,76 @@ Abra o endereço exibido no terminal (padrão: **http://127.0.0.1:8765**).
 
 ---
 
+## Como Atualizar o Legacy (sem perder seus dados)
+
+O próprio Legacy verifica automaticamente o arquivo `version.json` no GitHub e exibe um **aviso de nova versão** no topo da tela (e na barra lateral) mostrando as **principais mudanças** e o tutorial passo a passo. Ao atualizar e reiniciar, cursos importados do Telegram são automaticamente reordenados na ordem original preservando todo o seu progresso.
+
+> **Seus dados nunca são apagados:** seus perfis, cursos, progresso, flashcards, banco de questões, simulados, XP, metas e sessão do Telegram ficam salvos nas pastas locais `data/`, `sessions/` e `.env` (ignoradas pelo Git).
+
+### Opção 1 — Via Git (Recomendado)
+
+1. Pare o servidor local apertando `Ctrl + C` no terminal.
+2. Baixe as novidades e atualize as dependências:
+
+**Linux / macOS:**
+```bash
+git pull origin main
+.venv/bin/pip install -r requirements.txt
+./start.sh
+```
+
+**Windows (PowerShell):**
+```powershell
+git pull origin main
+.\.venv\Scripts\pip.exe install -r requirements.txt
+.\.venv\Scripts\python.exe run.py
+```
+
+### Opção 2 — Se baixou o ZIP do GitHub (sem Git)
+
+1. Feche o servidor atual (`Ctrl + C`).
+2. Baixe o novo ZIP em [github.com/bentonydev/MedInteli](https://github.com/bentonydev/MedInteli) (**Code → Download ZIP**) e extraia.
+3. Copie suas pastas antigas `data/`, `sessions/` e o arquivo `.env` (se existir) para a pasta nova.
+4. Execute `pip install -r requirements.txt` no ambiente `.venv` e inicie com `./start.sh` (ou `python run.py`).
+
+### Para mantenedores — Como avisar os usuários de uma nova atualização
+
+Sempre que publicar novidades no repositório:
+1. Edite o arquivo [`version.json`](version.json) na raiz do projeto, aumente o número em `"version"` (ex.: `"1.5.0"` → `"1.6.0"`), atualize `"released_at"` e liste as mudanças em `"highlights"`.
+2. Faça `git add . && git commit -m "v1.6.0: ..." && git push origin main`.
+3. Todos os usuários que já utilizam o MedInteli verão automaticamente o banner de atualização com a nova versão, a lista de mudanças e o tutorial de atualização.
+
+---
+
 ## Estrutura dos Arquivos do Projeto
 
 | Caminho | Função |
 | --- | --- |
+| `assets/acervo_questoes_oficial.parquet` | Acervo oficial embutido no projeto com 30.800+ questões brasileiras (40 bancas + 4.100+ ENEM) carregado 100% offline. |
+| `version.json` | Versão atual e lista de principais mudanças usada pelo verificador automático de atualizações. |
 | `run.py` | Ponto de entrada do servidor local (ativa `.venv` automaticamente e busca porta livre). |
 | `start.sh` | Atalho de inicialização rápida para Linux/macOS. |
 | `requirements.txt` | Dependências Python do projeto. |
 | `pyproject.toml` | Configuração do `pytest`. |
 | `.env.example` | Modelo opcional de variáveis de ambiente (sem credenciais). |
 | `.gitignore` | Protege dados pessoais (`data/`, `sessions/`, `.env`, `.venv/`). |
-| `app/main.py` | API REST FastAPI, proxy de PDFs, streaming HTTP 206, importação de gabarito e rotas de revisão/simulados. |
-| `app/database.py` | Banco SQLite multi-perfil, pareamento de aulas/materiais, revisão Ebbinghaus, simulados e blocos de erro. |
+| `app/main.py` | API REST FastAPI, verificador de atualizações, proxy de PDFs, streaming HTTP 206, simulados, banco de questões e metas. |
+| `app/database.py` | Banco SQLite multi-perfil, cursos, revisão Ebbinghaus, flashcards, simulados, questões, XP/medalhas e metas/hábitos. |
+| `app/questions_bank.py` | Acervo curado multi-banca (ENEM, Vestibulares e Militar), gerador do pacote de 5 questões por aula e importadores. |
+| `app/flashcards_service.py` | Geração automática de flashcards a partir de PDF, DOCX, PPTX e anotações da aula. |
+| `app/course_organizer.py` | Leitura de sumários e organização inteligente de aulas por frentes/tópicos. |
 | `app/schemas.py` | Modelos Pydantic de validação de entrada/saída. |
-| `app/scheduler.py` | Motor de cronograma sob demanda, diagnóstico estratégico e análise de viabilidade de tempo. |
-| `app/telegram_service.py` | Integração Telethon por perfil, listagem de canais/tópicos e streaming sob demanda. |
+| `app/scheduler.py` | Motor de cronograma sob demanda, diagnóstico estratégico, filtro por concurso e viabilidade de tempo. |
+| `app/telegram_service.py` | Integração Telethon por perfil, listagem em ordem original e streaming sob demanda. |
 | `app/material_renderer.py` | Conversão/visualização de PDF, DOCX, PPTX, TXT, imagens e controle de cache LRU de baixa RAM. |
 | `app/agent_service.py` | Agente de Estudos com Google Gemini (`google-genai`) e Function Calling + fallback offline. |
-| `templates/index.html` | Interface SPA principal (Dashboard, Meus Cursos, Cronograma, Revisão, Simulados, Correção, Telegram, Player). |
-| `static/css/style.css` | Estilos completos com suporte ao Tema Escuro e Tema Claro. |
+| `templates/index.html` | Interface SPA principal (Dashboard, Meus Cursos, Banco de Questões, Metas, Cronograma, Revisão, Simulados, Telegram, Player). |
+| `static/img/logo-legacy.png` | Logotipo oficial do Legacy (Pégaso Cromado). |
+| `static/css/style.css` | Estilos completos com paletas unificadas (Obsidiana Cromada & Platina/Grafite). |
 | `static/js/app.js` | Lógica principal de perfis, cursos, player, tela dividida, Telegram e Agente IA. |
-| `static/js/extras.js` | Anotações PDF.js, questionário guiado, Revisão Espaçada, Simulados e Correção de Simulado. |
-| `tests/test_app.py` | Suíte de testes automatizados (API, streaming, revisões, simulados, correção e controle de RAM). |
+| `static/js/extras.js` | Anotações PDF.js, questionário guiado, Revisão Espaçada, Flashcards, Simulados e Correção. |
+| `static/js/hub.js` | Banco de Questões, Rascunho, Caderno de Erros, Impressão, Metas & Hábitos, XP/Medalhas e Notificador de Atualizações. |
+| `tests/test_app.py` | Suíte de testes automatizados (API, streaming, revisões, simulados, questões, metas, XP, RAM e atualizações). |
 
 ---
 

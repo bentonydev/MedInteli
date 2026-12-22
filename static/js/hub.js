@@ -1,0 +1,2432 @@
+/* Legacy Hub: Banco de Questões, 5-Pack da Aula, XP/Medalhas, Metas/Hábitos/Humor e Organizador de Cursos */
+
+// ===========================================================================
+// 1. XP & Medalhas (Começando no Bronze)
+// ===========================================================================
+
+const MEDAL_SVG = `<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="14" r="6"/><path d="M9 9 6 2h12l-3 7"/><path d="M12 11v6"/></svg>`;
+
+function renderXpSidebar(xp) {
+  if (!xp) return;
+  const badge = document.getElementById("sidebar-medal-badge");
+  const val = document.getElementById("sidebar-xp-value");
+  const fill = document.getElementById("sidebar-xp-fill");
+  const medal = xp.current_medal || { name: "Bronze I", tier: "bronze" };
+  if (badge) {
+    badge.textContent = medal.name;
+    badge.className = `medal-pill ${medal.tier || "bronze"}`;
+  }
+  if (val) val.textContent = `${xp.total_xp || 0} XP`;
+  if (fill) fill.style.width = `${xp.progress_pct || 0}%`;
+}
+
+async function openXpMedalsModal() {
+  if (!state.profile) return;
+  const pid = state.profile.id;
+  const xp = await api(`/api/profiles/${pid}/xp`);
+  renderXpSidebar(xp);
+
+  const cur = xp.current_medal || { name: "Bronze I", tier: "bronze", color: "#cd7f32" };
+  const nxt = xp.next_medal;
+
+  openModal(
+    "XP, Medalhas & Conquistas",
+    `
+    <div class="stack gap-md">
+      <div class="card" style="border-left:4px solid ${escapeHtml(cur.color)};">
+        <div class="row space-between align-center wrap gap-sm">
+          <div class="row gap-sm align-center">
+            <div class="medal-emblem ${escapeHtml(cur.tier)}">${MEDAL_SVG}</div>
+            <div>
+              <span class="medal-pill ${escapeHtml(cur.tier)}">${escapeHtml(cur.name)}</span>
+              <h3 style="margin:4px 0 0;">${xp.total_xp} XP acumulados</h3>
+              <small class="muted">Hoje: +${xp.today_xp} XP • Sequência: ${xp.streak_days} dia(s)</small>
+            </div>
+          </div>
+          <div style="text-align:right;">
+            <strong style="color:var(--accent-label);">${xp.progress_pct}%</strong>
+            <small class="muted block">${nxt ? `Faltam ${xp.xp_to_next} XP para ${escapeHtml(nxt.name)}` : "Patente máxima alcançada!"}</small>
+          </div>
+        </div>
+        <div class="progress-bar" style="height:8px;margin-top:10px;">
+          <div class="progress-fill" style="width:${xp.progress_pct}%;"></div>
+        </div>
+      </div>
+
+      <div class="stats-grid" style="grid-template-columns:repeat(3,1fr);">
+        <div class="stat-card"><span class="stat-label">Questões</span><strong class="stat-value">${xp.stats.questions_answered}</strong><small class="muted">${xp.stats.accuracy_pct}% acerto</small></div>
+        <div class="stat-card"><span class="stat-label">Simulados</span><strong class="stat-value">${xp.stats.simulados_done}</strong><small class="muted">+120 XP cada</small></div>
+        <div class="stat-card"><span class="stat-label">Metas</span><strong class="stat-value">${xp.stats.goals_done}</strong><small class="muted">+50 XP cada</small></div>
+      </div>
+
+      <div>
+        <strong style="display:block;margin-bottom:8px;">Como você ganha XP (100% automático)</strong>
+        <div class="row gap-xs wrap" style="font-size:0.78rem;">
+          <span class="badge badge-success">Acesso diário: +15 XP</span>
+          <span class="badge badge-warning">Meta concluída: +50 XP</span>
+          <span class="badge">Hábito cumprido: +15 XP</span>
+          <span class="badge">Aula concluída: +25 XP</span>
+          <span class="badge badge-success">Acerto Fácil: +20 XP</span>
+          <span class="badge badge-success">Acerto Médio: +30 XP</span>
+          <span class="badge badge-success">Acerto Difícil: +40 XP</span>
+          <span class="badge">Treino/Erro: +5 XP</span>
+          <span class="badge badge-warning">Simulado: +120 XP</span>
+        </div>
+      </div>
+
+      <div>
+        <strong style="display:block;margin-bottom:8px;">Conquistas &amp; Medalhas</strong>
+        <div class="achievements-grid">
+          ${(xp.achievements || [])
+            .map(
+              (a) => `
+              <div class="achievement-card ${a.unlocked ? "unlocked" : "locked"}">
+                <div class="row space-between align-center">
+                  <span class="medal-pill ${escapeHtml(a.tier)}">${a.unlocked ? "Conquistada" : "Bloqueada"}</span>
+                </div>
+                <strong style="font-size:0.88rem;margin-top:4px;display:block;">${escapeHtml(a.title)}</strong>
+                <small class="muted">${escapeHtml(a.desc)}</small>
+              </div>`
+            )
+            .join("")}
+        </div>
+      </div>
+
+      <p class="muted" style="margin:0;font-size:0.8rem;border-top:1px solid var(--border);padding-top:10px;">
+        Todo XP é contabilizado automaticamente ao entrar na plataforma, concluir metas criadas por você, cumprir hábitos, finalizar aulas, resolver questões e entregar simulados.
+      </p>
+    </div>
+    `,
+    true
+  );
+}
+
+// ===========================================================================
+// 2. Banco de Questões (Fácil ENEM / Médio Vestibular / Difícil Militar)
+// ===========================================================================
+
+const qbState = {
+  items: [],
+  total: 0,
+  facets: null,
+  lists: [],
+  currentIndex: 0,
+  pageSize: 50,
+  offset: 0,
+  showAllStrip: false,
+  activeTab: "bank", // 'bank' | 'errors' | 'lists'
+  filterMode: "filters", // 'filters' | 'code'
+  topicsCollapsed: false,
+  inSolver: false,
+  filters: {
+    difficulty: "",
+    exam_category: "",
+    exam_name: "",
+    exam_edition: "",
+    exam_year: "",
+    subject: "",
+    topics: ["", "", ""],
+    subtopics: ["", "", ""],
+    status: "",
+    code: "",
+    list_id: "",
+    search: "",
+    only_errors: false,
+  },
+  selectedOpt: "",
+  eliminated: new Set(),
+  answeredResult: null,
+  showDetailed: false,
+  timerInterval: null,
+  timerPaused: false,
+  totalSec: 0,
+  questionSec: 0,
+  padTool: "pen",
+  padColor: "#f8fafc",
+  padGrid: true,
+  padInitialized: false,
+};
+
+function formatMMSS(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function startQbTimer() {
+  stopQbTimer();
+  qbState.timerInterval = setInterval(() => {
+    if (qbState.timerPaused || state.currentView !== "questions") return;
+    qbState.totalSec += 1;
+    qbState.questionSec += 1;
+    const totEl = document.getElementById("qb-timer-total");
+    const itEl = document.getElementById("qb-timer-item");
+    if (totEl) totEl.textContent = formatMMSS(qbState.totalSec);
+    if (itEl) itEl.textContent = formatMMSS(qbState.questionSec);
+  }, 1000);
+}
+
+function stopQbTimer() {
+  if (qbState.timerInterval) {
+    clearInterval(qbState.timerInterval);
+    qbState.timerInterval = null;
+  }
+}
+
+async function loadQuestionsView(keepSolver = false) {
+  if (!state.profile) return;
+  const pid = state.profile.id;
+
+  const meta = await api(`/api/profiles/${pid}/questions/facets`);
+  qbState.facets = meta.facets || {};
+  qbState.lists = meta.lists || [];
+  if (meta.xp) renderXpSidebar(meta.xp);
+
+  const totalBadge = document.getElementById("qb-total-badge");
+  if (totalBadge) totalBadge.textContent = Number(qbState.facets.total || 0).toLocaleString("pt-BR");
+  const errBadge = document.getElementById("qb-err-count");
+  if (errBadge) errBadge.textContent = String(qbState.facets.error_notebook_count || 0);
+  const listsBadge = document.getElementById("qb-lists-count");
+  if (listsBadge) listsBadge.textContent = String(qbState.lists.length);
+
+  renderQbFilterPanel();
+  renderQbListsScreen();
+
+  if (keepSolver && qbState.inSolver) {
+    await fetchAndShowQbSolver(true);
+  } else {
+    showQbScreen(qbState.activeTab === "lists" ? "lists" : qbState.activeTab === "errors" ? "solver" : "filter");
+    if (qbState.activeTab === "errors") {
+      qbState.filters.only_errors = true;
+      qbState.filters.list_id = "";
+      await fetchAndShowQbSolver(false);
+    }
+  }
+}
+
+function showQbScreen(mode) {
+  const fScr = document.getElementById("qb-filter-screen");
+  const lScr = document.getElementById("qb-lists-screen");
+  const sScr = document.getElementById("qb-solver-screen");
+  if (fScr) fScr.classList.toggle("hidden", mode !== "filter");
+  if (lScr) lScr.classList.toggle("hidden", mode !== "lists");
+  if (sScr) sScr.classList.toggle("hidden", mode !== "solver");
+  qbState.inSolver = mode === "solver";
+  document.querySelectorAll("#qb-top-tabs [data-qb-tab]").forEach((btn) =>
+    btn.classList.toggle("active", btn.dataset.qbTab === qbState.activeTab)
+  );
+}
+
+function renderQbFilterPanel() {
+  const f = qbState.filters;
+  const facets = qbState.facets || {};
+
+  // Disciplines grid
+  const discGrid = document.getElementById("qb-disciplines-grid");
+  if (discGrid) {
+    const subjects = facets.subjects || [];
+    const counts = facets.subject_counts || {};
+    discGrid.innerHTML =
+      `<button type="button" class="qb-disc-chip ${!f.subject ? "active" : ""}" data-qb-subj="">Todas <small>(${Number(facets.total || 0).toLocaleString("pt-BR")})</small></button>` +
+      subjects
+        .map(
+          (s) =>
+            `<button type="button" class="qb-disc-chip ${f.subject === s ? "active" : ""}" data-qb-subj="${escapeHtml(s)}">${escapeHtml(s)} <small>(${Number(counts[s] || 0).toLocaleString("pt-BR")})</small></button>`
+        )
+        .join("");
+
+    discGrid.querySelectorAll("[data-qb-subj]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.qbSubj;
+        if (f.subject !== next) {
+          f.subject = next;
+          f.topics = ["", "", ""];
+          f.subtopics = ["", "", ""];
+        }
+        renderQbFilterPanel();
+      })
+    );
+  }
+
+  // Sync radio pills
+  document.querySelectorAll("#qb-status-radios [data-qb-status]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.qbStatus === f.status)
+  );
+  document.querySelectorAll("#qb-cat-radios [data-qb-cat]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.qbCat === f.exam_category)
+  );
+  document.querySelectorAll("#qb-diff-pills [data-qb-diff]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.qbDiff === f.difficulty)
+  );
+
+  // Specific exam dropdown (filtered by selected category when set)
+  const exSel = document.getElementById("qb-filter-exam");
+  if (exSel) {
+    const details = (facets.exam_details || []).filter((e) => !f.exam_category || e.category === f.exam_category);
+    exSel.innerHTML =
+      `<option value="">Todas as Provas Específicas</option>` +
+      details
+        .map(
+          (e) =>
+            `<option value="${escapeHtml(e.name)}" ${e.name === f.exam_name ? "selected" : ""}>${escapeHtml(e.name)} (${Number(e.count).toLocaleString("pt-BR")})</option>`
+        )
+        .join("");
+  }
+
+  // ENEM Edition dropdown
+  const edSel = document.getElementById("qb-filter-edition");
+  if (edSel) {
+    const baseEditions = ["Tradicional", "PPL / 2ª Aplicação", "Libras", "Ledor / Acessível", "Digital"];
+    const merged = Array.from(new Set([...(facets.editions || []), ...baseEditions]));
+    edSel.innerHTML =
+      `<option value="">Todas as Edições</option>` +
+      merged
+        .map((ed) => `<option value="${escapeHtml(ed)}" ${ed === f.exam_edition ? "selected" : ""}>${escapeHtml(ed)}</option>`)
+        .join("");
+  }
+
+  // Year dropdown
+  const yrSel = document.getElementById("qb-filter-year");
+  if (yrSel) {
+    yrSel.innerHTML =
+      `<option value="">Todos os Anos</option>` +
+      (facets.years || [])
+        .map((y) => `<option value="${y}" ${String(y) === String(f.exam_year) ? "selected" : ""}>${y}</option>`)
+        .join("");
+  }
+
+  const searchInp = document.getElementById("qb-filter-search");
+  if (searchInp && searchInp.value !== f.search) searchInp.value = f.search;
+
+  renderQbTopicColumns();
+
+  const summary = document.getElementById("qb-filter-summary");
+  if (summary) {
+    const totalN = Number(facets.total || 0).toLocaleString("pt-BR");
+    const enemN = Number(facets.by_category?.enem || 0).toLocaleString("pt-BR");
+    const vestN = Number(facets.by_category?.vestibular || 0).toLocaleString("pt-BR");
+    const milN = Number(facets.by_category?.militar || 0).toLocaleString("pt-BR");
+    summary.innerHTML = `Acervo ativo: <strong>${totalN} questões</strong> (${enemN} ENEM • ${vestN} Vestibulares • ${milN} Militares)`;
+  }
+}
+
+function renderQbTopicColumns() {
+  const f = qbState.filters;
+  const tax = (qbState.facets?.taxonomy || {})[f.subject] || {};
+  const primaryTopics = Object.keys(tax);
+
+  for (let i = 0; i < 3; i++) {
+    const tSel = document.getElementById(`qb-topic-${i + 1}`);
+    const sSel = document.getElementById(`qb-subtopic-${i + 1}`);
+    if (!tSel || !sSel) continue;
+
+    if (!f.subject || !primaryTopics.length) {
+      tSel.disabled = true;
+      tSel.innerHTML = `<option value="">${f.subject ? "Matéria geral" : "Selecione uma disciplina acima"}</option>`;
+      sSel.disabled = true;
+      sSel.innerHTML = `<option value="">Geral da matéria</option>`;
+      continue;
+    }
+
+    tSel.disabled = false;
+    tSel.innerHTML =
+      `<option value="">Selecione o assunto primário (opcional)</option>` +
+      primaryTopics
+        .map((t) => `<option value="${escapeHtml(t)}" ${f.topics[i] === t ? "selected" : ""}>${escapeHtml(t)}</option>`)
+        .join("");
+
+    const chosenPrimary = f.topics[i];
+    const subs = chosenPrimary ? (tax[chosenPrimary] || []) : [];
+    if (!chosenPrimary || !subs.length) {
+      sSel.disabled = true;
+      sSel.innerHTML = `<option value="">Geral do assunto</option>`;
+    } else {
+      sSel.disabled = false;
+      sSel.innerHTML =
+        `<option value="">Todos os assuntos secundários</option>` +
+        subs
+          .map((st) => `<option value="${escapeHtml(st)}" ${f.subtopics[i] === st ? "selected" : ""}>${escapeHtml(st)}</option>`)
+          .join("");
+    }
+  }
+}
+
+function renderQbListsScreen() {
+  const grid = document.getElementById("qb-lists-grid");
+  if (!grid) return;
+  if (!qbState.lists.length) {
+    grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;padding:24px;"><p class="muted" style="margin:0;">Nenhuma lista criada ainda. Filtre questões no Banco e clique em <strong>+ Salvar como Lista</strong> para montar cadernos personalizados.</p></div>`;
+    return;
+  }
+  grid.innerHTML = qbState.lists
+    .map(
+      (l) => `
+      <div class="card stack gap-sm">
+        <div class="row space-between align-center">
+          <strong>${escapeHtml(l.name)}</strong>
+          <span class="badge badge-success">${l.items_count} questão(ões)</span>
+        </div>
+        <p class="muted" style="margin:0;font-size:0.84rem;">${escapeHtml(l.description || "Lista personalizada de questões")}</p>
+        <div class="row gap-xs wrap">
+          <button type="button" class="btn btn-primary btn-sm" data-open-qlist="${l.id}">Abrir Lista</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-pdf-qlist="${l.id}">Salvar PDF</button>
+        </div>
+      </div>`
+    )
+    .join("");
+  grid.querySelectorAll("[data-open-qlist]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      qbState.filters.list_id = btn.dataset.openQlist;
+      qbState.filters.only_errors = false;
+      qbState.offset = 0;
+      await fetchAndShowQbSolver(false);
+    })
+  );
+  grid.querySelectorAll("[data-pdf-qlist]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const lst = qbState.lists.find((x) => String(x.id) === String(btn.dataset.pdfQlist));
+      openExportPdfModal({ list_id: btn.dataset.pdfQlist, title: lst?.name || "Lista de Questões", maxCount: lst?.items_count || 50 });
+    })
+  );
+}
+
+async function fetchAndShowQbSolver(keepIndex = false) {
+  if (!state.profile) return;
+  const pid = state.profile.id;
+  const f = qbState.filters;
+  const qs = new URLSearchParams();
+  if (f.difficulty) qs.set("difficulty", f.difficulty);
+  if (f.exam_category) qs.set("exam_category", f.exam_category);
+  if (f.exam_name) qs.set("exam_name", f.exam_name);
+  if (f.exam_edition) qs.set("exam_edition", f.exam_edition);
+  if (f.exam_year) qs.set("exam_year", String(f.exam_year));
+  if (f.subject) qs.set("subject", f.subject);
+  const activeTopics = f.topics.filter(Boolean);
+  const activeSubs = f.subtopics.filter(Boolean);
+  if (activeTopics.length) qs.set("topics", activeTopics.join("||"));
+  if (activeSubs.length) qs.set("subtopics", activeSubs.join("||"));
+  if (f.status) qs.set("status", f.status);
+  if (f.code) qs.set("code", f.code);
+  if (f.list_id) qs.set("list_id", f.list_id);
+  if (f.search) qs.set("search", f.search);
+  if (f.only_errors) qs.set("only_errors", "true");
+  qs.set("limit", String(qbState.pageSize));
+  qs.set("offset", String(qbState.offset));
+
+  const data = await api(`/api/profiles/${pid}/questions?${qs.toString()}`);
+  qbState.items = data.items || [];
+  qbState.total = data.total || 0;
+  qbState.facets = data.facets || qbState.facets || {};
+  qbState.lists = data.lists || [];
+  if (data.xp) renderXpSidebar(data.xp);
+
+  const errBadge = document.getElementById("qb-err-count");
+  if (errBadge) errBadge.textContent = String(qbState.facets.error_notebook_count || 0);
+
+  // Active filter tags summary
+  const tagsEl = document.getElementById("qb-active-filter-tags");
+  if (tagsEl) {
+    const tags = [];
+    if (f.only_errors) tags.push("Caderno de Erros");
+    if (f.list_id) {
+      const ln = qbState.lists.find((x) => String(x.id) === String(f.list_id))?.name;
+      tags.push(`Lista: ${ln || f.list_id}`);
+    }
+    if (f.subject) tags.push(f.subject);
+    if (activeTopics.length) tags.push(activeTopics.join(" + "));
+    if (activeSubs.length) tags.push(activeSubs.join(" + "));
+    if (f.exam_name) tags.push(f.exam_name);
+    else if (f.exam_category) tags.push(f.exam_category.toUpperCase());
+    if (f.exam_edition) tags.push(f.exam_edition);
+    if (f.exam_year) tags.push(String(f.exam_year));
+    if (f.difficulty) tags.push({ facil: "Fácil", medio: "Médio", dificil: "Difícil" }[f.difficulty] || f.difficulty);
+    if (f.code) tags.push(`Cód: ${f.code}`);
+    tags.push(`${Number(qbState.total).toLocaleString("pt-BR")} encontrada(s)`);
+    tagsEl.innerHTML = tags.map((t) => `<span class="badge">${escapeHtml(t)}</span>`).join("");
+  }
+
+  // Pagination indicators
+  const totalPages = Math.max(1, Math.ceil(qbState.total / qbState.pageSize));
+  const curPage = Math.floor(qbState.offset / qbState.pageSize) + 1;
+  const pageInfo = document.getElementById("qb-page-info");
+  const prevP = document.getElementById("btn-qb-page-prev");
+  const nextP = document.getElementById("btn-qb-page-next");
+  if (pageInfo) pageInfo.textContent = totalPages > 1 ? `• Bloco ${curPage} de ${totalPages} (${Number(qbState.total).toLocaleString("pt-BR")} total)` : "";
+  if (prevP) prevP.classList.toggle("hidden", curPage <= 1);
+  if (nextP) nextP.classList.toggle("hidden", curPage >= totalPages);
+
+  showQbScreen("solver");
+  if (!keepIndex || qbState.currentIndex >= qbState.items.length) {
+    qbState.currentIndex = 0;
+  }
+  selectQuestionAtIndex(qbState.currentIndex);
+  initScratchpadCanvas();
+  startQbTimer();
+}
+
+function clearQbFilters() {
+  qbState.filters = {
+    difficulty: "",
+    exam_category: "",
+    exam_name: "",
+    exam_edition: "",
+    exam_year: "",
+    subject: "",
+    topics: ["", "", ""],
+    subtopics: ["", "", ""],
+    status: "",
+    code: "",
+    list_id: "",
+    search: "",
+    only_errors: false,
+  };
+  qbState.offset = 0;
+  const codeInp = document.getElementById("qb-input-code");
+  if (codeInp) codeInp.value = "";
+  renderQbFilterPanel();
+}
+
+function selectQuestionAtIndex(idx) {
+  if (!qbState.items.length) {
+    qbState.currentIndex = 0;
+    qbState.selectedOpt = "";
+    qbState.answeredResult = null;
+    renderQbStrip();
+    renderCurrentQuestion();
+    return;
+  }
+  qbState.currentIndex = Math.max(0, Math.min(idx, qbState.items.length - 1));
+  const q = qbState.items[qbState.currentIndex];
+  qbState.questionSec = 0;
+  qbState.eliminated = new Set();
+  qbState.showDetailed = false;
+  if (q.last_attempt && q.last_attempt.selected_option) {
+    qbState.selectedOpt = q.last_attempt.selected_option;
+    qbState.answeredResult = {
+      is_correct: Boolean(q.last_attempt.is_correct),
+      correct_option: q.correct_option,
+      bizu_solution: q.bizu_solution,
+      detailed_solution: q.detailed_solution,
+    };
+  } else {
+    qbState.selectedOpt = "";
+    qbState.answeredResult = null;
+  }
+  renderQbStrip();
+  renderCurrentQuestion();
+}
+
+function renderQbStrip() {
+  const strip = document.getElementById("qb-number-strip");
+  const counter = document.getElementById("qb-counter");
+  const total = qbState.items.length;
+  if (counter) {
+    counter.textContent = total ? `Questão ${qbState.currentIndex + 1} de ${total}` : "Nenhuma questão encontrada";
+  }
+  if (!strip) return;
+  const visible = qbState.showAllStrip ? qbState.items : qbState.items.slice(0, 22);
+  strip.innerHTML = visible
+    .map((q, i) => {
+      const att = q.last_attempt;
+      let cls = "";
+      let label = String(i + 1);
+      if (att && att.selected_option) {
+        cls = att.is_correct ? "correct" : "wrong";
+        label = `${i + 1}\\${att.selected_option}`;
+      }
+      if (i === qbState.currentIndex) cls += " current";
+      return `<button type="button" class="qb-num-pill ${cls}" data-qb-idx="${i}">${label}</button>`;
+    })
+    .join("");
+  strip.querySelectorAll("[data-qb-idx]").forEach((btn) =>
+    btn.addEventListener("click", () => selectQuestionAtIndex(Number(btn.dataset.qbIdx)))
+  );
+  const toggleBtn = document.getElementById("btn-qb-toggle-all");
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("hidden", qbState.items.length <= 22);
+    toggleBtn.textContent = qbState.showAllStrip ? "Recolher lista ▴" : `Ver todas (${qbState.items.length}) ▾`;
+  }
+}
+
+function renderQuestionSolutionHtml(q, res, idxPrefix = "qb") {
+  const isRight = res.is_correct;
+  const qIdAttr = q?.id ? `data-explain-qid="${q.id}"` : "";
+  return `
+    <div class="qb-solution-box ${isRight ? "correct" : "wrong"}">
+      <div class="row space-between align-center wrap gap-xs" style="margin-bottom:8px;">
+        <strong style="font-size:0.98rem;">
+          ${isRight ? "Resposta Correta!" : `Gabarito Oficial: Letra ${escapeHtml(res.correct_option)}`}
+        </strong>
+        ${res.xp_gained ? `<span class="badge badge-success">+${res.xp_gained} XP</span>` : ""}
+      </div>
+      <div class="qb-bizu-box">
+        <span class="qb-bizu-tag">Resumo &amp; Bizu</span>
+        <p style="margin:6px 0 0;white-space:pre-wrap;" id="bizu-text-${idxPrefix}">${escapeHtml(res.bizu_solution || `Gabarito oficial: ${res.correct_option}.`)}</p>
+      </div>
+      <div style="margin-top:10px;">
+        <div class="row gap-xs wrap align-center">
+          <button type="button" class="btn btn-xs btn-secondary" data-toggle-detail="${idxPrefix}">
+            Ocultar explicação do conteúdo ▴
+          </button>
+          ${q?.id ? `<button type="button" class="btn btn-xs btn-ghost" data-ai-explain="${idxPrefix}" ${qIdAttr}>Aprofundar explicação com IA</button>` : ""}
+        </div>
+        <div class="qb-detailed-box" id="detail-box-${idxPrefix}">
+          <p style="margin:0;white-space:pre-wrap;" id="detail-text-${idxPrefix}">${escapeHtml(res.detailed_solution || res.bizu_solution || "Sem resolução detalhada adicional.")}</p>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderCurrentQuestion() {
+  const card = document.getElementById("qb-question-card");
+  if (!card) return;
+  if (!qbState.items.length) {
+    card.innerHTML = `
+      <div style="text-align:center;padding:30px 10px;">
+        <h3 style="margin-top:0;">Nenhuma questão neste filtro</h3>
+        <p class="muted">Ajuste os filtros ou clique em <strong>Limpar filtros</strong> para explorar todo o acervo do Legacy.</p>
+      </div>
+    `;
+    return;
+  }
+
+  const q = qbState.items[qbState.currentIndex];
+  const diffMeta = {
+    facil: { label: "Fácil", cls: "badge-success" },
+    medio: { label: "Médio", cls: "badge-warning" },
+    dificil: { label: "Difícil", cls: "badge-danger" },
+  }[q.difficulty] || { label: q.difficulty, cls: "" };
+
+  const imgBlock = q.image_svg
+    ? `<div class="qb-image-wrap">
+         <div class="qb-svg-frame">${q.image_svg}</div>
+         <button type="button" class="btn btn-xs btn-secondary qb-zoom-btn" id="btn-qb-zoom-img">Ampliar Imagem</button>
+       </div>`
+    : q.image_url
+      ? `<div class="qb-image-wrap">
+           <img src="${escapeHtml(q.image_url)}" alt="Figura da questão" class="qb-img" />
+           <button type="button" class="btn btn-xs btn-secondary qb-zoom-btn" id="btn-qb-zoom-img">Ampliar Imagem</button>
+         </div>`
+      : "";
+
+  const optsEntries = Object.entries(q.options || {}).sort((a, b) => a[0].localeCompare(b[0]));
+  const answered = Boolean(qbState.answeredResult);
+
+  card.innerHTML = `
+    <div class="qb-q-header">
+      <div class="row gap-xs align-center wrap" style="justify-content:center;">
+        <strong style="font-size:0.96rem;">${escapeHtml(q.exam_name)} (${escapeHtml(q.exam_year)})${q.exam_edition ? ` • ${escapeHtml(q.exam_edition)}` : ""}</strong>
+        <span class="muted">•</span>
+        <span class="muted">Código: <strong>${escapeHtml(q.code || `MI-${q.id}`)}</strong></span>
+        <button type="button" class="btn btn-xs btn-ghost" id="btn-qb-copy-code" title="Copiar código">Copiar</button>
+      </div>
+      <div class="row gap-xs align-center wrap" style="justify-content:center;margin-top:6px;">
+        <span class="badge ${diffMeta.cls}">${diffMeta.label}</span>
+        <span class="badge">${escapeHtml(q.subject)}</span>
+        ${q.topic ? `<span class="badge">${escapeHtml(q.topic)}</span>` : ""}
+        ${q.subtopic ? `<span class="badge">${escapeHtml(q.subtopic)}</span>` : ""}
+      </div>
+    </div>
+
+    <div class="qb-statement">${escapeHtml(q.statement)}</div>
+    ${imgBlock}
+
+    <div class="qb-options-list" id="qb-options-list">
+      ${optsEntries
+        .map(([letter, text]) => {
+          const isSel = qbState.selectedOpt === letter;
+          const isElim = qbState.eliminated.has(letter);
+          let stateCls = "";
+          if (answered) {
+            if (letter === q.correct_option) stateCls = "opt-correct";
+            else if (isSel && letter !== q.correct_option) stateCls = "opt-wrong";
+          } else if (isSel) {
+            stateCls = "opt-selected";
+          }
+          return `
+            <div class="qb-option-row ${stateCls} ${isElim ? "eliminated" : ""}" data-opt-row="${letter}">
+              <button type="button" class="qb-option-btn" data-opt-pick="${letter}">
+                <span class="qb-opt-letter">${letter.toLowerCase()})</span>
+                <span class="qb-opt-radio"></span>
+                <span class="qb-opt-text">${escapeHtml(text)}</span>
+              </button>
+              <button type="button" class="btn btn-xs btn-ghost qb-elim-btn" data-opt-elim="${letter}" title="Riscar / eliminar alternativa">✕</button>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+
+    <div class="qb-actions-footer">
+      <div class="row gap-sm align-center wrap">
+        <button type="button" id="btn-qb-submit" class="btn btn-primary" ${!qbState.selectedOpt ? "disabled" : ""}>Responder</button>
+        <button type="button" id="btn-qb-next-footer" class="btn btn-secondary">Próxima questão →</button>
+      </div>
+      <div class="row gap-sm align-center wrap">
+        <label class="qb-checkbox-lbl">
+          <input type="checkbox" id="chk-qb-error-book" ${q.in_error_notebook ? "checked" : ""} />
+          <span>Caderno de erros</span>
+        </label>
+        <select id="sel-qb-add-list" class="input input-sm" style="width:auto;min-width:170px;">
+          <option value="">+ Adicionar à lista...</option>
+          ${qbState.lists.map((l) => `<option value="${l.id}">${escapeHtml(l.name)}</option>`).join("")}
+        </select>
+      </div>
+    </div>
+
+    ${answered ? renderQuestionSolutionHtml(q, qbState.answeredResult, `main-${q.id}`) : ""}
+  `;
+
+  document.getElementById("btn-qb-copy-code")?.addEventListener("click", () => {
+    navigator.clipboard?.writeText(q.code || `MI-${q.id}`);
+    toast(`Código ${q.code || `MI-${q.id}`} copiado!`);
+  });
+
+  document.getElementById("btn-qb-zoom-img")?.addEventListener("click", () => {
+    const content = q.image_svg
+      ? `<div style="background:#fff;padding:18px;border-radius:12px;">${q.image_svg}</div>`
+      : `<img src="${escapeHtml(q.image_url)}" style="width:100%;border-radius:10px;background:#fff;" />`;
+    openModal(`Imagem Ampliada — ${q.exam_name} (${q.exam_year})`, content, true);
+  });
+
+  card.querySelectorAll("[data-opt-pick]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      qbState.selectedOpt = btn.dataset.optPick;
+      card.querySelectorAll(".qb-option-row").forEach((row) =>
+        row.classList.toggle("opt-selected", row.dataset.optRow === qbState.selectedOpt)
+      );
+      const subBtn = document.getElementById("btn-qb-submit");
+      if (subBtn) subBtn.disabled = false;
+    })
+  );
+
+  card.querySelectorAll("[data-opt-elim]").forEach((btn) =>
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const l = btn.dataset.optElim;
+      if (qbState.eliminated.has(l)) qbState.eliminated.delete(l);
+      else qbState.eliminated.add(l);
+      btn.closest(".qb-option-row")?.classList.toggle("eliminated", qbState.eliminated.has(l));
+    })
+  );
+
+  document.getElementById("btn-qb-submit")?.addEventListener("click", async () => {
+    if (!qbState.selectedOpt || !state.profile) return;
+    const res = await api(`/api/profiles/${state.profile.id}/questions/${q.id}/attempt`, {
+      method: "POST",
+      body: {
+        selected_option: qbState.selectedOpt,
+        elapsed_seconds: qbState.questionSec,
+      },
+    });
+    qbState.answeredResult = res;
+    q.last_attempt = res.attempt;
+    q.in_error_notebook = res.in_error_notebook;
+    if (res.xp_summary) renderXpSidebar(res.xp_summary);
+    const errBadge = document.getElementById("qb-err-count");
+    if (errBadge && !res.is_correct) {
+      const facets = await api(`/api/profiles/${state.profile.id}/questions?limit=1`);
+      errBadge.textContent = String(facets.facets?.error_notebook_count || 0);
+    }
+    toast(
+      res.is_correct
+        ? `Acertou! +${res.xp_gained} XP ganhos!`
+        : `Resposta: ${res.correct_option}. Adicionada ao Caderno de Erros (+${res.xp_gained} XP de treino).`
+    );
+    renderQbStrip();
+    renderCurrentQuestion();
+  });
+
+  document.getElementById("btn-qb-next-footer")?.addEventListener("click", () => {
+    if (qbState.currentIndex < qbState.items.length - 1) {
+      selectQuestionAtIndex(qbState.currentIndex + 1);
+    } else {
+      toast("Você chegou à última questão desta seleção!");
+    }
+  });
+
+  document.getElementById("chk-qb-error-book")?.addEventListener("change", async (e) => {
+    const checked = Boolean(e.target.checked);
+    await api(`/api/profiles/${state.profile.id}/questions/${q.id}/error-notebook`, {
+      method: "POST",
+      body: { in_notebook: checked },
+    });
+    q.in_error_notebook = checked;
+    toast(checked ? "Questão adicionada ao Caderno de Erros." : "Questão removida do Caderno de Erros.");
+  });
+
+  document.getElementById("sel-qb-add-list")?.addEventListener("change", async (e) => {
+    const lid = e.target.value;
+    if (!lid) return;
+    await api(`/api/profiles/${state.profile.id}/question-lists/${lid}/items`, {
+      method: "POST",
+      body: { question_id: q.id },
+    });
+    toast("Questão adicionada à lista!");
+    e.target.value = "";
+  });
+
+  card.querySelectorAll("[data-toggle-detail]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const box = document.getElementById(`detail-box-${btn.dataset.toggleDetail}`);
+      if (!box) return;
+      const hidden = box.classList.toggle("hidden");
+      btn.textContent = hidden ? "Ver explicação do conteúdo ▾" : "Ocultar explicação do conteúdo ▴";
+    })
+  );
+
+  card.querySelectorAll("[data-ai-explain]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const qid = Number(btn.dataset.explainQid);
+      const prefix = btn.dataset.aiExplain;
+      if (!qid || !state.profile) return;
+      btn.disabled = true;
+      btn.textContent = "Gerando explicação...";
+      try {
+        const exp = await api(`/api/profiles/${state.profile.id}/questions/${qid}/explain`, { method: "POST" });
+        const detEl = document.getElementById(`detail-text-${prefix}`);
+        const bizEl = document.getElementById(`bizu-text-${prefix}`);
+        if (detEl && exp.detailed_solution) detEl.textContent = exp.detailed_solution;
+        if (bizEl && exp.bizu_solution) bizEl.textContent = exp.bizu_solution;
+        q.detailed_solution = exp.detailed_solution || q.detailed_solution;
+        q.bizu_solution = exp.bizu_solution || q.bizu_solution;
+        if (qbState.answeredResult) {
+          qbState.answeredResult.detailed_solution = q.detailed_solution;
+          qbState.answeredResult.bizu_solution = q.bizu_solution;
+        }
+        toast(exp.used_ai ? "Explicação completa gerada pela IA e salva!" : "Explicação do conteúdo atualizada!");
+        btn.textContent = exp.used_ai ? "Explicação IA pronta ✓" : "Explicação atualizada ✓";
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+        btn.textContent = "Aprofundar explicação com IA";
+      }
+    })
+  );
+}
+
+// Side Scratchpad Canvas for Calculations
+function initScratchpadCanvas() {
+  const canvas = document.getElementById("qb-pad-canvas");
+  const wrap = document.getElementById("qb-pad-wrap");
+  if (!canvas || !wrap) return;
+
+  const resize = () => {
+    const rect = wrap.getBoundingClientRect();
+    if (rect.width < 40) return;
+    const prev = canvas.width > 0 && canvas.height > 0 ? canvas.toDataURL() : null;
+    canvas.width = Math.floor(rect.width);
+    canvas.height = Math.max(420, Math.floor(rect.height));
+    if (prev) {
+      const img = new Image();
+      img.onload = () => canvas.getContext("2d").drawImage(img, 0, 0);
+      img.src = prev;
+    }
+  };
+  resize();
+  if (qbState.padInitialized) return;
+  qbState.padInitialized = true;
+
+  const ctx = canvas.getContext("2d");
+  let drawing = false;
+  const getPt = (e) => {
+    const r = canvas.getBoundingClientRect();
+    const cx = e.touches ? e.touches[0].clientX : e.clientX;
+    const cy = e.touches ? e.touches[0].clientY : e.clientY;
+    return { x: cx - r.left, y: cy - r.top };
+  };
+
+  const onDown = (e) => {
+    drawing = true;
+    const pt = getPt(e);
+    ctx.beginPath();
+    ctx.moveTo(pt.x, pt.y);
+  };
+  const onMove = (e) => {
+    if (!drawing) return;
+    if (e.cancelable) e.preventDefault();
+    const pt = getPt(e);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (qbState.padTool === "eraser") {
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.lineWidth = 18;
+    } else {
+      ctx.globalCompositeOperation = "source-over";
+      ctx.strokeStyle = qbState.padColor;
+      ctx.lineWidth = 2.4;
+    }
+    ctx.lineTo(pt.x, pt.y);
+    ctx.stroke();
+  };
+  const onUp = () => {
+    drawing = false;
+    ctx.globalCompositeOperation = "source-over";
+  };
+
+  canvas.addEventListener("mousedown", onDown);
+  canvas.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+  canvas.addEventListener("touchstart", onDown, { passive: true });
+  canvas.addEventListener("touchmove", onMove, { passive: false });
+  window.addEventListener("touchend", onUp);
+
+  document.querySelectorAll("[data-pad-tool]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      qbState.padTool = btn.dataset.padTool;
+      document.querySelectorAll("[data-pad-tool]").forEach((b) => {
+        b.classList.toggle("btn-primary", b === btn);
+        b.classList.toggle("btn-ghost", b !== btn);
+      });
+    })
+  );
+  document.querySelectorAll("[data-pad-color]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      qbState.padColor = btn.dataset.padColor;
+      qbState.padTool = "pen";
+      document.querySelectorAll("[data-pad-color]").forEach((b) => b.classList.toggle("selected", b === btn));
+    })
+  );
+  document.getElementById("btn-pad-grid")?.addEventListener("click", () => {
+    qbState.padGrid = !qbState.padGrid;
+    wrap.classList.toggle("grid-on", qbState.padGrid);
+  });
+  document.getElementById("btn-pad-clear")?.addEventListener("click", () => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  });
+}
+
+// Build filter payload shared between Solver, PDF Download, and Print
+function buildQbExportPayload(override = {}) {
+  const f = qbState.filters;
+  const activeTopics = f.topics.filter(Boolean);
+  const activeSubs = f.subtopics.filter(Boolean);
+  return {
+    difficulty: f.difficulty || "",
+    exam_category: f.exam_category || "",
+    exam_name: f.exam_name || "",
+    exam_edition: f.exam_edition || "",
+    exam_year: f.exam_year || "",
+    subject: f.subject || "",
+    topics: activeTopics,
+    subtopics: activeSubs,
+    status: f.status || "",
+    code: f.code || "",
+    list_id: override.list_id !== undefined ? override.list_id : f.list_id || "",
+    search: f.search || "",
+    only_errors: override.only_errors !== undefined ? override.only_errors : Boolean(f.only_errors),
+  };
+}
+
+function openExportPdfModal(override = {}) {
+  if (!state.profile) return;
+  const f = qbState.filters;
+  const defaultTitle = override.title
+    || (f.only_errors
+      ? "Caderno de Erros"
+      : f.list_id
+        ? (qbState.lists.find((l) => String(l.id) === String(f.list_id))?.name || "Lista de Questões")
+        : f.subject
+          ? `Lista de ${f.subject}${f.exam_name ? ` (${f.exam_name})` : ""}`
+          : f.exam_name
+            ? `Lista ${f.exam_name}`
+            : "Lista do Banco de Questões");
+  const defaultQty = Math.min(override.maxCount || 20, 200);
+
+  openModal(
+    "Salvar Lista em PDF ou Imprimir",
+    `
+    <div class="stack gap-md">
+      <p class="muted" style="margin:0;font-size:0.85rem;">
+        Gere um PDF limpo com a marca d'água <strong>Legacy</strong>, sem nome nem horário, contendo as questões filtradas e folha final de <strong>Gabarito Oficial &amp; Resolução</strong> (sem bizu).
+      </p>
+
+      <label>Título da Lista no PDF
+        <input type="text" id="exp-pdf-title" class="input" value="${escapeHtml(defaultTitle)}" placeholder="Ex: Lista de Literatura e Filosofia" />
+      </label>
+
+      <div class="form-row-2">
+        <label>Quantidade de questões (1 a 200)
+          <input type="number" id="exp-pdf-qty" class="input" min="1" max="200" value="${defaultQty}" />
+        </label>
+        <label>Ordem das questões
+          <select id="exp-pdf-order" class="input">
+            <option value="recent">Mais recentes primeiro</option>
+            <option value="random">Aleatória (sorteio das filtradas)</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="row gap-xs wrap">
+        ${[10, 15, 20, 30, 45, 90]
+          .map((n) => `<button type="button" class="chip chip-sm" data-exp-qty="${n}">${n} questões</button>`)
+          .join("")}
+      </div>
+
+      <label style="flex-direction:row;align-items:center;gap:8px;color:var(--text);cursor:pointer;">
+        <input type="checkbox" id="exp-pdf-answers" checked />
+        Incluir folha final com Gabarito Oficial &amp; Resolução detalhada
+      </label>
+
+      <div class="form-actions wrap">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="button" id="btn-exp-print-browser" class="btn btn-secondary">Imprimir pelo Navegador</button>
+        <button type="button" id="btn-exp-download-pdf" class="btn btn-primary">Baixar Arquivo .PDF</button>
+      </div>
+    </div>
+    `,
+    true
+  );
+
+  document.querySelectorAll("[data-exp-qty]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const inp = document.getElementById("exp-pdf-qty");
+      if (inp) inp.value = b.dataset.expQty;
+    })
+  );
+
+  document.getElementById("btn-exp-download-pdf")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-exp-download-pdf");
+    const qty = Math.max(1, Math.min(200, Number(document.getElementById("exp-pdf-qty")?.value) || 20));
+    const title = (document.getElementById("exp-pdf-title")?.value || defaultTitle).trim();
+    const random_order = document.getElementById("exp-pdf-order")?.value === "random";
+    const include_answers = Boolean(document.getElementById("exp-pdf-answers")?.checked);
+
+    btn.disabled = true;
+    btn.textContent = "Gerando PDF...";
+    try {
+      const body = {
+        ...buildQbExportPayload(override),
+        quantity: qty,
+        random_order,
+        include_answers,
+        title,
+      };
+      const resp = await fetch(`/api/profiles/${state.profile.id}/questions/export-pdf`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!resp.ok) {
+        let msg = `Erro HTTP ${resp.status}`;
+        try {
+          const j = await resp.json();
+          if (j?.detail) msg = j.detail;
+        } catch {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const slug = title.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 48) || "lista_questoes";
+      a.download = `Legacy_${slug}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      closeModal();
+      toast(`PDF salvo com até ${qty} questão(ões)!`);
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = "Baixar Arquivo .PDF";
+    }
+  });
+
+  document.getElementById("btn-exp-print-browser")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-exp-print-browser");
+    const qty = Math.max(1, Math.min(200, Number(document.getElementById("exp-pdf-qty")?.value) || 20));
+    const title = (document.getElementById("exp-pdf-title")?.value || defaultTitle).trim();
+    const random_order = document.getElementById("exp-pdf-order")?.value === "random";
+    const include_answers = Boolean(document.getElementById("exp-pdf-answers")?.checked);
+
+    btn.disabled = true;
+    btn.textContent = "Preparando...";
+    try {
+      const p = buildQbExportPayload(override);
+      const qs = new URLSearchParams();
+      if (p.difficulty) qs.set("difficulty", p.difficulty);
+      if (p.exam_category) qs.set("exam_category", p.exam_category);
+      if (p.exam_name) qs.set("exam_name", p.exam_name);
+      if (p.exam_edition) qs.set("exam_edition", p.exam_edition);
+      if (p.exam_year) qs.set("exam_year", String(p.exam_year));
+      if (p.subject) qs.set("subject", p.subject);
+      if (p.topics.length) qs.set("topics", p.topics.join("||"));
+      if (p.subtopics.length) qs.set("subtopics", p.subtopics.join("||"));
+      if (p.status) qs.set("status", p.status);
+      if (p.code) qs.set("code", p.code);
+      if (p.list_id) qs.set("list_id", String(p.list_id));
+      if (p.search) qs.set("search", p.search);
+      if (p.only_errors) qs.set("only_errors", "true");
+      if (random_order) qs.set("random_order", "true");
+      qs.set("limit", String(qty));
+      qs.set("offset", "0");
+
+      const data = await api(`/api/profiles/${state.profile.id}/questions?${qs.toString()}`);
+      const items = data.items || [];
+      if (!items.length) {
+        toast("Nenhuma questão encontrada com os filtros escolhidos.", true);
+        btn.disabled = false;
+        btn.textContent = "Imprimir pelo Navegador";
+        return;
+      }
+      closeModal();
+      openCleanPrintWindow(title, items, include_answers);
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = "Imprimir pelo Navegador";
+    }
+  });
+}
+
+// Print current filtered list with Legacy Watermark (no author/date, Gabarito + Resolução only)
+function openCleanPrintWindow(listTitle, items, includeAnswers = true) {
+  if (!items.length) {
+    toast("Nenhuma questão carregada para imprimir.", true);
+    return;
+  }
+  const diffLabel = { facil: "Fácil", medio: "Médio", dificil: "Difícil" };
+
+  const html = `<!DOCTYPE html>
+  <html lang="pt-BR"><head><meta charset="UTF-8" /><title>Legacy — ${escapeHtml(listTitle)}</title>
+  <style>
+    @page { margin: 18mm; }
+    body { font-family: Arial, sans-serif; color: #111115; line-height: 1.48; position: relative; }
+    .watermark {
+      position: fixed; top: 42%; left: 50%; transform: translate(-50%, -50%) rotate(-32deg);
+      font-size: 56px; font-weight: 900; color: rgba(24, 24, 27, 0.08);
+      pointer-events: none; white-space: nowrap; z-index: 0; letter-spacing: 3px;
+    }
+    .header { border-bottom: 2px solid #111115; padding-bottom: 10px; margin-bottom: 18px; display:flex; justify-content:space-between; align-items:flex-end; }
+    .q-block { page-break-inside: avoid; margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px dashed #c5c5d2; position: relative; z-index: 1; }
+    .q-meta { font-size: 12px; font-weight: 700; color: #27272a; margin-bottom: 6px; }
+    .q-stmt { margin-bottom: 10px; white-space: pre-wrap; }
+    .q-img { max-width: 420px; margin: 10px 0; }
+    .q-opt { margin: 4px 0; font-size: 14px; }
+    .gab-section { page-break-before: always; margin-top: 24px; position: relative; z-index: 1; }
+    .gab-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 18px; }
+    .gab-item { border: 1px solid #c5c5d2; padding: 6px; border-radius: 6px; font-size: 13px; text-align:center; }
+    .res-item { page-break-inside: avoid; border: 1px solid #e2e2e8; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; font-size: 13px; }
+    .res-item strong { color: #18181b; }
+  </style></head><body>
+    <div class="watermark">LEGACY • BANCO DE QUESTÕES</div>
+    <div class="header">
+      <div>
+        <h2 style="margin:0;">Legacy — ${escapeHtml(listTitle)}</h2>
+      </div>
+      <small>${items.length} questão(ões)</small>
+    </div>
+    ${items
+      .map(
+        (q, i) => `
+        <div class="q-block">
+          <div class="q-meta">QUESTÃO ${String(i + 1).padStart(2, "0")} • ${escapeHtml(q.exam_name)} (${q.exam_year})${q.exam_edition ? ` • ${escapeHtml(q.exam_edition)}` : ""} • ${escapeHtml(q.subject)} • Nível ${diffLabel[q.difficulty] || q.difficulty} • Cód. ${escapeHtml(q.code || q.id)}</div>
+          <div class="q-stmt">${escapeHtml(q.statement)}</div>
+          ${q.image_svg ? `<div class="q-img">${q.image_svg}</div>` : q.image_url ? `<img class="q-img" src="${escapeHtml(q.image_url)}" />` : ""}
+          ${Object.entries(q.options || {})
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .map(([l, t]) => `<div class="q-opt"><strong>${l.toLowerCase()})</strong> ${escapeHtml(t)}</div>`)
+            .join("")}
+        </div>`
+      )
+      .join("")}
+    ${
+      includeAnswers
+        ? `
+        <div class="gab-section">
+          <h3>Gabarito Oficial &amp; Resolução</h3>
+          <div class="gab-grid">
+            ${items.map((q, i) => `<div class="gab-item"><strong>Q${String(i + 1).padStart(2, "0")}</strong>: ${escapeHtml(q.correct_option)}</div>`).join("")}
+          </div>
+          <div class="res-list">
+            ${items
+              .map(
+                (q, i) => `
+                <div class="res-item">
+                  <strong>Questão ${String(i + 1).padStart(2, "0")} — Gabarito: ${escapeHtml(q.correct_option)}</strong>
+                  <div style="margin-top:4px;white-space:pre-wrap;">${escapeHtml(q.detailed_solution || `Gabarito oficial: alternativa ${q.correct_option}.`)}</div>
+                </div>`
+              )
+              .join("")}
+          </div>
+        </div>`
+        : ""
+    }
+    <script>window.onload = () => window.print();</script>
+  </body></html>`;
+
+  const w = window.open("", "_blank", "width=900,height=720");
+  if (!w) {
+    toast("Permita pop-ups no navegador para abrir a tela de impressão.", true);
+    return;
+  }
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
+}
+
+function printCurrentQuestionList() {
+  openExportPdfModal({ maxCount: Math.min(qbState.total || qbState.items.length || 20, 200) });
+}
+
+function showCreateListModal() {
+  const curIds = qbState.items.map((q) => q.id);
+  openModal(
+    "+ Criar Lista de Questões",
+    `
+    <form id="form-qb-list" class="form-grid">
+      <label>Nome da Lista
+        <input type="text" id="qbl-name" class="input" required placeholder="Ex: Revisão Cinemática, Lista AFA/ITA, Caderno FUVEST..." />
+      </label>
+      <label>Descrição (opcional)
+        <input type="text" id="qbl-desc" class="input" placeholder="Ex: Questões selecionadas para treino semanal" />
+      </label>
+      <label style="flex-direction:row;align-items:center;gap:8px;color:var(--text);">
+        <input type="checkbox" id="qbl-include-current" ${curIds.length ? "checked" : ""} />
+        Incluir as <strong>${curIds.length}</strong> questão(ões) filtradas atualmente nesta lista
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Criar Lista</button>
+      </div>
+    </form>
+    `
+  );
+  document.getElementById("form-qb-list").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const inc = Boolean(document.getElementById("qbl-include-current")?.checked);
+    await api(`/api/profiles/${state.profile.id}/question-lists`, {
+      method: "POST",
+      body: {
+        name: document.getElementById("qbl-name").value.trim(),
+        description: document.getElementById("qbl-desc").value.trim(),
+        question_ids: inc ? curIds : [],
+      },
+    });
+    closeModal();
+    toast("Lista de questões criada!");
+    await loadQuestionsView(true);
+  });
+}
+
+function showImportArchiveModal() {
+  openModal(
+    "Importar Acervo Oficial de Provas",
+    `
+    <div class="stack gap-md">
+      <div class="card" style="border-left:4px solid var(--primary);">
+        <strong style="display:block;margin-bottom:6px;">1. Acervo Completo Brasileiro Embutido no Projeto (30.800+ Questões • 40 Bancas)</strong>
+        <p class="muted" style="font-size:0.82rem;margin:0 0 10px;">Carrega diretamente de <code>assets/acervo_questoes_oficial.parquet</code> (100% offline) mais de 30.800 questões oficiais reais — incluindo 4.100+ do ENEM (1998–2025), FUVEST, UNICAMP, UERJ, UFRGS, UnB, PAS, UPE, ITA, IME, AFA, EsPCEx, EFOMM, EPCAR, Escola Naval e mais.</p>
+        <button type="button" id="btn-imp-full-archive" class="btn btn-primary btn-sm">Carregar / Reindexar Acervo Embutido (30.800+)</button>
+      </div>
+
+      <div class="card">
+        <strong style="display:block;margin-bottom:6px;">2. Complementar ENEM por Ano (API Pública com Imagens)</strong>
+        <p class="muted" style="font-size:0.82rem;margin:0 0 10px;">Importa questões do ENEM com imagens hospedadas por edição.</p>
+        <form id="form-imp-enem" class="row gap-xs wrap align-center">
+          <select id="imp-enem-year" class="input input-sm" style="width:110px;">
+            ${[2023, 2022, 2021, 2020, 2019, 2018, 2017, 2016, 2015].map((y) => `<option value="${y}">ENEM ${y}</option>`).join("")}
+          </select>
+          <select id="imp-enem-limit" class="input input-sm" style="width:140px;">
+            <option value="45">45 questões</option>
+            <option value="90" selected>90 questões</option>
+          </select>
+          <button type="submit" id="btn-imp-enem-go" class="btn btn-secondary btn-sm">Importar ENEM</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <strong style="display:block;margin-bottom:6px;">3. Importar PDF de Prova (ENEM PPL / Libras / Vestibulares / Militares)</strong>
+        <p class="muted" style="font-size:0.82rem;margin:0 0 10px;">Extrai automaticamente questões de provas em PDF do seu PC (ENEM PPL 2ª Aplicação, ENEM Libras, FUVEST, UNICAMP, UECE, ITA, IME, AFA, EsPCEx...).</p>
+        <form id="form-imp-pdf" class="form-grid">
+          <input type="text" id="imp-pdf-path" class="input input-sm" required placeholder="/caminho/para/prova_enem_ppl_2024.pdf" />
+          <div class="form-row-2">
+            <input type="text" id="imp-pdf-exam" class="input input-sm" required placeholder="Nome da prova (ex: ENEM, EsPCEx, FUVEST)" />
+            <input type="number" id="imp-pdf-year" class="input input-sm" value="2024" min="1990" max="2030" />
+          </div>
+          <div class="form-row-2">
+            <select id="imp-pdf-diff" class="input input-sm">
+              <option value="facil">Fácil</option>
+              <option value="medio" selected>Médio</option>
+              <option value="dificil">Difícil</option>
+            </select>
+            <input type="text" id="imp-pdf-subj" class="input input-sm" value="Física" placeholder="Matéria (ex: Física, Matemática)" />
+          </div>
+          <button type="submit" id="btn-imp-pdf-go" class="btn btn-secondary btn-sm">Extrair Questões do PDF</button>
+        </form>
+      </div>
+    </div>
+    `,
+    true
+  );
+
+  document.getElementById("btn-imp-full-archive")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-imp-full-archive");
+    btn.disabled = true;
+    btn.textContent = "Baixando e indexando (pode levar ~1 min)...";
+    try {
+      const res = await api(`/api/profiles/${state.profile.id}/questions/import-official-archive?target_count=34000`, {
+        method: "POST",
+      });
+      closeModal();
+      toast(`Acervo pronto! ${Number(res.inserted || 0).toLocaleString("pt-BR")} novas questões indexadas (total: ${Number(res.facets?.total || 0).toLocaleString("pt-BR")}).`);
+      await loadQuestionsView(false);
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = "Baixar & Indexar Acervo Completo (30.000+)";
+    }
+  });
+
+  document.getElementById("form-imp-enem")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("btn-imp-enem-go");
+    btn.disabled = true;
+    btn.textContent = "Importando...";
+    try {
+      const res = await api(`/api/profiles/${state.profile.id}/questions/import-enem`, {
+        method: "POST",
+        body: {
+          year: Number(document.getElementById("imp-enem-year").value),
+          limit: Number(document.getElementById("imp-enem-limit").value),
+        },
+      });
+      closeModal();
+      toast(`${res.inserted} questão(ões) oficiais do ENEM ${res.year} importadas!`);
+      await loadQuestionsView();
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = "Importar ENEM";
+    }
+  });
+
+  document.getElementById("form-imp-pdf")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const diff = document.getElementById("imp-pdf-diff").value;
+    const cat = diff === "facil" ? "enem" : diff === "dificil" ? "militar" : "vestibular";
+    try {
+      const res = await api(`/api/profiles/${state.profile.id}/questions/import-pdf`, {
+        method: "POST",
+        body: {
+          pdf_path: document.getElementById("imp-pdf-path").value.trim(),
+          exam_name: document.getElementById("imp-pdf-exam").value.trim(),
+          exam_year: Number(document.getElementById("imp-pdf-year").value) || 2024,
+          exam_category: cat,
+          difficulty: diff,
+          subject: document.getElementById("imp-pdf-subj").value.trim() || "Geral",
+        },
+      });
+      closeModal();
+      toast(`${res.inserted} questão(ões) extraídas do PDF!`);
+      await loadQuestionsView();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+}
+
+function showCreateQuestionModal() {
+  openModal(
+    "+ Adicionar Questão ao Banco",
+    `
+    <form id="form-qb-new" class="form-grid">
+      <div class="form-row-2">
+        <label>Prova / Banca
+          <input type="text" id="qbn-exam" class="input input-sm" required placeholder="Ex: ENEM, FUVEST, ITA, EEAR" value="FUVEST" />
+        </label>
+        <label>Ano
+          <input type="number" id="qbn-year" class="input input-sm" required value="2024" min="1990" max="2030" />
+        </label>
+      </div>
+      <div class="form-row-2">
+        <label>Nível de Dificuldade
+          <select id="qbn-diff" class="input input-sm">
+            <option value="facil">Fácil (ENEM)</option>
+            <option value="medio" selected>Médio (Vestibular)</option>
+            <option value="dificil">Difícil (Militar)</option>
+          </select>
+        </label>
+        <label>Matéria
+          <input type="text" id="qbn-subj" class="input input-sm" required placeholder="Ex: Física, Matemática, Química..." />
+        </label>
+      </div>
+      <label>Assunto / Tópico
+        <input type="text" id="qbn-topic" class="input input-sm" placeholder="Ex: Mecânica — Cinemática" />
+      </label>
+      <label>Enunciado
+        <textarea id="qbn-stmt" class="input input-sm" rows="3" required></textarea>
+      </label>
+      <div class="form-row-2">
+        <input type="text" id="qbn-a" class="input input-sm" required placeholder="Alternativa A" />
+        <input type="text" id="qbn-b" class="input input-sm" required placeholder="Alternativa B" />
+        <input type="text" id="qbn-c" class="input input-sm" required placeholder="Alternativa C" />
+        <input type="text" id="qbn-d" class="input input-sm" required placeholder="Alternativa D" />
+        <input type="text" id="qbn-e" class="input input-sm" placeholder="Alternativa E (opcional)" />
+        <select id="qbn-ans" class="input input-sm">
+          <option value="A">Gabarito: A</option><option value="B">Gabarito: B</option><option value="C">Gabarito: C</option><option value="D">Gabarito: D</option><option value="E">Gabarito: E</option>
+        </select>
+      </div>
+      <label>Resolução com Bizu (curta e direta)
+        <textarea id="qbn-bizu" class="input input-sm" rows="2" placeholder="Atalho/fórmula rápida para resolver em segundos..."></textarea>
+      </label>
+      <label>Resolução Detalhada (passo a passo)
+        <textarea id="qbn-detail" class="input input-sm" rows="3" placeholder="Explicação completa passo a passo..."></textarea>
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Salvar Questão</button>
+      </div>
+    </form>
+    `,
+    true
+  );
+
+  document.getElementById("form-qb-new").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const diff = document.getElementById("qbn-diff").value;
+    const cat = diff === "facil" ? "enem" : diff === "dificil" ? "militar" : "vestibular";
+    const opts = {
+      A: document.getElementById("qbn-a").value.trim(),
+      B: document.getElementById("qbn-b").value.trim(),
+      C: document.getElementById("qbn-c").value.trim(),
+      D: document.getElementById("qbn-d").value.trim(),
+    };
+    const eVal = document.getElementById("qbn-e").value.trim();
+    if (eVal) opts.E = eVal;
+
+    await api(`/api/profiles/${state.profile.id}/questions`, {
+      method: "POST",
+      body: {
+        exam_name: document.getElementById("qbn-exam").value.trim(),
+        exam_year: Number(document.getElementById("qbn-year").value) || 2024,
+        exam_category: cat,
+        difficulty: diff,
+        subject: document.getElementById("qbn-subj").value.trim(),
+        topic: document.getElementById("qbn-topic").value.trim(),
+        statement: document.getElementById("qbn-stmt").value.trim(),
+        options: opts,
+        correct_option: document.getElementById("qbn-ans").value,
+        bizu_solution: document.getElementById("qbn-bizu").value.trim(),
+        detailed_solution: document.getElementById("qbn-detail").value.trim(),
+      },
+    });
+    closeModal();
+    toast("Questão salva no Banco de Questões!");
+    await loadQuestionsView();
+  });
+}
+
+// ===========================================================================
+// 3. Prática ao Final da Aula (5 Questões: 2 Fáceis + 2 Médias + 1 Difícil)
+// ===========================================================================
+
+function resetLessonPracticePanel(lesson) {
+  const container = document.getElementById("player-practice-container");
+  const sub = document.getElementById("player-practice-sub");
+  if (!container) return;
+  if (sub) {
+    sub.textContent = `Tema detectado: "${lesson?.title || "Aula"}" • 2 Fáceis (ENEM) + 2 Médias (Vestibular) + 1 Difícil (Militar)`;
+  }
+  container.innerHTML = `<p class="muted" style="margin:0;font-size:0.84rem;">Ao terminar a aula, clique em <strong>Carregar 5 Questões da Aula</strong> para fixar o tema com gabarito, bizu e resolução detalhada.</p>`;
+}
+
+async function loadLessonPractice5Pack(lessonId) {
+  if (!state.profile || !lessonId) return;
+  const container = document.getElementById("player-practice-container");
+  const btn = document.getElementById("btn-player-load-5pack");
+  if (!container) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Selecionando 5 questões...";
+  }
+  try {
+    const data = await api(`/api/profiles/${state.profile.id}/lessons/${lessonId}/practice-questions`);
+    const qs = data.questions || [];
+    const sub = document.getElementById("player-practice-sub");
+    if (sub) {
+      sub.textContent = `Matéria: ${data.detected_subject} • ${data.distribution.facil} Fácil • ${data.distribution.medio} Média • ${data.distribution.dificil} Difícil`;
+    }
+    const diffBadge = {
+      facil: `<span class="badge badge-success">Fácil (ENEM)</span>`,
+      medio: `<span class="badge badge-warning">Médio (Vestibular)</span>`,
+      dificil: `<span class="badge badge-danger">Difícil (Militar)</span>`,
+    };
+    container.innerHTML = qs
+      .map(
+        (q, i) => `
+        <div class="lesson-q-card" data-lq-id="${q.id}">
+          <div class="row space-between align-center wrap gap-xs" style="margin-bottom:8px;">
+            <div class="row gap-xs align-center wrap">
+              <strong>Questão ${i + 1} de ${qs.length}</strong>
+              <span class="badge">${escapeHtml(q.exam_name)} (${q.exam_year})</span>
+              ${diffBadge[q.difficulty] || ""}
+            </div>
+            <span class="muted" style="font-size:0.76rem;">Cód. ${escapeHtml(q.code || q.id)}</span>
+          </div>
+          <div style="font-size:0.92rem;line-height:1.5;margin-bottom:10px;white-space:pre-wrap;">${escapeHtml(q.statement)}</div>
+          ${q.image_svg ? `<div class="qb-svg-frame" style="max-width:440px;margin:8px 0 12px;">${q.image_svg}</div>` : ""}
+          <div class="stack gap-xs lq-opts">
+            ${Object.entries(q.options || {})
+              .sort((a, b) => a[0].localeCompare(b[0]))
+              .map(
+                ([letter, text]) => `
+                <button type="button" class="lq-opt-btn" data-lq-pick="${letter}">
+                  <strong>${letter.toLowerCase()})</strong> <span>${escapeHtml(text)}</span>
+                </button>`
+              )
+              .join("")}
+          </div>
+          <div class="lq-feedback" id="lq-fb-${q.id}"></div>
+        </div>`
+      )
+      .join("");
+
+    container.querySelectorAll(".lesson-q-card").forEach((card) => {
+      const qid = Number(card.dataset.lqId);
+      const qObj = qs.find((x) => x.id === qid);
+      card.querySelectorAll("[data-lq-pick]").forEach((optBtn) => {
+        optBtn.addEventListener("click", async () => {
+          const chosen = optBtn.dataset.lqPick;
+          const res = await api(`/api/profiles/${state.profile.id}/questions/${qid}/attempt`, {
+            method: "POST",
+            body: { selected_option: chosen, elapsed_seconds: 30 },
+          });
+          if (res.xp_summary) renderXpSidebar(res.xp_summary);
+          card.querySelectorAll("[data-lq-pick]").forEach((b) => {
+            b.classList.remove("opt-correct", "opt-wrong");
+            if (b.dataset.lqPick === res.correct_option) b.classList.add("opt-correct");
+            else if (b.dataset.lqPick === chosen && !res.is_correct) b.classList.add("opt-wrong");
+          });
+          const fb = document.getElementById(`lq-fb-${qid}`);
+          fb.innerHTML = renderQuestionSolutionHtml(qObj, res, `lp-${qid}`);
+          fb.querySelectorAll("[data-toggle-detail]").forEach((tb) =>
+            tb.addEventListener("click", () => {
+              const box = document.getElementById(`detail-box-${tb.dataset.toggleDetail}`);
+              if (box) {
+                const hid = box.classList.toggle("hidden");
+                tb.textContent = hid ? "Resolução detalhada da questão ▾" : "Ocultar resolução detalhada ▴";
+              }
+            })
+          );
+          toast(res.is_correct ? `Acertou! +${res.xp_gained} XP!` : `Gabarito: ${res.correct_option} (+${res.xp_gained} XP). Enviada ao Caderno de Erros.`);
+        });
+      });
+    });
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Atualizar 5 Questões";
+    }
+  }
+}
+
+// ===========================================================================
+// 4. Metas, Hábitos Semanais & Humor × Hábitos
+// ===========================================================================
+
+const metasState = {
+  weekStart: null,
+  data: null,
+};
+
+const MOOD_OPTIONS = [
+  { score: 5, label: "Ótimo", color: "#10b981", svg: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 3 4 3 4-3 4-3"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>` },
+  { score: 4, label: "Bem", color: "#38bdf8", svg: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>` },
+  { score: 3, label: "Neutro", color: "#eab308", svg: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="9" y1="15" x2="15" y2="15"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>` },
+  { score: 2, label: "Cansado", color: "#f97316", svg: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M16 16s-1.5-2-4-2-4 2-4 2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>` },
+  { score: 1, label: "Estressado", color: "#ef4444", svg: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M16 17s-1.5-3-4-3-4 3-4 3"/><path d="m8 8 2 2"/><path d="m16 8-2 2"/></svg>` },
+];
+
+function formatWeekHeading(iso) {
+  if (!iso) return "Semana atual";
+  const [y, m, d] = iso.split("-").map(Number);
+  const months = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+  return `Semana de ${d} ${months[(m || 1) - 1]}`;
+}
+
+function shiftISODate(iso, deltaDays) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+async function loadMetasView(weekStartOverride = null) {
+  if (!state.profile) return;
+  if (weekStartOverride !== null) metasState.weekStart = weekStartOverride;
+  const qs = metasState.weekStart ? `?week_start=${encodeURIComponent(metasState.weekStart)}` : "";
+  const data = await api(`/api/profiles/${state.profile.id}/metas${qs}`);
+  metasState.data = data;
+  metasState.weekStart = data.week_start;
+  if (data.xp) renderXpSidebar(data.xp);
+
+  const wkLabel = formatWeekHeading(data.week_start);
+  document.getElementById("metas-week-label").textContent = wkLabel;
+  document.getElementById("metas-chart-sub").textContent = wkLabel;
+
+  renderMetasChart(data.chart || []);
+  renderMetasHabitsTable(data);
+  renderMetasMoodRow(data.chart || []);
+  renderMetasSidebar(data);
+}
+
+function renderMetasChart(series) {
+  const wrap = document.getElementById("metas-chart-wrap");
+  if (!wrap) return;
+  const hasAny = series.some((s) => s.habits_done > 0 || s.mood_score !== null);
+  if (!hasAny) {
+    wrap.innerHTML = `<p class="muted" style="text-align:center;padding:28px 0;margin:0;">Marque seus hábitos abaixo e registre seu humor do dia para visualizar o gráfico Humor × Hábitos.</p>`;
+    return;
+  }
+
+  const W = 560;
+  const H = 155;
+  const padL = 34;
+  const padR = 24;
+  const padT = 16;
+  const padB = 28;
+  const stepX = (W - padL - padR) / 6;
+
+  const habitPts = series.map((s, i) => {
+    const x = padL + i * stepX;
+    const y = padT + ((100 - s.habit_pct) / 100) * (H - padT - padB);
+    return { x, y, pct: s.habit_pct, label: s.label };
+  });
+  const habitLine = habitPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+
+  const moodPts = series
+    .map((s, i) => {
+      if (!s.mood_score) return null;
+      const x = padL + i * stepX;
+      const y = padT + ((5 - s.mood_score) / 4) * (H - padT - padB);
+      return { x, y, score: s.mood_score };
+    })
+    .filter(Boolean);
+  const moodLine = moodPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+
+  wrap.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:155px;display:block;">
+      <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="currentColor" opacity="0.2" />
+      <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" stroke="currentColor" opacity="0.1" stroke-dasharray="3 3" />
+      <polyline fill="none" stroke="#10b981" stroke-width="2.6" points="${habitLine}" />
+      ${moodPts.length >= 2 ? `<polyline fill="none" stroke="#f59e0b" stroke-width="2.4" stroke-dasharray="5 3" points="${moodLine}" />` : ""}
+      ${habitPts
+        .map(
+          (p) => `
+          <circle cx="${p.x}" cy="${p.y}" r="4.2" fill="#10b981"><title>${p.label}: ${p.pct}% hábitos</title></circle>
+          <text x="${p.x}" y="${H - 8}" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.72">${p.label}</text>`
+        )
+        .join("")}
+      ${moodPts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="4.5" fill="#f59e0b"><title>Humor: ${p.score}/5</title></circle>`).join("")}
+    </svg>
+  `;
+}
+
+function renderMetasHabitsTable(data) {
+  const el = document.getElementById("metas-habits-table");
+  if (!el) return;
+  const days = data.days || [];
+  const habits = data.habits || [];
+  const groups = [
+    { key: "bem_estar", label: "BEM-ESTAR" },
+    { key: "estudo", label: "ESTUDO" },
+  ];
+
+  const headerCols = days
+    .map(
+      (d) => `
+      <div class="habit-day-head ${d.is_today ? "today" : ""}">
+        <span>${d.weekday}</span>
+        <strong>${d.day_num}</strong>
+      </div>`
+    )
+    .join("");
+
+  let html = `
+    <div class="habit-grid-row habit-grid-header">
+      <div>Hábito</div>
+      ${headerCols}
+      <div style="text-align:center;">Meta</div>
+    </div>
+  `;
+
+  groups.forEach((g) => {
+    const items = habits.filter((h) => h.category === g.key);
+    if (!items.length) return;
+    html += `<div class="habit-cat-divider">${g.label}</div>`;
+    items.forEach((h) => {
+      const pct = Math.min(100, Math.round((h.completed_count / Math.max(1, h.weekly_target)) * 100));
+      html += `
+        <div class="habit-grid-row">
+          <div class="row space-between align-center gap-xs">
+            <span class="habit-title-txt">${escapeHtml(h.title)}</span>
+            <button type="button" class="btn btn-xs btn-ghost habit-del-btn" data-del-habit="${h.id}" title="Remover hábito">×</button>
+          </div>
+          ${days
+            .map((d) => {
+              const checked = Boolean(h.days && h.days[d.date]);
+              return `
+                <div class="habit-cell">
+                  <button type="button" class="habit-check-box ${checked ? "checked" : ""}" data-habit-id="${h.id}" data-habit-date="${d.date}" data-habit-checked="${checked ? "1" : "0"}">
+                    ${checked ? "✓" : ""}
+                  </button>
+                </div>`;
+            })
+            .join("")}
+          <div class="habit-cell">
+            <span class="habit-ring" style="--ring-pct:${pct}%;">${h.completed_count}/${h.weekly_target}</span>
+          </div>
+        </div>
+      `;
+    });
+  });
+
+  el.innerHTML = html;
+
+  el.querySelectorAll("[data-habit-id]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const hid = Number(btn.dataset.habitId);
+      const dt = btn.dataset.habitDate;
+      const next = btn.dataset.habitChecked !== "1";
+      const res = await api(`/api/profiles/${state.profile.id}/habits/${hid}/toggle`, {
+        method: "POST",
+        body: { log_date: dt, completed: next },
+      });
+      if (res.xp) renderXpSidebar(res.xp);
+      if (next) toast("Hábito marcado! +15 XP");
+      await loadMetasView();
+    })
+  );
+
+  el.querySelectorAll("[data-del-habit]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!confirm("Remover este hábito?")) return;
+      await api(`/api/profiles/${state.profile.id}/habits/${btn.dataset.delHabit}`, { method: "DELETE" });
+      await loadMetasView();
+    })
+  );
+}
+
+function renderMetasMoodRow(series) {
+  const row = document.getElementById("metas-mood-row");
+  if (!row) return;
+  row.innerHTML = series
+    .map((s) => {
+      const chosen = MOOD_OPTIONS.find((m) => m.score === s.mood_score);
+      return `
+        <button type="button" class="mood-day-btn ${s.is_today ? "today" : ""}" data-mood-date="${s.date}" style="${chosen ? `border-color:${chosen.color};color:${chosen.color};` : ""}">
+          <span class="muted" style="font-size:0.74rem;">${s.label}</span>
+          <strong style="font-size:0.78rem;">${s.day_num}</strong>
+          <div style="margin-top:4px;">${chosen ? chosen.svg : MOOD_OPTIONS[2].svg}</div>
+          <small style="font-size:0.7rem;">${chosen ? chosen.label : "Registrar"}</small>
+        </button>
+      `;
+    })
+    .join("");
+
+  row.querySelectorAll("[data-mood-date]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const dt = btn.dataset.moodDate;
+      openModal(
+        `Como você se sentiu em ${formatDateBR(dt)}?`,
+        `
+        <div class="mood-picker-grid">
+          ${MOOD_OPTIONS.map(
+            (m) => `
+            <button type="button" class="mood-pick-card" data-pick-mood="${m.score}" style="border-color:${m.color}55;color:${m.color};">
+              ${m.svg}
+              <strong>${m.label}</strong>
+            </button>`
+          ).join("")}
+        </div>
+        `
+      );
+      document.querySelectorAll("[data-pick-mood]").forEach((mb) =>
+        mb.addEventListener("click", async () => {
+          const score = Number(mb.dataset.pickMood);
+          const opt = MOOD_OPTIONS.find((x) => x.score === score);
+          await api(`/api/profiles/${state.profile.id}/mood`, {
+            method: "POST",
+            body: { log_date: dt, mood_score: score, mood_label: opt?.label || "" },
+          });
+          closeModal();
+          toast(`Humor registrado: ${opt?.label}`);
+          await loadMetasView();
+        })
+      );
+    })
+  );
+}
+
+function renderMetasSidebar(data) {
+  const xpCard = document.getElementById("metas-xp-summary-card");
+  const xp = data.xp || {};
+  const medal = xp.current_medal || { name: "Bronze I", tier: "bronze", color: "#cd7f32" };
+  if (xpCard) {
+    xpCard.innerHTML = `
+      <div class="row space-between align-center">
+        <span class="medal-pill ${escapeHtml(medal.tier)}">${escapeHtml(medal.name)}</span>
+        <strong>${xp.total_xp || 0} XP</strong>
+      </div>
+      <div class="progress-bar" style="height:7px;margin:10px 0 6px;">
+        <div class="progress-fill" style="width:${xp.progress_pct || 0}%;"></div>
+      </div>
+      <small class="muted">${xp.next_medal ? `Faltam ${xp.xp_to_next} XP para ${escapeHtml(xp.next_medal.name)}` : "Nível máximo!"} • Sequência: ${xp.streak_days || 0} dia(s)</small>
+    `;
+  }
+
+  const gList = document.getElementById("metas-goals-list");
+  const goals = data.goals || [];
+  if (!gList) return;
+  if (!goals.length) {
+    gList.innerHTML = `<p class="muted" style="margin:0;font-size:0.84rem;text-align:center;padding:12px 0;">Nenhuma meta cadastrada ainda. Clique em <strong>+ Nova</strong> para criar sua primeira meta!</p>`;
+    return;
+  }
+
+  gList.innerHTML = goals
+    .map((g) => {
+      const pct = Math.min(100, Math.round((g.current_value / Math.max(1, g.target_value)) * 100));
+      const done = g.status === "concluida";
+      return `
+        <div class="goal-item-card ${done ? "done" : ""}">
+          <div class="row space-between align-center gap-xs">
+            <strong style="font-size:0.88rem;">${escapeHtml(g.title)}</strong>
+            <span class="badge ${done ? "badge-success" : ""}">${g.current_value}/${g.target_value} ${escapeHtml(g.unit)}</span>
+          </div>
+          <div class="progress-bar" style="height:6px;margin:8px 0;">
+            <div class="progress-fill" style="width:${pct}%;"></div>
+          </div>
+          <div class="row space-between align-center gap-xs">
+            <small class="muted">${g.deadline ? `Até ${formatDateBR(g.deadline)}` : `${pct}%`}</small>
+            <div class="row gap-xs">
+              ${!done ? `<button type="button" class="btn btn-xs btn-secondary" data-goal-step="${g.id}">+ Progresso</button>` : ""}
+              ${!done ? `<button type="button" class="btn btn-xs btn-primary" data-goal-done="${g.id}">✓</button>` : ""}
+              <button type="button" class="btn btn-xs btn-danger-ghost" data-goal-del="${g.id}">×</button>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  gList.querySelectorAll("[data-goal-step]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const g = goals.find((x) => x.id === Number(btn.dataset.goalStep));
+      if (!g) return;
+      const step = Math.max(1, Math.round(g.target_value * 0.1));
+      const nextVal = Math.min(g.target_value, g.current_value + step);
+      await api(`/api/profiles/${state.profile.id}/goals/${g.id}`, {
+        method: "PATCH",
+        body: { current_value: nextVal },
+      });
+      if (nextVal >= g.target_value && g.status !== "concluida") {
+        toast("Meta concluída! +50 XP conquistados!");
+      }
+      await loadMetasView();
+    })
+  );
+  gList.querySelectorAll("[data-goal-done]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const g = goals.find((x) => x.id === Number(btn.dataset.goalDone));
+      if (!g) return;
+      await api(`/api/profiles/${state.profile.id}/goals/${g.id}`, {
+        method: "PATCH",
+        body: { current_value: g.target_value, status: "concluida" },
+      });
+      toast("Meta concluída! +50 XP conquistados!");
+      await loadMetasView();
+    })
+  );
+  gList.querySelectorAll("[data-goal-del]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      await api(`/api/profiles/${state.profile.id}/goals/${btn.dataset.goalDel}`, { method: "DELETE" });
+      await loadMetasView();
+    })
+  );
+}
+
+function showNewHabitModal() {
+  openModal(
+    "+ Novo Hábito Semanal",
+    `
+    <form id="form-new-habit" class="form-grid">
+      <label>Nome do Hábito
+        <input type="text" id="hb-title" class="input" required placeholder="Ex: Resolver 15 questões, Ler 20 min, Fazer redação..." />
+      </label>
+      <div class="form-row-2">
+        <label>Categoria
+          <select id="hb-cat" class="input">
+            <option value="estudo">Estudo</option>
+            <option value="bem_estar">Bem-estar</option>
+          </select>
+        </label>
+        <label>Meta semanal (dias por semana)
+          <input type="number" id="hb-target" class="input" min="1" max="7" value="6" />
+        </label>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Criar Hábito</button>
+      </div>
+    </form>
+    `
+  );
+  document.getElementById("form-new-habit").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await api(`/api/profiles/${state.profile.id}/habits`, {
+      method: "POST",
+      body: {
+        title: document.getElementById("hb-title").value.trim(),
+        category: document.getElementById("hb-cat").value,
+        weekly_target: Number(document.getElementById("hb-target").value) || 6,
+      },
+    });
+    closeModal();
+    toast("Hábito adicionado!");
+    await loadMetasView();
+  });
+}
+
+function showNewGoalModal() {
+  openModal(
+    "+ Nova Meta",
+    `
+    <form id="form-new-goal" class="form-grid">
+      <label>Qual é a sua meta?
+        <input type="text" id="gl-title" class="input" required placeholder="Ex: Fazer 500 questões de Física, Acertar 140+ no ENEM..." />
+      </label>
+      <div class="form-row-2">
+        <label>Alvo numérico
+          <input type="number" id="gl-target" class="input" min="1" value="100" required />
+        </label>
+        <label>Unidade
+          <input type="text" id="gl-unit" class="input" value="questões" placeholder="%, questões, aulas, horas..." />
+        </label>
+      </div>
+      <label>Prazo (opcional)
+        <input type="date" id="gl-deadline" class="input" />
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Criar Meta</button>
+      </div>
+    </form>
+    `
+  );
+  document.getElementById("form-new-goal").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await api(`/api/profiles/${state.profile.id}/goals`, {
+      method: "POST",
+      body: {
+        title: document.getElementById("gl-title").value.trim(),
+        target_value: Number(document.getElementById("gl-target").value) || 100,
+        unit: document.getElementById("gl-unit").value.trim() || "%",
+        deadline: document.getElementById("gl-deadline").value,
+      },
+    });
+    closeModal();
+    toast("Meta criada!");
+    await loadMetasView();
+  });
+}
+
+// ===========================================================================
+// 5. Organizador de Sumários / Divisões em Meus Cursos
+// ===========================================================================
+
+async function openOrganizeCourseModal(courseId) {
+  if (!state.profile || !courseId) return;
+  const pid = state.profile.id;
+  const preview = await api(`/api/profiles/${pid}/courses/${courseId}/organize`, {
+    method: "POST",
+    body: { apply: false },
+  });
+
+  const divs = preview.divisions || [];
+  openModal(
+    "Organizar Curso por Sumário e Divisões",
+    `
+    <div class="stack gap-md">
+      <p class="muted" style="margin:0;">
+        Analisamos os títulos, PDFs e blocos do Telegram e encontramos <strong>${divs.length} divisão(ões)</strong> (mantendo a ordem exata do Telegram dentro de cada divisão):
+      </p>
+      <div class="stack gap-xs" style="max-height:300px;overflow-y:auto;">
+        ${divs
+          .map(
+            (d) => `
+            <div class="card" style="padding:10px 12px;">
+              <div class="row space-between align-center">
+                <strong>${escapeHtml(d.title)}</strong>
+                <span class="badge badge-success">${d.lessons_count} aula(s)</span>
+              </div>
+              <small class="muted">${(d.sample || []).map((s) => escapeHtml(s)).join(" • ")}</small>
+            </div>`
+          )
+          .join("")}
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="button" id="btn-apply-course-org" class="btn btn-primary">Aplicar Organização no Curso</button>
+      </div>
+    </div>
+    `,
+    true
+  );
+
+  document.getElementById("btn-apply-course-org")?.addEventListener("click", async () => {
+    const res = await api(`/api/profiles/${pid}/courses/${courseId}/organize`, {
+      method: "POST",
+      body: { apply: true },
+    });
+    closeModal();
+    toast(`Curso organizado em ${res.divisions_count} divisões!`);
+    if (typeof loadCoursesView === "function") await loadCoursesView();
+  });
+}
+
+// ===========================================================================
+// 5. UPDATE NOTIFICATIONS, CHANGELOG & TUTORIAL
+// ===========================================================================
+
+const updateState = {
+  info: null,
+  mode: "none", // "update" | "whats_new" | "none"
+};
+
+function compareSemverClient(a, b) {
+  const pa = String(a || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
+function renderUpdateIndicators() {
+  const info = updateState.info;
+  if (!info) return;
+
+  const verText = document.getElementById("sidebar-version-text");
+  const dot = document.getElementById("sidebar-update-dot");
+  const banner = document.getElementById("update-banner");
+  const badge = document.getElementById("update-banner-badge");
+  const title = document.getElementById("update-banner-title");
+  const sub = document.getElementById("update-banner-sub");
+  const openBtn = document.getElementById("btn-update-banner-open");
+
+  if (verText) {
+    verText.textContent = info.update_available
+      ? `Atualizar para v${info.latest_version}`
+      : `Versão ${info.current_version} • Novidades`;
+  }
+  if (dot) dot.classList.toggle("hidden", !info.update_available);
+
+  if (!banner) return;
+
+  // Case 1: Newer version available on GitHub
+  if (info.update_available) {
+    const dismissedVer = sessionStorage.getItem("medinteli_dismissed_update_ver");
+    updateState.mode = "update";
+    if (dismissedVer === info.latest_version) {
+      banner.classList.add("hidden");
+      return;
+    }
+    if (badge) badge.textContent = `Nova versão v${info.latest_version}`;
+    if (title) title.textContent = `Atualização disponível! Você usa v${info.current_version} → v${info.latest_version}`;
+    const firstHighlight = (info.remote_highlights || [])[0] || "";
+    if (sub) {
+      sub.textContent = firstHighlight
+        ? `Destaque: ${firstHighlight} Clique para ver todas as mudanças e o passo a passo seguro.`
+        : "Veja as principais mudanças e o passo a passo seguro para atualizar sem perder seus dados.";
+    }
+    if (openBtn) openBtn.textContent = "Ver Novidades & Tutorial";
+    banner.classList.remove("hidden");
+    return;
+  }
+
+  // Case 2: User just upgraded locally to a newer version than last seen
+  const lastSeen = localStorage.getItem("medinteli_last_seen_version");
+  if (!lastSeen) {
+    localStorage.setItem("medinteli_last_seen_version", info.current_version);
+    banner.classList.add("hidden");
+    updateState.mode = "none";
+    return;
+  }
+  if (compareSemverClient(info.current_version, lastSeen) > 0) {
+    updateState.mode = "whats_new";
+    if (badge) badge.textContent = `Atualizado v${info.current_version}`;
+    if (title) title.textContent = `Legacy atualizado para a versão ${info.current_version}!`;
+    if (sub) sub.textContent = "Confira as principais novidades desta versão.";
+    if (openBtn) openBtn.textContent = "Ver Novidades";
+    banner.classList.remove("hidden");
+    return;
+  }
+
+  updateState.mode = "none";
+  banner.classList.add("hidden");
+}
+
+async function checkAppUpdates(force = false) {
+  try {
+    const info = await api(`/api/system/updates${force ? "?force=true" : ""}`);
+    updateState.info = info;
+    renderUpdateIndicators();
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+async function copyTextSafe(text, label = "Comandos copiados!") {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    toast(label);
+  }
+}
+
+async function openUpdatesModal(forceRefresh = false) {
+  if (!updateState.info || forceRefresh) {
+    await checkAppUpdates(forceRefresh);
+  }
+  const info = updateState.info;
+  if (!info) {
+    toast("Não foi possível consultar a versão agora.", true);
+    return;
+  }
+
+  // Mark current version as seen once user opens the changelog
+  localStorage.setItem("medinteli_last_seen_version", info.current_version);
+  if (updateState.mode === "whats_new") {
+    document.getElementById("update-banner")?.classList.add("hidden");
+    updateState.mode = "none";
+  }
+
+  const branch = info.branch || "main";
+  const repoUrl = info.repo_url || "https://github.com/bentonydev/MedInteli";
+  const highlights = info.update_available
+    ? (info.remote_highlights || [])
+    : (info.local_highlights || []);
+
+  const cmdLinuxMac = [
+    "# 1. No terminal onde o Legacy está rodando, aperte Ctrl + C para parar",
+    "# 2. Baixe a nova versão e atualize as dependências:",
+    `git pull origin ${branch}`,
+    ".venv/bin/pip install -r requirements.txt",
+    "# 3. Inicie o Legacy novamente:",
+    "./start.sh",
+  ].join("\n");
+
+  const cmdWindows = [
+    "# 1. No terminal onde o Legacy está rodando, aperte Ctrl + C para parar",
+    "# 2. Baixe a nova versão e atualize as dependências:",
+    `git pull origin ${branch}`,
+    ".\\.venv\\Scripts\\pip.exe install -r requirements.txt",
+    "# 3. Inicie o Legacy novamente:",
+    ".\\.venv\\Scripts\\python.exe run.py",
+  ].join("\n");
+
+  const statusHtml = info.update_available
+    ? `<span class="badge badge-warning">Atualização disponível: v${escapeHtml(info.current_version)} → v${escapeHtml(info.latest_version)}</span>`
+    : info.checked_online
+      ? `<span class="badge badge-success">Você está na versão mais recente (v${escapeHtml(info.current_version)})</span>`
+      : `<span class="badge badge-ghost">Versão local v${escapeHtml(info.current_version)} • Sem conexão com GitHub no momento</span>`;
+
+  openModal(
+    info.update_available
+      ? `Nova Atualização Disponível — Legacy v${escapeHtml(info.latest_version)}`
+      : `Legacy v${escapeHtml(info.current_version)} — Novidades & Atualização`,
+    `
+    <div class="stack gap-md">
+      <div class="row space-between align-center wrap gap-sm">
+        <div class="row gap-xs align-center wrap">
+          ${statusHtml}
+          ${info.released_at ? `<small class="muted">Publicado em ${escapeHtml(info.released_at)}</small>` : ""}
+        </div>
+        <button type="button" id="btn-modal-recheck-updates" class="btn btn-ghost btn-sm">Verificar Agora</button>
+      </div>
+
+      <div class="card" style="padding:14px 16px;">
+        <h4 style="margin:0 0 6px;">${info.update_available ? `Principais mudanças na v${escapeHtml(info.latest_version)}` : `O que há de novo na v${escapeHtml(info.current_version)}`}</h4>
+        ${
+          highlights.length
+            ? `<ul class="update-changelog-list">${highlights.map((h) => `<li>${escapeHtml(h)}</li>`).join("")}</ul>`
+            : `<p class="muted" style="margin:0;">Nenhuma nota de versão listada.</p>`
+        }
+      </div>
+
+      <div class="card" style="padding:14px 16px;border-left:4px solid var(--primary);">
+        <h4 style="margin:0 0 6px;">Seus dados ficam 100% seguros ao atualizar</h4>
+        <p class="muted" style="margin:0;font-size:0.86rem;">
+          Atualizar o Legacy <strong>não apaga</strong> seus perfis, cursos importados, progresso de aulas, simulados, anotações, flashcards, metas, XP ou sessão do Telegram — tudo fica salvo separadamente nas pastas <code>data/</code>, <code>sessions/</code> e <code>.env</code>.
+        </p>
+      </div>
+
+      <div class="stack gap-sm">
+        <h4 style="margin:0;">Tutorial Passo a Passo para Atualizar</h4>
+
+        <div class="card" style="padding:14px 16px;">
+          <div class="row space-between align-center wrap gap-xs" style="margin-bottom:8px;">
+            <strong>Opção 1 — Via Git (Recomendado • mais rápido)</strong>
+            <div class="row gap-xs">
+              <button type="button" id="btn-copy-upd-unix" class="btn btn-secondary btn-xs">Copiar (Linux/macOS)</button>
+              <button type="button" id="btn-copy-upd-win" class="btn btn-ghost btn-xs">Copiar (Windows)</button>
+            </div>
+          </div>
+          <small class="muted" style="display:block;margin-bottom:6px;">Abra o terminal na pasta do projeto e rode os comandos abaixo:</small>
+          <div class="update-code-block" id="upd-code-unix">${escapeHtml(cmdLinuxMac)}</div>
+          <details style="margin-top:8px;">
+            <summary class="muted" style="cursor:pointer;font-size:0.82rem;">Ver comandos para Windows (PowerShell)</summary>
+            <div class="update-code-block" style="margin-top:6px;">${escapeHtml(cmdWindows)}</div>
+          </details>
+        </div>
+
+        <div class="card" style="padding:14px 16px;">
+          <strong style="display:block;margin-bottom:6px;">Opção 2 — Se você baixou o projeto como ZIP (sem Git)</strong>
+          <ol class="update-changelog-list" style="margin-left:20px;">
+            <li>Feche o servidor atual apertando <code>Ctrl + C</code> no terminal.</li>
+            <li>Acesse <a href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener" style="color:var(--accent-label);">${escapeHtml(repoUrl)}</a>, clique em <strong>Code → Download ZIP</strong> e extraia a nova pasta.</li>
+            <li>Copie suas pastas antigas <code>data/</code>, <code>sessions/</code> e o arquivo <code>.env</code> (se tiver) para dentro da pasta nova.</li>
+            <li>Rode <code>pip install -r requirements.txt</code> na <code>.venv</code> e inicie com <code>./start.sh</code> (ou <code>python run.py</code>).</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <a href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener" class="btn btn-ghost">Abrir no GitHub</a>
+        <button type="button" class="btn btn-primary" onclick="closeModal()">Fechar</button>
+      </div>
+    </div>
+    `,
+    true
+  );
+
+  document.getElementById("btn-modal-recheck-updates")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-modal-recheck-updates");
+    if (btn) btn.textContent = "Verificando...";
+    await openUpdatesModal(true);
+    toast(updateState.info?.update_available ? `Nova versão v${updateState.info.latest_version} encontrada!` : "Verificação concluída!");
+  });
+
+  document.getElementById("btn-copy-upd-unix")?.addEventListener("click", () => {
+    copyTextSafe(`git pull origin ${branch} && .venv/bin/pip install -r requirements.txt`, "Comandos Linux/macOS copiados!");
+  });
+  document.getElementById("btn-copy-upd-win")?.addEventListener("click", () => {
+    copyTextSafe(`git pull origin ${branch}; .\\.venv\\Scripts\\pip.exe install -r requirements.txt`, "Comandos Windows copiados!");
+  });
+}
+
+// ===========================================================================
+// Wire Hub Events
+// ===========================================================================
+
+function bindHubEvents() {
+  // Update Notifications & Tutorial
+  document.getElementById("btn-app-updates")?.addEventListener("click", () => openUpdatesModal(false));
+  document.getElementById("btn-update-banner-open")?.addEventListener("click", () => openUpdatesModal(false));
+  document.getElementById("btn-update-banner-dismiss")?.addEventListener("click", () => {
+    document.getElementById("update-banner")?.classList.add("hidden");
+    if (updateState.info?.update_available) {
+      sessionStorage.setItem("medinteli_dismissed_update_ver", updateState.info.latest_version);
+    } else if (updateState.info?.current_version) {
+      localStorage.setItem("medinteli_last_seen_version", updateState.info.current_version);
+    }
+  });
+  // Non-blocking background check on startup
+  setTimeout(() => checkAppUpdates(false), 1200);
+
+  // XP Modal
+  document.getElementById("sidebar-xp-card")?.addEventListener("click", openXpMedalsModal);
+  document.getElementById("btn-metas-xp-modal")?.addEventListener("click", openXpMedalsModal);
+
+  // Question Bank top tabs & Filter Launcher Panel
+  document.querySelectorAll("#qb-top-tabs [data-qb-tab]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      qbState.activeTab = btn.dataset.qbTab;
+      if (qbState.activeTab === "bank") {
+        qbState.filters.only_errors = false;
+        qbState.filters.list_id = "";
+        showQbScreen("filter");
+      } else if (qbState.activeTab === "errors") {
+        qbState.filters.only_errors = true;
+        qbState.filters.list_id = "";
+        qbState.offset = 0;
+        await fetchAndShowQbSolver(false);
+      } else if (qbState.activeTab === "lists") {
+        qbState.filters.only_errors = false;
+        showQbScreen("lists");
+        renderQbListsScreen();
+      }
+    })
+  );
+
+  document.querySelectorAll("#qb-mode-toggle [data-qb-mode]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      qbState.filterMode = btn.dataset.qbMode;
+      document.querySelectorAll("#qb-mode-toggle [data-qb-mode]").forEach((b) => b.classList.toggle("active", b === btn));
+      document.getElementById("qb-code-panel")?.classList.toggle("hidden", qbState.filterMode !== "code");
+      document.getElementById("qb-filters-panel")?.classList.toggle("hidden", qbState.filterMode !== "filters");
+    })
+  );
+
+  document.getElementById("btn-qb-clear-filters")?.addEventListener("click", clearQbFilters);
+
+  document.getElementById("form-qb-code-search")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const val = (document.getElementById("qb-input-code")?.value || "").trim();
+    if (!val) return;
+    qbState.filters.code = val;
+    qbState.filters.only_errors = false;
+    qbState.filters.list_id = "";
+    qbState.offset = 0;
+    await fetchAndShowQbSolver(false);
+  });
+
+  document.querySelectorAll("#qb-status-radios [data-qb-status]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      qbState.filters.status = btn.dataset.qbStatus;
+      renderQbFilterPanel();
+    })
+  );
+  document.querySelectorAll("#qb-cat-radios [data-qb-cat]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      qbState.filters.exam_category = btn.dataset.qbCat;
+      qbState.filters.exam_name = "";
+      renderQbFilterPanel();
+    })
+  );
+  document.querySelectorAll("#qb-diff-pills [data-qb-diff]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      qbState.filters.difficulty = btn.dataset.qbDiff;
+      renderQbFilterPanel();
+    })
+  );
+  document.getElementById("qb-filter-exam")?.addEventListener("change", (e) => {
+    qbState.filters.exam_name = e.target.value;
+  });
+  document.getElementById("qb-filter-edition")?.addEventListener("change", (e) => {
+    qbState.filters.exam_edition = e.target.value;
+  });
+  document.getElementById("qb-filter-year")?.addEventListener("change", (e) => {
+    qbState.filters.exam_year = e.target.value;
+  });
+  document.getElementById("qb-filter-search")?.addEventListener("input", (e) => {
+    qbState.filters.search = e.target.value.trim();
+  });
+
+  for (let i = 0; i < 3; i++) {
+    document.getElementById(`qb-topic-${i + 1}`)?.addEventListener("change", (e) => {
+      qbState.filters.topics[i] = e.target.value;
+      qbState.filters.subtopics[i] = "";
+      renderQbTopicColumns();
+    });
+    document.getElementById(`qb-subtopic-${i + 1}`)?.addEventListener("change", (e) => {
+      qbState.filters.subtopics[i] = e.target.value;
+    });
+  }
+
+  document.getElementById("btn-qb-toggle-topics")?.addEventListener("click", (e) => {
+    qbState.topicsCollapsed = !qbState.topicsCollapsed;
+    document.getElementById("qb-topics-body")?.classList.toggle("hidden", qbState.topicsCollapsed);
+    e.target.textContent = qbState.topicsCollapsed ? "+" : "−";
+  });
+
+  document.getElementById("btn-qb-apply-filters")?.addEventListener("click", async () => {
+    qbState.filters.code = "";
+    qbState.filters.only_errors = false;
+    qbState.filters.list_id = "";
+    qbState.offset = 0;
+    await fetchAndShowQbSolver(false);
+  });
+
+  document.getElementById("btn-qb-export-pdf-filter")?.addEventListener("click", () => {
+    openExportPdfModal({ only_errors: false, list_id: "" });
+  });
+
+  document.getElementById("btn-qb-back-filters")?.addEventListener("click", () => {
+    qbState.activeTab = "bank";
+    qbState.filters.only_errors = false;
+    qbState.filters.list_id = "";
+    showQbScreen("filter");
+    renderQbFilterPanel();
+  });
+
+  document.getElementById("btn-qb-page-prev")?.addEventListener("click", async () => {
+    qbState.offset = Math.max(0, qbState.offset - qbState.pageSize);
+    await fetchAndShowQbSolver(false);
+  });
+  document.getElementById("btn-qb-page-next")?.addEventListener("click", async () => {
+    if (qbState.offset + qbState.pageSize < qbState.total) {
+      qbState.offset += qbState.pageSize;
+      await fetchAndShowQbSolver(false);
+    }
+  });
+
+  document.getElementById("btn-qb-prev")?.addEventListener("click", () => selectQuestionAtIndex(qbState.currentIndex - 1));
+  document.getElementById("btn-qb-next")?.addEventListener("click", () => selectQuestionAtIndex(qbState.currentIndex + 1));
+  document.getElementById("btn-qb-toggle-all")?.addEventListener("click", () => {
+    qbState.showAllStrip = !qbState.showAllStrip;
+    renderQbStrip();
+  });
+  document.getElementById("btn-qb-timer-toggle")?.addEventListener("click", (e) => {
+    qbState.timerPaused = !qbState.timerPaused;
+    e.target.textContent = qbState.timerPaused ? "▶" : "⏸";
+  });
+  document.getElementById("btn-qb-toggle-pad")?.addEventListener("click", () => {
+    const pane = document.getElementById("qb-scratchpad-pane");
+    const ws = document.getElementById("qb-workspace");
+    const hidden = pane.classList.toggle("hidden");
+    ws.classList.toggle("no-pad", hidden);
+    if (!hidden) initScratchpadCanvas();
+  });
+
+  document.getElementById("btn-qb-new-list")?.addEventListener("click", showCreateListModal);
+  document.getElementById("btn-qb-new-list-tab")?.addEventListener("click", showCreateListModal);
+  document.getElementById("btn-qb-print")?.addEventListener("click", printCurrentQuestionList);
+  document.getElementById("btn-qb-import")?.addEventListener("click", showImportArchiveModal);
+  document.getElementById("btn-qb-create")?.addEventListener("click", showCreateQuestionModal);
+
+  // Lesson End 5-Pack
+  document.getElementById("btn-player-load-5pack")?.addEventListener("click", () => {
+    if (state.activeLesson?.id) loadLessonPractice5Pack(state.activeLesson.id);
+  });
+
+  // Metas
+  document.getElementById("btn-metas-prev-week")?.addEventListener("click", () => {
+    if (metasState.weekStart) loadMetasView(shiftISODate(metasState.weekStart, -7));
+  });
+  document.getElementById("btn-metas-next-week")?.addEventListener("click", () => {
+    if (metasState.weekStart) loadMetasView(shiftISODate(metasState.weekStart, 7));
+  });
+  document.getElementById("btn-metas-add-habit")?.addEventListener("click", showNewHabitModal);
+  document.getElementById("btn-metas-add-goal")?.addEventListener("click", showNewGoalModal);
+  document.getElementById("btn-metas-side-new")?.addEventListener("click", showNewGoalModal);
+}
+
+window.MedInteliHub = {
+  renderXpSidebar,
+  openXpMedalsModal,
+  loadQuestionsView,
+  resetLessonPracticePanel,
+  loadLessonPractice5Pack,
+  loadMetasView,
+  openOrganizeCourseModal,
+  checkAppUpdates,
+  openUpdatesModal,
+  bindHubEvents,
+};
+
+bindHubEvents();

@@ -1,4 +1,4 @@
-"""Local launcher for MedInteli with automatic .venv activation and free-port selection."""
+"""Local launcher for Legacy with automatic .venv activation and free-port selection."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 def _ensure_venv() -> None:
     """Re-exec with project .venv Python when available so Telethon/FastAPI are always loaded."""
-    if os.getenv("MEDINTELI_SKIP_VENV_EXEC") == "1":
+    if os.getenv("LEGACY_SKIP_VENV_EXEC") == "1":
         return
     venv_dir = BASE_DIR / ".venv"
     venv_python = (
@@ -23,7 +23,7 @@ def _ensure_venv() -> None:
         return
     try:
         if Path(sys.prefix).resolve() != venv_dir.resolve():
-            os.environ["MEDINTELI_SKIP_VENV_EXEC"] = "1"
+            os.environ["LEGACY_SKIP_VENV_EXEC"] = "1"
             os.execv(str(venv_python), [str(venv_python), str(Path(__file__).resolve()), *sys.argv[1:]])
     except Exception:
         pass
@@ -58,7 +58,7 @@ def find_available_port(host: str, preferred_port: int, max_attempts: int = 50) 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Iniciar servidor local MedInteli")
+    parser = argparse.ArgumentParser(description="Iniciar servidor local Legacy")
     parser.add_argument("--host", default=os.getenv("HOST", "127.0.0.1"))
     parser.add_argument(
         "--port",
@@ -71,10 +71,10 @@ def main() -> None:
     chosen_port = find_available_port(args.host, args.port)
     if chosen_port != args.port:
         print(
-            f"  [MedInteli] Porta {args.port} em uso por outro servidor local. "
+            f"  [Legacy] Porta {args.port} em uso por outro servidor local. "
             f"Usando porta livre {chosen_port}."
         )
-    print(f"\n  MedInteli rodando em: http://{args.host}:{chosen_port}\n")
+    print(f"\n  Legacy rodando em: http://{args.host}:{chosen_port}\n")
     uvicorn.run("app.main:app", host=args.host, port=chosen_port, reload=False)
 
 

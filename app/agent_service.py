@@ -389,7 +389,7 @@ def _build_system_instruction(
     ).get("label", "Somente estuda")
 
     ctx_lines = [
-        "Você é o Agente de Estudos pessoal integrado ao MedInteli (aplicativo local do estudante).",
+        "Você é o Agente de Estudos pessoal integrado ao Legacy (aplicativo local do estudante).",
         "Responda sempre em português do Brasil, de forma clara, didática, acolhedora, estratégica e objetiva.",
         "Fale sempre em 'Meus Cursos', 'cursos', 'módulos' e 'aulas' (não use o termo 'áreas').",
         f"Data de hoje: {today.isoformat()} ({weekday_names[today.weekday()]}).",

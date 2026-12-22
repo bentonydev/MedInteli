@@ -1,4 +1,4 @@
-/* MedInteli — Extras Module:
+/* Legacy — Extras Module:
  * 1. Reusable PDF.js Annotation & Writing Canvas (Pen, Highlighter, Text, Undo, Clear, SQLite persistence)
  * 2. Spaced Repetition Reviews View (Curva de Ebbinghaus)
  * 3. Smart Study Survey, Viability Alerts & Post-Import Course Schedule Prompt
@@ -1104,6 +1104,7 @@ const TRACK_SUBJECTS_MAP = {
     "História",
     "Geografia",
     "Filosofia e Sociologia",
+    "Língua Estrangeira (Inglês/Espanhol)",
   ],
   vestibular: [
     "Redação",
@@ -1129,6 +1130,76 @@ const TRACK_SUBJECTS_MAP = {
   ],
 };
 
+// Exact subjects per specific exam / military concurso (no irrelevant subjects!)
+const EXAM_SPECIFIC_SUBJECTS_MAP = [
+  // Carreiras Militares
+  { key: "ita", label: "ITA", track: "militar", keywords: ["ita"], subjects: ["Matemática", "Física", "Química", "Língua Portuguesa", "Inglês", "Redação"] },
+  { key: "ime", label: "IME", track: "militar", keywords: ["ime"], subjects: ["Matemática", "Física", "Química", "Língua Portuguesa", "Inglês", "Redação"] },
+  { key: "afa", label: "AFA", track: "militar", keywords: ["afa"], subjects: ["Matemática", "Física", "Língua Portuguesa", "Inglês", "Redação"] },
+  { key: "espcex", label: "EsPCEx", track: "militar", keywords: ["espcex"], subjects: ["Matemática", "Física", "Química", "Língua Portuguesa", "Redação", "Inglês", "História", "Geografia"] },
+  { key: "efomm", label: "EFOMM", track: "militar", keywords: ["efomm"], subjects: ["Matemática", "Física", "Língua Portuguesa", "Inglês", "Redação"] },
+  { key: "escola_naval", label: "Escola Naval", track: "militar", keywords: ["escola naval"], subjects: ["Matemática", "Física", "Língua Portuguesa", "Inglês", "Redação"] },
+  { key: "epcar", label: "EPCAR", track: "militar", keywords: ["epcar"], subjects: ["Língua Portuguesa", "Matemática", "Inglês", "Redação"] },
+  { key: "colegio_naval", label: "Colégio Naval", track: "militar", keywords: ["colegio naval"], subjects: ["Matemática", "Inglês", "Língua Portuguesa", "Redação", "Estudos Sociais (História e Geografia)", "Ciências (Física, Química e Biologia)"] },
+  { key: "esa", label: "ESA", track: "militar", keywords: ["esa"], subjects: ["Matemática", "Língua Portuguesa", "Redação", "História do Brasil", "Geografia do Brasil", "Inglês"] },
+  { key: "eear", label: "EEAR (CFS)", track: "militar", keywords: ["eear", "cfs"], subjects: ["Língua Portuguesa", "Inglês", "Matemática", "Física"] },
+  { key: "eam", label: "EAM", track: "militar", keywords: ["eam", "aprendizes marinheiros"], subjects: ["Língua Portuguesa", "Matemática", "Ciências (Física e Química)", "Inglês"] },
+  // ENEM
+  { key: "enem", label: "ENEM", track: "enem", keywords: ["enem"], subjects: ["Redação", "Linguagens e Interpretação", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Língua Estrangeira (Inglês/Espanhol)"] },
+  // Vestibulares Tradicionais
+  { key: "fuvest", label: "FUVEST (USP)", track: "vestibular", keywords: ["fuvest", "usp"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (FUVEST)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Inglês"] },
+  { key: "unicamp", label: "UNICAMP", track: "vestibular", keywords: ["unicamp", "comvest"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (UNICAMP)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Inglês"] },
+  { key: "unesp", label: "UNESP", track: "vestibular", keywords: ["unesp", "vunesp"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Inglês"] },
+  { key: "uerj", label: "UERJ", track: "vestibular", keywords: ["uerj"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (UERJ)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Língua Estrangeira"] },
+  { key: "uece", label: "UECE", track: "vestibular", keywords: ["uece"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Língua Estrangeira"] },
+  { key: "ufpr", label: "UFPR", track: "vestibular", keywords: ["ufpr"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (UFPR)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Língua Estrangeira"] },
+  { key: "ufrgs", label: "UFRGS", track: "vestibular", keywords: ["ufrgs"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (UFRGS)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Língua Estrangeira"] },
+  { key: "ufsc", label: "UFSC", track: "vestibular", keywords: ["ufsc"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (UFSC)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Língua Estrangeira"] },
+  { key: "unb", label: "UnB (Cebraspe)", track: "vestibular", keywords: ["unb", "cebraspe"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Língua Estrangeira"] },
+  { key: "famerp", label: "FAMERP / Medicina SP", track: "vestibular", keywords: ["famerp", "famema", "santa casa", "einstein", "unifesp", "puc", "mackenzie"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Inglês"] },
+];
+
+function resolveSurveySubjects(activeTracks, examName = "", targetSegment = "") {
+  const norm = (s) =>
+    String(s || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  const hay = ` ${norm(examName)} ${norm(targetSegment)} `;
+  const subjects = [];
+  const labels = [];
+  const coveredTracks = new Set();
+
+  EXAM_SPECIFIC_SUBJECTS_MAP.forEach((spec) => {
+    if (!activeTracks.includes(spec.track)) return;
+    const hit = spec.keywords.some((kw) => hay.includes(` ${norm(kw)} `));
+    if (hit) {
+      coveredTracks.add(spec.track);
+      if (!labels.includes(spec.label)) labels.push(spec.label);
+      spec.subjects.forEach((s) => {
+        if (!subjects.includes(s)) subjects.push(s);
+      });
+    }
+  });
+
+  const trackFallbacks = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar" };
+  activeTracks.forEach((tr) => {
+    if (!coveredTracks.has(tr)) {
+      labels.push(trackFallbacks[tr] || tr);
+      (TRACK_SUBJECTS_MAP[tr] || []).forEach((s) => {
+        if (!subjects.includes(s)) subjects.push(s);
+      });
+    }
+  });
+
+  return {
+    examLabel: labels.join(" + ") || "ENEM",
+    subjects,
+  };
+}
+
 const BLOCKER_OPTIONS = [
   { key: "procrastinacao", label: "Dificuldade para começar" },
   { key: "constancia", label: "Falta de constância / acúmulo" },
@@ -1143,7 +1214,12 @@ const BLOCKER_OPTIONS = [
 const SEGMENT_PRESETS_BY_TRACK = {
   enem: ["Medicina", "Direito", "Psicologia", "Engenharia", "Ciência da Computação", "Odontologia", "Arquitetura"],
   vestibular: ["Medicina", "Direito", "Psicologia", "Engenharia", "Ciência da Computação", "Odontologia", "Economia"],
-  militar: ["ITA / IME", "AFA", "EsPCEx", "EFOMM / Escola Naval", "EPCAR / Colégio Naval", "ESA / EEAR"],
+  militar: ["ITA", "IME", "AFA", "EsPCEx", "EFOMM", "Escola Naval", "EPCAR", "Colégio Naval", "ESA", "EEAR", "EAM"],
+};
+
+const EXAM_NAME_CHIPS_BY_TRACK = {
+  vestibular: ["FUVEST", "UNICAMP", "UNESP", "UERJ", "UECE", "UFRGS", "UFPR", "UFSC", "UnB", "FAMERP", "Santa Casa", "Albert Einstein"],
+  militar: ["ITA", "IME", "AFA", "EsPCEx", "EFOMM", "Escola Naval", "EPCAR", "Colégio Naval", "ESA", "EEAR", "EAM"],
 };
 
 function showStudySurveyModal(onDone = null) {
@@ -1197,12 +1273,8 @@ function showStudySurveyModal(onDone = null) {
     const pct = Math.round((draft.step / TOTAL_STEPS) * 100);
     const activeTracks = orderedDraftTracks();
     draft.exam_category = activeTracks[0];
-    const subjects = [];
-    activeTracks.forEach((tr) => {
-      (TRACK_SUBJECTS_MAP[tr] || []).forEach((s) => {
-        if (!subjects.includes(s)) subjects.push(s);
-      });
-    });
+    const resolved = resolveSurveySubjects(activeTracks, draft.exam_name, draft.target_segment);
+    const subjects = resolved.subjects;
     subjects.forEach((s) => {
       if (!draft.subject_difficulties[s]) draft.subject_difficulties[s] = "medio";
     });
@@ -1225,14 +1297,20 @@ function showStudySurveyModal(onDone = null) {
 
     if (draft.step === 1) {
       const hasCustomTrack = activeTracks.some((t) => t !== "enem");
+      const examChips = [];
+      activeTracks.forEach((tr) => {
+        (EXAM_NAME_CHIPS_BY_TRACK[tr] || []).forEach((ex) => {
+          if (!examChips.includes(ex)) examChips.push(ex);
+        });
+      });
       questionHtml = `
         <h3 class="wizard-question-title">Quais provas você está preparando neste perfil?</h3>
-        <p class="wizard-question-sub">Você pode marcar <strong>1 ou mais nichos</strong> (ex: ENEM + Vestibular). A aba de Simulados exibirá apenas provas das classificações escolhidas.</p>
+        <p class="wizard-question-sub">Você pode marcar <strong>1 ou mais nichos</strong> (ex: ENEM + Vestibular). A aba de Simulados e as matérias da pesquisa serão filtradas exatamente para a prova escolhida.</p>
         <div class="wizard-choice-stack" id="wiz-q1-tracks">
           ${[
             ["enem", "ENEM", "SISU, ProUni e universidades federais"],
             ["vestibular", "Vestibular Específico", "FUVEST, UECE, UNICAMP, UNESP, UERJ e outros"],
-            ["militar", "Carreira Militar", "ITA, IME, EsPCEx, AFA, EFOMM, Escola Naval..."],
+            ["militar", "Carreira Militar", "ITA, IME, EsPCEx, AFA, EFOMM, Escola Naval, EPCAR, ESA, EEAR..."],
           ]
             .map(
               ([k, lbl, sub]) => `
@@ -1244,9 +1322,16 @@ function showStudySurveyModal(onDone = null) {
             .join("")}
         </div>
         <div id="wiz-exam-name-wrap" class="${hasCustomTrack ? "" : "hidden"}" style="margin-top:4px;">
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:0.84rem;font-weight:600;color:var(--muted);">
-            Qual banca ou prova específica? (opcional)
-            <input type="text" id="wiz-exam-name" class="input" value="${escapeHtml(draft.exam_name)}" placeholder="Ex: FUVEST, UECE, EsPCEx, ITA..." />
+          <label style="display:flex;flex-direction:column;gap:6px;font-size:0.84rem;font-weight:600;color:var(--muted);">
+            Qual concurso / vestibular específico? (define as matérias exatas do edital)
+            <div class="row gap-xs wrap" id="wiz-q1-exam-chips">
+              ${examChips
+                .map(
+                  (ex) => `<button type="button" class="chip chip-sm ${draft.exam_name.toLowerCase().includes(ex.toLowerCase()) ? "active" : ""}" data-exam-chip="${escapeHtml(ex)}">${escapeHtml(ex)}</button>`
+                )
+                .join("")}
+            </div>
+            <input type="text" id="wiz-exam-name" class="input" value="${escapeHtml(draft.exam_name)}" placeholder="Ex: FUVEST, UECE, AFA, EsPCEx, ITA, ESA, EEAR..." />
           </label>
         </div>
       `;
@@ -1403,10 +1488,9 @@ function showStudySurveyModal(onDone = null) {
         </div>
       `;
     } else if (draft.step === 8) {
-      const trackLbl = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar" }[draft.exam_category] || "Prova";
       questionHtml = `
-        <h3 class="wizard-question-title">Como você está em cada matéria de ${escapeHtml(trackLbl)}?</h3>
-        <p class="wizard-question-sub">Matérias marcadas como <strong>Dificuldade</strong> ou <strong>Prioridade</strong> ganham mais espaço e revisões no cronograma.</p>
+        <h3 class="wizard-question-title">Como você está nas matérias de ${escapeHtml(resolved.examLabel)}?</h3>
+        <p class="wizard-question-sub">Exibindo apenas as <strong>${subjects.length} matéria(s)</strong> cobradas nesse edital. Matérias em <strong>Dificuldade</strong> ou <strong>Prioridade</strong> ganham mais espaço no cronograma.</p>
         <div class="subject-diff-list" id="wiz-subjects">
           ${subjects
             .map((subj) => {
@@ -1523,22 +1607,26 @@ function showStudySurveyModal(onDone = null) {
           }
           const tracks = orderedDraftTracks();
           draft.exam_category = tracks[0];
-          document.querySelectorAll("#wiz-q1-tracks .wizard-choice-card").forEach((b) => {
-            const sel = draft.exam_categories.has(b.dataset.track);
-            b.classList.toggle("selected", sel);
-            const arr = b.querySelector(".wizard-choice-arrow");
-            if (arr) arr.textContent = sel ? "✓" : "+";
-          });
-          const hasCustom = tracks.some((t) => t !== "enem");
-          const wrap = document.getElementById("wiz-exam-name-wrap");
+          const names = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar" };
+          draft.exam_name = tracks.some((t) => t !== "enem")
+            ? tracks.map((t) => names[t] || t).join(" + ")
+            : "ENEM";
+          renderWizardStep();
+        });
+      });
+      document.querySelectorAll("#wiz-q1-exam-chips [data-exam-chip]").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          const ex = chip.dataset.examChip;
           const inp = document.getElementById("wiz-exam-name");
-          wrap.classList.toggle("hidden", !hasCustom);
-          if (hasCustom) {
-            const names = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar" };
-            inp.value = tracks.map((t) => names[t] || t).join(" + ");
+          if (draft.exam_categories.has("enem")) {
+            draft.exam_name = `ENEM + ${ex}`;
           } else {
-            draft.exam_name = "ENEM";
+            draft.exam_name = ex;
           }
+          if (inp) inp.value = draft.exam_name;
+          document.querySelectorAll("#wiz-q1-exam-chips [data-exam-chip]").forEach((c) =>
+            c.classList.toggle("active", c === chip)
+          );
         });
       });
     } else if (draft.step === 2) {
@@ -1643,6 +1731,13 @@ function showStudySurveyModal(onDone = null) {
       const pid = state.profile.id;
       const daysArr = [...draft.study_days].sort((a, b) => a - b);
       const tracks = orderedDraftTracks();
+      const allowedSubjs = new Set(
+        resolveSurveySubjects(tracks, draft.exam_name, draft.target_segment).subjects
+      );
+      const prunedDiffs = {};
+      Object.entries(draft.subject_difficulties || {}).forEach(([k, v]) => {
+        if (allowedSubjs.has(k)) prunedDiffs[k] = v;
+      });
       const payload = {
         exam_category: tracks[0],
         exam_categories: tracks,
@@ -1665,7 +1760,7 @@ function showStudySurveyModal(onDone = null) {
             ? Number(draft.diagnostic_score_total)
             : null,
         diagnostic_notes: draft.diagnostic_notes,
-        subject_difficulties: draft.subject_difficulties,
+        subject_difficulties: prunedDiffs,
         blockers: [...draft.blockers],
         blockers_feeling: draft.blockers_feeling,
       };
@@ -1893,7 +1988,7 @@ async function loadSimuladosView(categoryOverride = null) {
   // Render Exam Time Memory
   const memGrid = document.getElementById("sim-memory-grid");
   if (!simState.memory.length) {
-    memGrid.innerHTML = `<p class="muted" style="grid-column:1/-1;margin:0;">Ao importar ou concluir simulados de ${escapeHtml(simState.profileCategories.map((c) => NICHE_LABELS[c] || c).join(" / "))}, o MedInteli memoriza automaticamente o tempo oficial, ritmo médio e melhor desempenho.</p>`;
+    memGrid.innerHTML = `<p class="muted" style="grid-column:1/-1;margin:0;">Ao importar ou concluir simulados de ${escapeHtml(simState.profileCategories.map((c) => NICHE_LABELS[c] || c).join(" / "))}, o Legacy memoriza automaticamente o tempo oficial, ritmo médio e melhor desempenho.</p>`;
   } else {
     memGrid.innerHTML = simState.memory
       .map(

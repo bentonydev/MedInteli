@@ -1,4 +1,4 @@
-"""Pydantic request/response schemas for MedInteli."""
+"""Pydantic request/response schemas for Legacy."""
 
 from __future__ import annotations
 
@@ -342,7 +342,7 @@ class TelegramImportSourceRequest(BaseModel):
     color: str = "#10b981"
     topics_as_modules: bool = False
     pair_video_pdf: bool = True
-    max_items: int = Field(default=600, ge=1, le=2000)
+    max_items: int = Field(default=10000, ge=1, le=20000)
 
 
 class AgentChatRequest(BaseModel):
@@ -357,3 +357,101 @@ class AgentChatResponse(BaseModel):
     actions: list[dict[str, Any]] = Field(default_factory=list)
     used_ai: bool = True
     model: str = ""
+
+
+class QuestionCreateRequest(BaseModel):
+    code: str = ""
+    exam_name: str = "ENEM"
+    exam_year: int = Field(default=2024, ge=1980, le=2030)
+    exam_category: str = "enem"  # 'enem' | 'vestibular' | 'militar'
+    difficulty: str = "facil"    # 'facil' | 'medio' | 'dificil'
+    subject: str = "Geral"
+    topic: str = ""
+    statement: str = Field(..., min_length=10)
+    image_url: str = ""
+    image_svg: str = ""
+    options: dict[str, str]
+    correct_option: str = Field(..., min_length=1, max_length=1)
+    bizu_solution: str = ""
+    detailed_solution: str = ""
+
+
+class QuestionAttemptRequest(BaseModel):
+    selected_option: str = Field(..., min_length=1, max_length=1)
+    elapsed_seconds: int = Field(default=0, ge=0)
+    add_to_error_notebook: Optional[bool] = None
+
+
+class QuestionErrorToggleRequest(BaseModel):
+    in_notebook: bool = True
+
+
+class QuestionListCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=160)
+    description: str = ""
+    question_ids: list[int] = Field(default_factory=list)
+
+
+class QuestionListItemAddRequest(BaseModel):
+    question_id: int
+
+
+class QuestionImportEnemRequest(BaseModel):
+    year: int = Field(default=2023, ge=2009, le=2024)
+    limit: int = Field(default=25, ge=5, le=90)
+
+
+class QuestionImportPdfRequest(BaseModel):
+    pdf_path: str
+    exam_name: str = "Vestibular"
+    exam_year: int = Field(default=2024, ge=1980, le=2030)
+    exam_category: str = "vestibular"
+    difficulty: str = "medio"
+    subject: str = "Geral"
+
+
+class StudyTimeXpRequest(BaseModel):
+    minutes: int = Field(..., ge=1, le=300)
+    label: str = ""
+
+
+class HabitCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+    category: str = "estudo"  # 'bem_estar' | 'estudo'
+    icon: str = "check"
+    weekly_target: int = Field(default=7, ge=1, le=7)
+
+
+class HabitToggleRequest(BaseModel):
+    log_date: str  # YYYY-MM-DD
+    completed: bool = True
+
+
+class MoodLogRequest(BaseModel):
+    log_date: str  # YYYY-MM-DD
+    mood_score: int = Field(..., ge=1, le=5)
+    mood_label: str = ""
+    notes: str = ""
+
+
+class GoalCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    category: str = "estudo"
+    target_value: int = Field(default=100, ge=1)
+    current_value: int = Field(default=0, ge=0)
+    unit: str = "%"
+    deadline: str = ""
+
+
+class GoalUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    category: Optional[str] = None
+    target_value: Optional[int] = Field(default=None, ge=1)
+    current_value: Optional[int] = Field(default=None, ge=0)
+    unit: Optional[str] = None
+    deadline: Optional[str] = None
+    status: Optional[str] = None
+
+
+class CourseOrganizeRequest(BaseModel):
+    apply: bool = True

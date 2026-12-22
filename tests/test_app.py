@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app import agent_service, database as db
+from app import agent_service, database as db, questions_bank
 from app.main import app
 from app.telegram_service import parse_range_header
 from run import find_available_port
@@ -33,7 +33,8 @@ def test_health_and_spa(client: TestClient):
 
     html = client.get("/")
     assert html.status_code == 200
-    assert "MedInteli" in html.text
+    assert "Legacy" in html.text
+    assert Path(questions_bank.BUNDLED_ARCHIVE_PATH).exists()
     assert "Meus Cursos" in html.text
     assert "Áreas &amp; Cursos" not in html.text
 
@@ -924,3 +925,389 @@ def test_flashcards_generation_from_material_and_spaced_review(client: TestClien
     assert upd["hint"] == "Estrutura ENEM"
     deleted = client.delete(f"/api/profiles/{pid}/flashcards/{manual['id']}").json()
     assert deleted["deleted"] is True
+
+
+def test_telegram_order_preserved_and_exact_exam_subjects_filtered(client: TestClient):
+    # 1) Verify Telegram chronological order is preserved even when multiple modules start with "1."
+    p = client.post("/api/profiles", json={"name": "Guilherme", "exam_categories": ["militar"], "target_segment": "AFA"}).json()
+    pid = p["id"]
+    imp = client.post(
+        f"/api/profiles/{pid}/telegram/import",
+        json={
+            "course_name": "Linguagens Completo",
+            "chat_id": "-100777",
+            "pair_video_pdf": True,
+            "items": [
+                {"chat_id": "-100777", "message_id": 1001, "title": "1. Elementos da Comunicação", "media_kind": "video"},
+                {"chat_id": "-100777", "message_id": 1002, "title": "2. Funções da Linguagem", "media_kind": "video"},
+                {"chat_id": "-100777", "message_id": 1003, "title": "1. Questão 1 (Módulo 2)", "media_kind": "video"},
+                {"chat_id": "-100777", "message_id": 1004, "title": "2. Questão 2 (Módulo 2)", "media_kind": "video"},
+            ],
+        },
+    )
+    assert imp.status_code == 200
+    cid = imp.json()["course"]["id"]
+    lessons = client.get(f"/api/profiles/{pid}/lessons?area_id={cid}").json()
+    assert [l["video_message_id"] for l in lessons] == [1001, 1002, 1003, 1004]
+    assert lessons[0]["title"] == "1. Elementos da Comunicação"
+    assert lessons[1]["title"] == "2. Funções da Linguagem"
+
+    # 2) Verify exact syllabus resolution per specific concurso (no irrelevant subjects!)
+    from app.scheduler import resolve_exam_subjects
+
+    afa = resolve_exam_subjects(["militar"], exam_name="AFA", target_segment="AFA")
+    assert set(afa["subjects"]) == {"Matemática", "Física", "Língua Portuguesa", "Inglês", "Redação"}
+    assert "Química" not in afa["subjects"]
+    assert "Biologia" not in afa["subjects"]
+    assert "História" not in afa["subjects"]
+
+    eear = resolve_exam_subjects(["militar"], exam_name="EEAR", target_segment="EEAR")
+    assert set(eear["subjects"]) == {"Língua Portuguesa", "Inglês", "Matemática", "Física"}
+    assert "Redação" not in eear["subjects"]
+    assert "Química" not in eear["subjects"]
+
+    esa = resolve_exam_subjects(["militar"], exam_name="ESA", target_segment="ESA")
+    assert "História do Brasil" in esa["subjects"]
+    assert "Física" not in esa["subjects"]
+    assert "Química" not in esa["subjects"]
+
+    # 3) Submitting survey for ITA must prune irrelevant subjects like Biologia and História
+    surv = client.post(
+        f"/api/profiles/{pid}/schedule/survey",
+        json={
+            "exam_category": "militar",
+            "exam_categories": ["militar"],
+            "exam_name": "ITA",
+            "target_segment": "ITA",
+            "cutoff_level": "alto",
+            "daily_minutes": 180,
+            "study_days": [0, 1, 2, 3, 4],
+            "subject_difficulties": {
+                "Matemática": "critico",
+                "Física": "dificuldade",
+                "Química": "medio",
+                "Biologia": "critico",   # does NOT fall on ITA -> must be pruned!
+                "História": "dificuldade",  # does NOT fall on ITA -> must be pruned!
+            },
+        },
+    )
+    assert surv.status_code == 200
+    saved_diffs = surv.json()["profile"]["diagnostic"]["subject_difficulties"]
+    assert "Matemática" in saved_diffs
+    assert "Física" in saved_diffs
+    assert "Biologia" not in saved_diffs
+    assert "História" not in saved_diffs
+
+
+def test_question_bank_lesson_5pack_xp_medals_metas_and_course_organizer(client: TestClient):
+    p = client.post("/api/profiles", json={"name": "Marina", "exam_categories": ["enem", "vestibular", "militar"]}).json()
+    pid = p["id"]
+
+    # 1) Question bank seeded with all 3 levels (facil ENEM, medio Vestibular, dificil Militar)
+    qb = client.get(f"/api/profiles/{pid}/questions").json()
+    assert qb["facets"]["by_difficulty"]["facil"] >= 5
+    assert qb["facets"]["by_difficulty"]["medio"] >= 5
+    assert qb["facets"]["by_difficulty"]["dificil"] >= 5
+    first_easy = [q for q in qb["items"] if q["difficulty"] == "facil"][0]
+    first_hard = [q for q in qb["items"] if q["difficulty"] == "dificil"][0]
+
+    # Answer right on hard (+40 XP) and wrong on easy (+5 XP + auto Error Notebook)
+    ans_right = client.post(
+        f"/api/profiles/{pid}/questions/{first_hard['id']}/attempt",
+        json={"selected_option": first_hard["correct_option"], "elapsed_seconds": 45},
+    ).json()
+    assert ans_right["is_correct"] is True
+    assert ans_right["xp_gained"] == 40
+    assert ans_right["bizu_solution"]
+    assert ans_right["detailed_solution"]
+
+    wrong_letter = "E" if first_easy["correct_option"] != "E" else "A"
+    ans_wrong = client.post(
+        f"/api/profiles/{pid}/questions/{first_easy['id']}/attempt",
+        json={"selected_option": wrong_letter, "elapsed_seconds": 25},
+    ).json()
+    assert ans_wrong["is_correct"] is False
+    assert ans_wrong["xp_gained"] == 5
+    assert ans_wrong["in_error_notebook"] is True
+
+    # Error notebook filter returns the missed question
+    err_book = client.get(f"/api/profiles/{pid}/questions?only_errors=true").json()
+    assert any(q["id"] == first_easy["id"] for q in err_book["items"])
+
+    # Create custom list with both questions
+    qlist = client.post(
+        f"/api/profiles/{pid}/question-lists",
+        json={"name": "Lista Revisão", "question_ids": [first_easy["id"], first_hard["id"]]},
+    ).json()
+    assert qlist["items_count"] == 2
+    by_list = client.get(f"/api/profiles/{pid}/questions?list_id={qlist['id']}").json()
+    assert len(by_list["items"]) == 2
+
+    # 2) Course Organizer divides Physics lessons into Cinemática, Dinâmica, Ondulatória, Eletrodinâmica
+    c_fis = client.post(f"/api/profiles/{pid}/courses", json={"name": "Física Completa"}).json()
+    for title in [
+        "Aula 01 - Velocidade Média e MRU (Cinemática)",
+        "Aula 02 - Leis de Newton e Plano Inclinado",
+        "Aula 03 - Ondas, Frequência e Período (Ondulatória)",
+        "Aula 04 - Associação de Resistores e Lei de Ohm",
+    ]:
+        client.post(f"/api/profiles/{pid}/lessons", json={"area_id": c_fis["id"], "title": title})
+
+    org = client.post(f"/api/profiles/{pid}/courses/{c_fis['id']}/organize", json={"apply": True}).json()
+    assert org["applied"] is True
+    assert org["divisions_count"] >= 4
+    div_titles = " | ".join(d["title"] for d in org["divisions"])
+    assert "Cinemática" in div_titles
+    assert "Dinâmica" in div_titles
+    assert "Ondulatória" in div_titles
+    assert "Eletrodinâmica" in div_titles
+
+    # 3) Lesson End 5-Pack returns exact 2 Fácil + 2 Média + 1 Difícil for the lesson theme
+    fis_lessons = client.get(f"/api/profiles/{pid}/lessons?area_id={c_fis['id']}").json()
+    pack = client.get(f"/api/profiles/{pid}/lessons/{fis_lessons[0]['id']}/practice-questions").json()
+    assert pack["detected_subject"] == "Física"
+    assert len(pack["questions"]) == 5
+    assert pack["distribution"] == {"facil": 2, "medio": 2, "dificil": 1}
+
+    # 4) Metas, Habits, Mood & XP Medals (starts at Bronze)
+    metas = client.get(f"/api/profiles/{pid}/metas").json()
+    assert len(metas["habits"]) == 8
+    first_habit = metas["habits"][0]
+    today_str = datetime.now().date().isoformat()
+    tog = client.post(
+        f"/api/profiles/{pid}/habits/{first_habit['id']}/toggle",
+        json={"log_date": today_str, "completed": True},
+    ).json()
+    assert tog["completed"] is True
+
+    mood = client.post(
+        f"/api/profiles/{pid}/mood",
+        json={"log_date": today_str, "mood_score": 5, "mood_label": "Ótimo"},
+    ).json()
+    assert mood["mood_score"] == 5
+
+    goal = client.post(
+        f"/api/profiles/{pid}/goals",
+        json={"title": "Fazer 100 questões de Física", "target_value": 100, "unit": "questões"},
+    ).json()
+    done_goal = client.patch(
+        f"/api/profiles/{pid}/goals/{goal['id']}",
+        json={"current_value": 100, "status": "concluida"},
+    ).json()
+    assert done_goal["status"] == "concluida"
+
+    # Manual study-time XP endpoint was removed (XP is 100% automatic)
+    st_resp = client.post(f"/api/profiles/{pid}/xp/study-time", json={"minutes": 60, "label": "Sessão focada"})
+    assert st_resp.status_code == 404
+
+    # Completing a lesson automatically grants +25 XP (fixed, not minute-based)
+    client.patch(f"/api/profiles/{pid}/lessons/{fis_lessons[0]['id']}", json={"completed": True})
+
+    # Daily login (15) + hard question (40) + wrong question (5) + habit (15) + goal (50) + lesson (25) = 150 XP
+    xp = client.get(f"/api/profiles/{pid}/xp").json()
+    assert xp["total_xp"] >= 150
+    assert xp["current_medal"]["tier"] == "bronze"
+    assert xp["current_medal"]["name"] == "Bronze II"
+    assert xp["streak_chart"]["current_streak"] >= 1
+    assert len(xp["streak_chart"]["days"]) == 28
+
+    # Dashboard delivers clean streak chart + daily philosopher/sociologist (1 per day with local portrait)
+    dash = client.get(f"/api/profiles/{pid}/dashboard").json()
+    thinker = dash["daily_thinker"]
+    assert thinker["name"] and thinker["quote"] and thinker["photo"].startswith("/static/img/thinkers/")
+    portrait_file = Path(__file__).resolve().parent.parent / thinker["photo"].lstrip("/")
+    assert portrait_file.exists() and portrait_file.stat().st_size > 1000
+    assert dash["streak"]["current_streak"] >= 1
+    assert dash["streak"]["days"][-1]["is_today"] is True
+    assert dash["streak"]["days"][-1]["studied"] is True
+
+
+def test_update_checker_semver_and_endpoint(client: TestClient, monkeypatch):
+    from app import main as app_main
+
+    assert app_main._parse_semver("1.6.0") > app_main._parse_semver("1.5.0")
+    assert app_main._parse_semver("1.10.0") > app_main._parse_semver("1.9.0")
+    assert app_main._parse_semver("2.0.0") > app_main._parse_semver("1.99.99")
+
+    class _FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {
+                "version": "2.1.0",
+                "released_at": "2026-12-30",
+                "highlights": [
+                    "Novo modo de revisão rápida",
+                    "Mais questões militares no acervo",
+                ],
+            }
+
+    async def _fake_get(self, url, **kwargs):
+        return _FakeResponse()
+
+    monkeypatch.setattr(app_main.httpx.AsyncClient, "get", _fake_get)
+    app_main._UPDATE_CACHE["ts"] = 0.0
+    app_main._UPDATE_CACHE["data"] = None
+
+    resp = client.get("/api/system/updates?force=true")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["checked_online"] is True
+    assert data["update_available"] is True
+    assert data["latest_version"] == "2.1.0"
+    assert data["released_at"] == "2026-12-30"
+    assert "Novo modo de revisão rápida" in data["remote_highlights"]
+    assert data["repo_url"] == "https://github.com/bentonydev/MedInteli"
+
+
+def test_telegram_pairing_prevents_cross_module_hijack_and_repairs_order(client: TestClient):
+    from app import database as db_mod
+
+    # Bare sub-lesson number must NOT hijack an unrelated module PDF
+    assert db_mod.compute_media_match_score(
+        "3) Período",
+        "[ENEM] Guia - Aula 3 (Ondulatória).pdf",
+        msg_id_a=222853,
+        msg_id_b=222875,
+    ) == 0.0
+    # True same-lesson video + PDF still pairs cleanly
+    assert db_mod.compute_media_match_score(
+        "AULA 2 - COMO LER UMA PROPOSTA DE REDAÇÃO",
+        "AULA 2_ COMO LER UMA PROPOSTA DE REDAÇÃO.pdf",
+        msg_id_a=132628,
+        msg_id_b=132647,
+    ) >= 0.95
+
+    p = client.post("/api/profiles", json={"name": "OrderCheck"}).json()
+    pid = p["id"]
+    c = client.post(f"/api/profiles/{pid}/courses", json={"name": "Física"}).json()
+    cid = c["id"]
+
+    # Simulate a wrongly-paired lesson (video 200 paired with unrelated PDF 150) + lesson 100
+    l_wrong = client.post(
+        f"/api/profiles/{pid}/lessons",
+        json={
+            "area_id": cid,
+            "title": "3) Período",
+            "video_source": "telegram",
+            "video_chat_id": "-1001",
+            "video_message_id": 200,
+            "pdf_source": "telegram",
+            "pdf_chat_id": "-1001",
+            "pdf_message_id": 150,
+            "pdf_title": "[ENEM] Guia - Aula 3 (Ondulatória).pdf",
+        },
+    ).json()
+    client.post(
+        f"/api/profiles/{pid}/lessons",
+        json={
+            "area_id": cid,
+            "title": "Introdução",
+            "video_source": "telegram",
+            "video_chat_id": "-1001",
+            "video_message_id": 100,
+        },
+    )
+
+    rep = db_mod.repair_course_telegram_order(pid, cid)
+    assert rep["unpaired_count"] == 1
+    lessons = client.get(f"/api/profiles/{pid}/lessons?area_id={cid}").json()
+    msg_ids = [l["video_message_id"] or l["pdf_message_id"] for l in lessons]
+    assert msg_ids == [100, 150, 200]
+    assert lessons[0]["title"] == "Introdução"
+    assert lessons[2]["id"] == l_wrong["id"]
+    assert not lessons[2]["pdf_source"]
+
+
+def test_question_bank_taxonomy_multi_filter_and_banca_independent_difficulty(client: TestClient):
+    p = client.post("/api/profiles", json={"name": "FilterTester"}).json()
+    pid = p["id"]
+
+    # Create ENEM questions across ALL 3 difficulties (Fácil, Médio, Difícil) with primary & secondary topics
+    for code, diff, ed, topic, sub in [
+        ("EN-T1", "facil", "Tradicional", "Mecânica", "Cinemática"),
+        ("EN-T2", "medio", "PPL / 2ª Aplicação", "Mecânica", "Dinâmica e Leis de Newton"),
+        ("EN-T3", "dificil", "Libras", "Eletromagnetismo", "Eletrodinâmica e Circuitos"),
+    ]:
+        client.post(
+            f"/api/profiles/{pid}/questions",
+            json={
+                "code": code,
+                "exam_name": "ENEM",
+                "exam_year": 2024,
+                "exam_category": "enem",
+                "difficulty": diff,
+                "subject": "Física",
+                "topic": topic,
+                "statement": f"Enunciado oficial ENEM ({ed}) sobre {sub}.",
+                "options": {"A": "Op A", "B": "Op B", "C": "Op C", "D": "Op D", "E": "Op E"},
+                "correct_option": "B",
+                "detailed_solution": f"Resolução detalhada de {sub}.",
+            },
+        )
+    # Set subtopic/edition via direct DB helper check
+    from app import database as db_mod
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE questions SET subtopic='Cinemática', exam_edition='Tradicional' WHERE code='EN-T1'")
+        conn.execute("UPDATE questions SET subtopic='Dinâmica e Leis de Newton', exam_edition='PPL / 2ª Aplicação' WHERE code='EN-T2'")
+        conn.execute("UPDATE questions SET subtopic='Eletrodinâmica e Circuitos', exam_edition='Libras' WHERE code='EN-T3'")
+
+    facets = client.get(f"/api/profiles/{pid}/questions/facets").json()["facets"]
+    assert "Física" in facets["taxonomy"]
+    assert "Mecânica" in facets["taxonomy"]["Física"]
+    assert "Cinemática" in facets["taxonomy"]["Física"]["Mecânica"]
+    assert "Libras" in facets["editions"]
+
+    # ENEM Difícil filter works independently of banca
+    hard_enem = client.get(f"/api/profiles/{pid}/questions?exam_category=enem&difficulty=dificil&subject=Física").json()
+    assert any(q["code"] == "EN-T3" for q in hard_enem["items"])
+
+    # Multi-topic filter (Mecânica || Eletromagnetismo)
+    multi = client.get(f"/api/profiles/{pid}/questions?subject=Física&topics=Mecânica||Eletromagnetismo").json()
+    codes = {q["code"] for q in multi["items"]}
+    assert {"EN-T1", "EN-T2", "EN-T3"}.issubset(codes)
+
+    # Exact code filter
+    by_code = client.get(f"/api/profiles/{pid}/questions?code=EN-T2").json()
+    assert len(by_code["items"]) == 1
+    assert by_code["items"][0]["code"] == "EN-T2"
+
+
+def test_pdf_export_quantity_pedagogical_resolution_and_subject_cleanup(client: TestClient):
+    # 1) Whole-word classifier accurately classifies figuras de linguagem (never Física!)
+    stmt = '“soberbo terno...” Na expressão destacada, identifica-se uma figura de linguagem conhecida como:'
+    opts = {"A": "litotes.", "B": "hipérbato.", "C": "anacoluto.", "D": "anástrofe.", "E": "hipálage."}
+    subj, topic, subtopic = questions_bank._classify_subject_topic_subtopic(None, None, stmt, "efomm", options=opts)
+    assert subj == "Linguagens e Interpretação"
+    assert topic == "Estilística e Semântica"
+    assert subtopic == "Figuras de Linguagem"
+
+    bizu, det = questions_bank.build_pedagogical_resolution(subj, topic, subtopic, stmt, opts, "E", "EFOMM", 2027)
+    assert "Hipálage" in det
+    assert "Lítotes" in det and "Hipérbato" in det
+
+    # 2) Seed questions contain no Redação or Língua Portuguesa and include Artes/Literatura/Filosofia/Sociologia
+    p = client.post("/api/profiles", json={"name": "PdfTester"}).json()
+    pid = p["id"]
+    facets = client.get(f"/api/profiles/{pid}/questions/facets").json()["facets"]
+    assert "Redação" not in facets["subjects"]
+    assert "Língua Portuguesa" not in facets["subjects"]
+    assert "Português" not in facets["subjects"]
+    for required_subj in ("Artes", "Literatura", "Filosofia", "Sociologia", "Linguagens e Interpretação"):
+        assert required_subj in facets["subjects"]
+
+    # 3) Real downloadable PDF export respects chosen quantity and returns valid PDF bytes
+    pdf_resp = client.post(
+        f"/api/profiles/{pid}/questions/export-pdf",
+        json={"quantity": 5, "title": "Lista Teste Legacy", "include_answers": True, "random_order": True},
+    )
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.headers["content-type"].startswith("application/pdf")
+    assert pdf_resp.content.startswith(b"%PDF-")
+    assert len(pdf_resp.content) > 1500
+
+    # 4) On-demand explain endpoint returns rich content explanation
+    q_first = client.get(f"/api/profiles/{pid}/questions?limit=1").json()["items"][0]
+    exp = client.post(f"/api/profiles/{pid}/questions/{q_first['id']}/explain")
+    assert exp.status_code == 200
+    assert len(exp.json()["detailed_solution"]) > 40

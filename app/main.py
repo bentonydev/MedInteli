@@ -1,12 +1,15 @@
-"""FastAPI local server for MedInteli."""
+"""FastAPI local server for Legacy."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -19,9 +22,11 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import agent_service
+from app import course_organizer
 from app import database as db
 from app import flashcards_service
 from app import material_renderer
+from app import questions_bank
 from app import scheduler
 from app import schemas
 from app.telegram_service import (
@@ -38,11 +43,14 @@ load_dotenv(BASE_DIR / ".env")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init_db()
+    questions_bank.ensure_seed_questions()
+    # Pre-classified Parquet loads ALL 50,000+ bundled questions in ~2 seconds right on boot!
+    await questions_bank.maybe_autoload_bundled_archive()
     yield
     await telegram_manager.shutdown()
 
 
-app = FastAPI(title="MedInteli", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Legacy", version="2.0.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
 
@@ -80,10 +88,117 @@ async def api_cleanup_ram() -> dict[str, Any]:
     return {**cleared, **stats}
 
 
+_UPDATE_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_UPDATE_CACHE_TTL_SEC = 1800.0
+
+
+def _parse_semver(ver: str) -> tuple[int, ...]:
+    nums = [int(x) for x in re.findall(r"\d+", str(ver or "0"))]
+    return tuple(nums) if nums else (0,)
+
+
+def _read_local_version() -> dict[str, Any]:
+    vf = BASE_DIR / "version.json"
+    default = {
+        "version": "1.5.0",
+        "released_at": "2026-12-21",
+        "repo": "bentonydev/MedInteli",
+        "branch": "main",
+        "highlights": [],
+    }
+    if not vf.is_file():
+        return default
+    try:
+        parsed = json.loads(vf.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            return {**default, **parsed}
+    except Exception:
+        pass
+    return default
+
+
+@app.get("/api/system/updates")
+async def api_check_updates(force: bool = Query(default=False)) -> dict[str, Any]:
+    local = _read_local_version()
+    now = time.monotonic()
+    if (
+        not force
+        and _UPDATE_CACHE["data"] is not None
+        and (now - float(_UPDATE_CACHE["ts"])) < _UPDATE_CACHE_TTL_SEC
+    ):
+        cached = dict(_UPDATE_CACHE["data"])
+        cached["current_version"] = local["version"]
+        cached["local_highlights"] = local.get("highlights") or []
+        return cached
+
+    repo = str(local.get("repo") or "bentonydev/MedInteli").strip()
+    branch = str(local.get("branch") or "main").strip()
+    raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/version.json"
+
+    remote: dict[str, Any] | None = None
+    checked_online = False
+    check_error = ""
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=6.0) as client:
+            resp = await client.get(raw_url, headers={"User-Agent": "Legacy-Updater/2.0"})
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict) and data.get("version"):
+                    remote = data
+                    checked_online = True
+            else:
+                # Fallback to GitHub Releases API if version.json isn't pushed yet
+                rel_resp = await client.get(
+                    f"https://api.github.com/repos/{repo}/releases/latest",
+                    headers={"User-Agent": "Legacy-Updater/2.0"},
+                )
+                if rel_resp.status_code == 200:
+                    rel = rel_resp.json()
+                    tag = str(rel.get("tag_name") or "").lstrip("vV")
+                    if tag:
+                        body_lines = [
+                            ln.lstrip("-*• ").strip()
+                            for ln in str(rel.get("body") or "").splitlines()
+                            if ln.strip()
+                        ]
+                        remote = {
+                            "version": tag,
+                            "released_at": str(rel.get("published_at") or "")[:10],
+                            "highlights": body_lines[:8],
+                        }
+                        checked_online = True
+    except Exception as exc:
+        check_error = type(exc).__name__
+
+    current_ver = str(local.get("version") or "1.5.0")
+    latest_ver = str((remote or {}).get("version") or current_ver)
+    update_available = _parse_semver(latest_ver) > _parse_semver(current_ver)
+
+    result = {
+        "current_version": current_ver,
+        "latest_version": latest_ver,
+        "update_available": update_available,
+        "released_at": (remote or local).get("released_at", ""),
+        "local_highlights": local.get("highlights") or [],
+        "remote_highlights": (remote or {}).get("highlights") or local.get("highlights") or [],
+        "repo": repo,
+        "branch": branch,
+        "repo_url": f"https://github.com/{repo}",
+        "is_git_repo": (BASE_DIR / ".git").exists(),
+        "checked_online": checked_online,
+        "check_error": check_error,
+    }
+    _UPDATE_CACHE["ts"] = now
+    _UPDATE_CACHE["data"] = result
+    return result
+
+
 @app.get("/api/tracks")
 async def api_tracks() -> dict[str, Any]:
     return {
         "tracks": scheduler.TRACK_CATALOG,
+        "exam_subjects": scheduler.EXAM_SPECIFIC_SUBJECTS,
         "realities": scheduler.STUDY_REALITY_LABELS,
         "blockers": scheduler.BLOCKER_STRATEGIES,
     }
@@ -162,6 +277,7 @@ async def api_dashboard(profile_id: int) -> dict[str, Any]:
     tg_refs = db.list_imported_telegram_refs(profile_id)
     reviews_data = db.list_spaced_reviews(profile_id)
     viability = scheduler.analyze_schedule_viability(profile_id)
+    xp_summary = db.record_daily_access_xp(profile_id)
 
     return {
         "profile": profile,
@@ -187,6 +303,9 @@ async def api_dashboard(profile_id: int) -> dict[str, Any]:
         "recent_lessons": recent_lessons,
         "reviews_summary": reviews_data["summary"],
         "viability": viability,
+        "xp": xp_summary,
+        "streak": xp_summary["streak_chart"],
+        "daily_thinker": db.get_daily_thinker(),
     }
 
 
@@ -249,7 +368,7 @@ async def api_pair_course_pdfs(profile_id: int, course_id: int) -> dict[str, Any
     course = db.get_course(profile_id, course_id)
     if not course:
         raise HTTPException(status_code=404, detail="Curso não encontrado.")
-    return db.auto_pair_course_pdfs(profile_id, course_id, reorder_naturally=True)
+    return db.repair_course_telegram_order(profile_id, course_id)
 
 
 @app.get("/api/profiles/{profile_id}/courses/{course_id}/schedule-info")
@@ -634,6 +753,18 @@ async def api_save_study_survey(
 ) -> dict[str, Any]:
     _require_profile(profile_id)
     days_csv = ",".join(str(d) for d in sorted({int(x) for x in payload.study_days if 0 <= int(x) <= 6})) or "0,1,2,3,4"
+    active_cats = payload.exam_categories or [payload.exam_category]
+    resolved_spec = scheduler.resolve_exam_subjects(
+        active_cats,
+        exam_name=payload.exam_name,
+        target_segment=payload.target_segment,
+    )
+    allowed_subjects = set(resolved_spec["subjects"])
+    filtered_difficulties = (
+        {k: v for k, v in payload.subject_difficulties.items() if k in allowed_subjects}
+        if allowed_subjects and payload.subject_difficulties
+        else payload.subject_difficulties
+    )
     diagnostic_data = {
         "preferred_shift": payload.preferred_shift,
         "self_level": payload.self_level,
@@ -641,7 +772,7 @@ async def api_save_study_survey(
         "diagnostic_score_correct": payload.diagnostic_score_correct,
         "diagnostic_score_total": payload.diagnostic_score_total,
         "diagnostic_notes": payload.diagnostic_notes.strip(),
-        "subject_difficulties": payload.subject_difficulties,
+        "subject_difficulties": filtered_difficulties,
         "blockers": payload.blockers,
         "blockers_feeling": payload.blockers_feeling.strip(),
     }
@@ -1520,3 +1651,380 @@ async def api_agent_clear(profile_id: int) -> dict[str, Any]:
     _require_profile(profile_id)
     deleted = db.clear_chat_messages(profile_id)
     return {"cleared": deleted}
+
+
+# ---------------------------------------------------------------------------
+# Smart Course Summary & Sub-topic Organizer
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/profiles/{profile_id}/courses/{course_id}/organize")
+async def api_organize_course(
+    profile_id: int, course_id: int, payload: schemas.CourseOrganizeRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return course_organizer.organize_course_into_divisions(
+            profile_id=profile_id, course_id=course_id, apply=payload.apply
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Question Bank (Banco de Questões), Error Notebook, Lists & 5-Pack Lesson Practice
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/questions/facets")
+async def api_question_facets(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    questions_bank.ensure_seed_questions()
+    return {
+        "facets": db.get_question_bank_facets(profile_id),
+        "lists": db.list_question_lists(profile_id),
+        "xp": db.get_xp_summary(profile_id),
+    }
+
+
+@app.get("/api/profiles/{profile_id}/questions")
+async def api_list_questions(
+    profile_id: int,
+    difficulty: str | None = Query(default=None),
+    exam_category: str | None = Query(default=None),
+    exam_name: str | None = Query(default=None),
+    exam_edition: str | None = Query(default=None),
+    exam_year: int | None = Query(default=None),
+    subject: str | None = Query(default=None),
+    topic: str | None = Query(default=None),
+    topics: str | None = Query(default=None),
+    subtopics: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    code: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    only_errors: bool = Query(default=False),
+    only_unanswered: bool = Query(default=False),
+    list_id: int | None = Query(default=None),
+    random_order: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    questions_bank.ensure_seed_questions()
+    topic_list = [t.strip() for t in (topics or "").split("||") if t.strip()]
+    subtopic_list = [s.strip() for s in (subtopics or "").split("||") if s.strip()]
+    res = db.list_questions(
+        profile_id=profile_id,
+        difficulty=difficulty,
+        exam_category=exam_category,
+        exam_name=exam_name,
+        exam_edition=exam_edition,
+        exam_year=exam_year,
+        subject=subject,
+        topic=topic,
+        topics=topic_list or None,
+        subtopics=subtopic_list or None,
+        status=status,
+        code=code,
+        search=search,
+        only_errors=only_errors,
+        only_unanswered=only_unanswered,
+        list_id=list_id,
+        random_order=random_order,
+        limit=limit,
+        offset=offset,
+    )
+    res["facets"] = db.get_question_bank_facets(profile_id)
+    res["lists"] = db.list_question_lists(profile_id)
+    res["xp"] = db.get_xp_summary(profile_id)
+    return res
+
+
+@app.post("/api/profiles/{profile_id}/questions/import-official-archive")
+async def api_import_official_archive(
+    profile_id: int,
+    target_count: int = Query(default=38000, ge=1000, le=55000),
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        res = await questions_bank.import_official_brazilian_archive(target_count=target_count)
+        res["reclassified"] = questions_bank.reclassify_and_enrich_existing_bank()
+        res["facets"] = db.get_question_bank_facets(profile_id)
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/questions/{question_id}/explain")
+async def api_explain_question(profile_id: int, question_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return await questions_bank.explain_question_with_ai(profile_id, question_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/questions/export-pdf")
+async def api_export_questions_pdf(
+    profile_id: int,
+    payload: dict[str, Any],
+) -> Response:
+    _require_profile(profile_id)
+    questions_bank.ensure_seed_questions()
+
+    quantity = max(1, min(200, int(payload.get("quantity") or 20)))
+    random_order = bool(payload.get("random_order", False))
+    include_answers = bool(payload.get("include_answers", True))
+    title = str(payload.get("title") or "Lista do Banco de Questões").strip() or "Lista do Banco de Questões"
+
+    topics_raw = payload.get("topics") or []
+    subtopics_raw = payload.get("subtopics") or []
+    if isinstance(topics_raw, str):
+        topics_raw = [t.strip() for t in topics_raw.split("||") if t.strip()]
+    if isinstance(subtopics_raw, str):
+        subtopics_raw = [s.strip() for s in subtopics_raw.split("||") if s.strip()]
+
+    exam_year = payload.get("exam_year")
+    exam_year_int = int(exam_year) if str(exam_year or "").strip().isdigit() else None
+    list_id = payload.get("list_id")
+    list_id_int = int(list_id) if str(list_id or "").strip().isdigit() else None
+
+    res = db.list_questions(
+        profile_id=profile_id,
+        difficulty=payload.get("difficulty") or None,
+        exam_category=payload.get("exam_category") or None,
+        exam_name=payload.get("exam_name") or None,
+        exam_edition=payload.get("exam_edition") or None,
+        exam_year=exam_year_int,
+        subject=payload.get("subject") or None,
+        topics=topics_raw or None,
+        subtopics=subtopics_raw or None,
+        status=payload.get("status") or None,
+        code=payload.get("code") or None,
+        search=payload.get("search") or None,
+        only_errors=bool(payload.get("only_errors", False)),
+        list_id=list_id_int,
+        random_order=random_order,
+        limit=quantity,
+        offset=0,
+    )
+    items = res.get("items") or []
+    if not items:
+        raise HTTPException(status_code=400, detail="Nenhuma questão encontrada para gerar o PDF com esses filtros.")
+
+    pdf_bytes = await asyncio.to_thread(
+        questions_bank.generate_questions_pdf_bytes,
+        title,
+        items,
+        include_answers,
+    )
+    safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", title).strip("_")[:48] or "lista_questoes"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="Legacy_{safe_slug}.pdf"'},
+    )
+
+
+@app.post("/api/profiles/{profile_id}/questions", status_code=201)
+async def api_create_question(
+    profile_id: int, payload: schemas.QuestionCreateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.create_question(profile_id, payload.model_dump())
+
+
+@app.post("/api/profiles/{profile_id}/questions/{question_id}/attempt")
+async def api_answer_question(
+    profile_id: int, question_id: int, payload: schemas.QuestionAttemptRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    res = db.record_question_attempt(
+        profile_id=profile_id,
+        question_id=question_id,
+        selected_option=payload.selected_option,
+        elapsed_seconds=payload.elapsed_seconds,
+        add_to_error_notebook=payload.add_to_error_notebook,
+    )
+    if not res:
+        raise HTTPException(status_code=404, detail="Questão não encontrada.")
+    return res
+
+
+@app.post("/api/profiles/{profile_id}/questions/{question_id}/error-notebook")
+async def api_toggle_error_notebook(
+    profile_id: int, question_id: int, payload: schemas.QuestionErrorToggleRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.toggle_question_error_notebook(profile_id, question_id, payload.in_notebook)
+
+
+@app.post("/api/profiles/{profile_id}/questions/import-enem")
+async def api_import_enem_questions(
+    profile_id: int, payload: schemas.QuestionImportEnemRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return await questions_bank.import_enem_archive_year(year=payload.year, limit=payload.limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/questions/import-pdf")
+async def api_import_pdf_questions(
+    profile_id: int, payload: schemas.QuestionImportPdfRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return questions_bank.import_questions_from_local_pdf(
+            pdf_path=payload.pdf_path,
+            exam_name=payload.exam_name,
+            exam_year=payload.exam_year,
+            exam_category=payload.exam_category,
+            difficulty=payload.difficulty,
+            subject=payload.subject,
+            profile_id=profile_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/profiles/{profile_id}/lessons/{lesson_id}/practice-questions")
+async def api_lesson_practice_questions(profile_id: int, lesson_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return await questions_bank.get_lesson_practice_5pack(profile_id, lesson_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/profiles/{profile_id}/question-lists")
+async def api_list_question_lists(profile_id: int) -> list[dict[str, Any]]:
+    _require_profile(profile_id)
+    return db.list_question_lists(profile_id)
+
+
+@app.post("/api/profiles/{profile_id}/question-lists", status_code=201)
+async def api_create_question_list(
+    profile_id: int, payload: schemas.QuestionListCreateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.create_question_list(
+        profile_id=profile_id,
+        name=payload.name,
+        description=payload.description,
+        question_ids=payload.question_ids,
+    )
+
+
+@app.post("/api/profiles/{profile_id}/question-lists/{list_id}/items")
+async def api_add_question_to_list(
+    profile_id: int, list_id: int, payload: schemas.QuestionListItemAddRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return db.add_question_to_list(profile_id, list_id, payload.question_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/profiles/{profile_id}/question-lists/{list_id}/items/{question_id}")
+async def api_remove_question_from_list(
+    profile_id: int, list_id: int, question_id: int
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.remove_question_from_list(profile_id, list_id, question_id):
+        raise HTTPException(status_code=404, detail="Item não encontrado na lista.")
+    return {"deleted": True}
+
+
+@app.delete("/api/profiles/{profile_id}/question-lists/{list_id}")
+async def api_delete_question_list(profile_id: int, list_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_question_list(profile_id, list_id):
+        raise HTTPException(status_code=404, detail="Lista não encontrada.")
+    return {"deleted": True}
+
+
+# ---------------------------------------------------------------------------
+# XP & Medals (100% automático)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/xp")
+async def api_get_xp(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.record_daily_access_xp(profile_id)
+
+
+# ---------------------------------------------------------------------------
+# Metas, Hábitos & Humor Semanal
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/metas")
+async def api_get_metas(
+    profile_id: int, week_start: str | None = Query(default=None)
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.get_metas_week(profile_id, week_start_str=week_start)
+
+
+@app.post("/api/profiles/{profile_id}/habits", status_code=201)
+async def api_create_habit(
+    profile_id: int, payload: schemas.HabitCreateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.create_habit(profile_id, payload.model_dump())
+
+
+@app.delete("/api/profiles/{profile_id}/habits/{habit_id}")
+async def api_delete_habit(profile_id: int, habit_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_habit(profile_id, habit_id):
+        raise HTTPException(status_code=404, detail="Hábito não encontrado.")
+    return {"deleted": True}
+
+
+@app.post("/api/profiles/{profile_id}/habits/{habit_id}/toggle")
+async def api_toggle_habit(
+    profile_id: int, habit_id: int, payload: schemas.HabitToggleRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return db.toggle_habit_log(profile_id, habit_id, payload.log_date, payload.completed)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/mood")
+async def api_set_mood(profile_id: int, payload: schemas.MoodLogRequest) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.set_mood_log(
+        profile_id, payload.log_date, payload.mood_score, payload.mood_label, payload.notes
+    )
+
+
+@app.post("/api/profiles/{profile_id}/goals", status_code=201)
+async def api_create_goal(profile_id: int, payload: schemas.GoalCreateRequest) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.create_goal(profile_id, payload.model_dump())
+
+
+@app.patch("/api/profiles/{profile_id}/goals/{goal_id}")
+async def api_update_goal(
+    profile_id: int, goal_id: int, payload: schemas.GoalUpdateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.update_goal(profile_id, goal_id, payload.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Meta não encontrada.")
+    return updated
+
+
+@app.delete("/api/profiles/{profile_id}/goals/{goal_id}")
+async def api_delete_goal(profile_id: int, goal_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_goal(profile_id, goal_id):
+        raise HTTPException(status_code=404, detail="Meta não encontrada.")
+    return {"deleted": True}

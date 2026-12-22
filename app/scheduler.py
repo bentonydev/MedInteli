@@ -8,6 +8,206 @@ from typing import Any
 
 from app import database as db
 
+# Exact syllabus subjects per specific exam / military concurso (no irrelevant subjects!)
+EXAM_SPECIFIC_SUBJECTS: dict[str, dict[str, Any]] = {
+    # Carreiras Militares
+    "ita": {
+        "label": "ITA",
+        "track": "militar",
+        "keywords": ["ita"],
+        "subjects": ["Matemática", "Física", "Química", "Língua Portuguesa", "Inglês", "Redação"],
+    },
+    "ime": {
+        "label": "IME",
+        "track": "militar",
+        "keywords": ["ime"],
+        "subjects": ["Matemática", "Física", "Química", "Língua Portuguesa", "Inglês", "Redação"],
+    },
+    "afa": {
+        "label": "AFA",
+        "track": "militar",
+        "keywords": ["afa"],
+        "subjects": ["Matemática", "Física", "Língua Portuguesa", "Inglês", "Redação"],
+    },
+    "espcex": {
+        "label": "EsPCEx",
+        "track": "militar",
+        "keywords": ["espcex"],
+        "subjects": ["Matemática", "Física", "Química", "Língua Portuguesa", "Redação", "Inglês", "História", "Geografia"],
+    },
+    "efomm": {
+        "label": "EFOMM",
+        "track": "militar",
+        "keywords": ["efomm"],
+        "subjects": ["Matemática", "Física", "Língua Portuguesa", "Inglês", "Redação"],
+    },
+    "escola_naval": {
+        "label": "Escola Naval",
+        "track": "militar",
+        "keywords": ["escola naval"],
+        "subjects": ["Matemática", "Física", "Língua Portuguesa", "Inglês", "Redação"],
+    },
+    "epcar": {
+        "label": "EPCAR",
+        "track": "militar",
+        "keywords": ["epcar"],
+        "subjects": ["Língua Portuguesa", "Matemática", "Inglês", "Redação"],
+    },
+    "colegio_naval": {
+        "label": "Colégio Naval",
+        "track": "militar",
+        "keywords": ["colegio naval"],
+        "subjects": ["Matemática", "Inglês", "Língua Portuguesa", "Redação", "Estudos Sociais (História e Geografia)", "Ciências (Física, Química e Biologia)"],
+    },
+    "esa": {
+        "label": "ESA",
+        "track": "militar",
+        "keywords": ["esa"],
+        "subjects": ["Matemática", "Língua Portuguesa", "Redação", "História do Brasil", "Geografia do Brasil", "Inglês"],
+    },
+    "eear": {
+        "label": "EEAR (CFS)",
+        "track": "militar",
+        "keywords": ["eear", "cfs"],
+        "subjects": ["Língua Portuguesa", "Inglês", "Matemática", "Física"],
+    },
+    "eam": {
+        "label": "EAM",
+        "track": "militar",
+        "keywords": ["eam", "aprendizes marinheiros"],
+        "subjects": ["Língua Portuguesa", "Matemática", "Ciências (Física e Química)", "Inglês"],
+    },
+    # ENEM
+    "enem": {
+        "label": "ENEM",
+        "track": "enem",
+        "keywords": ["enem"],
+        "subjects": [
+            "Redação",
+            "Linguagens e Interpretação",
+            "Matemática",
+            "Física",
+            "Química",
+            "Biologia",
+            "História",
+            "Geografia",
+            "Filosofia e Sociologia",
+            "Língua Estrangeira (Inglês/Espanhol)",
+        ],
+    },
+    # Vestibulares Tradicionais
+    "fuvest": {
+        "label": "FUVEST (USP)",
+        "track": "vestibular",
+        "keywords": ["fuvest", "usp"],
+        "subjects": ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (FUVEST)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Inglês"],
+    },
+    "unicamp": {
+        "label": "UNICAMP",
+        "track": "vestibular",
+        "keywords": ["unicamp", "comvest"],
+        "subjects": ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (UNICAMP)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Inglês"],
+    },
+    "unesp": {
+        "label": "UNESP",
+        "track": "vestibular",
+        "keywords": ["unesp", "vunesp"],
+        "subjects": ["Redação", "Língua Portuguesa e Literatura", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Inglês"],
+    },
+    "uerj": {
+        "label": "UERJ",
+        "track": "vestibular",
+        "keywords": ["uerj"],
+        "subjects": ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (UERJ)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Língua Estrangeira"],
+    },
+    "uece": {
+        "label": "UECE",
+        "track": "vestibular",
+        "keywords": ["uece"],
+        "subjects": ["Redação", "Língua Portuguesa e Literatura", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Língua Estrangeira"],
+    },
+    "ufpr": {
+        "label": "UFPR",
+        "track": "vestibular",
+        "keywords": ["ufpr"],
+        "subjects": ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (UFPR)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Língua Estrangeira"],
+    },
+    "ufrgs": {
+        "label": "UFRGS",
+        "track": "vestibular",
+        "keywords": ["ufrgs"],
+        "subjects": ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (UFRGS)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Língua Estrangeira"],
+    },
+    "ufsc": {
+        "label": "UFSC",
+        "track": "vestibular",
+        "keywords": ["ufsc"],
+        "subjects": ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (UFSC)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Língua Estrangeira"],
+    },
+    "unb": {
+        "label": "UnB (Cebraspe)",
+        "track": "vestibular",
+        "keywords": ["unb", "cebraspe"],
+        "subjects": ["Redação", "Língua Portuguesa e Literatura", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Língua Estrangeira"],
+    },
+    "famerp": {
+        "label": "FAMERP / Medicina SP",
+        "track": "vestibular",
+        "keywords": ["famerp", "famema", "santa casa", "einstein", "unifesp", "puc", "mackenzie"],
+        "subjects": ["Redação", "Língua Portuguesa e Literatura", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Inglês"],
+    },
+}
+
+
+def resolve_exam_subjects(
+    exam_categories: list[str] | None,
+    exam_name: str = "",
+    target_segment: str = "",
+) -> dict[str, Any]:
+    """
+    Returns ONLY the subjects that actually appear on the specific exam/concurso chosen by the candidate.
+    """
+    cats = [c.lower() for c in (exam_categories or ["enem"]) if c]
+    haystack = f" {db._normalize_text(exam_name)} {db._normalize_text(target_segment)} "
+
+    matched_keys: list[str] = []
+    for key, spec in EXAM_SPECIFIC_SUBJECTS.items():
+        if spec["track"] not in cats:
+            continue
+        for kw in spec["keywords"]:
+            kw_norm = db._normalize_text(kw)
+            if kw_norm and f" {kw_norm} " in haystack:
+                if key not in matched_keys:
+                    matched_keys.append(key)
+                break
+
+    subjects: list[str] = []
+    labels: list[str] = []
+    covered_tracks: set[str] = set()
+
+    for key in matched_keys:
+        spec = EXAM_SPECIFIC_SUBJECTS[key]
+        covered_tracks.add(spec["track"])
+        labels.append(spec["label"])
+        for subj in spec["subjects"]:
+            if subj not in subjects:
+                subjects.append(subj)
+
+    for cat in cats:
+        if cat not in covered_tracks:
+            track_info = TRACK_CATALOG.get(cat, TRACK_CATALOG["enem"])
+            labels.append(track_info["label"])
+            for subj in track_info["subjects"]:
+                if subj not in subjects:
+                    subjects.append(subj)
+
+    return {
+        "exam_label": " + ".join(dict.fromkeys(labels)) if labels else "ENEM",
+        "matched_exams": matched_keys,
+        "subjects": subjects,
+    }
+
+
 # Complete catalog per Exam Track (ENEM, Vestibular, Carreira Militar)
 TRACK_CATALOG: dict[str, dict[str, Any]] = {
     "enem": {
@@ -64,14 +264,19 @@ TRACK_CATALOG: dict[str, dict[str, Any]] = {
     },
     "militar": {
         "label": "Carreira Militar",
-        "default_exam": "EsPCEx / AFA / ITA / IME",
+        "default_exam": "EsPCEx",
         "segments": [
-            "ITA / IME",
-            "AFA (Aviação / Intendência)",
-            "EsPCEx (Exército)",
-            "EFOMM / Escola Naval",
-            "EPCAR / Colégio Naval",
-            "ESA / EEAR",
+            "ITA",
+            "IME",
+            "AFA",
+            "EsPCEx",
+            "EFOMM",
+            "Escola Naval",
+            "EPCAR",
+            "Colégio Naval",
+            "ESA",
+            "EEAR (CFS)",
+            "EAM",
         ],
         "subjects": [
             "Matemática",

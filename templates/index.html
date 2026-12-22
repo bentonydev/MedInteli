@@ -3,8 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MedInteli — Plataforma Pessoal de Estudos</title>
-  <link rel="stylesheet" href="/static/css/style.css?v=20261218e" />
+  <title>Legacy — Plataforma Inteligente de Estudos</title>
+  <link rel="icon" type="image/png" href="/static/img/favicon-legacy.png?v=20261221h" />
+  <link rel="stylesheet" href="/static/css/style.css?v=20261221m" />
   <!-- PDF.js for on-demand range-loading of large PDFs -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
 </head>
@@ -13,9 +14,12 @@
   <div id="profile-gate" class="profile-gate">
     <div class="gate-container">
       <div class="gate-header">
-        <div class="brand-badge">
-          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4.8 2.3A.3.3 0 1 0 5 2H4a2 2 0 0 0-2 2v5a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6V4a2 2 0 0 0-2-2h-1a.2.2 0 1 0 .3.3"/><path d="M8 15v1a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6v-4"/><circle cx="20" cy="10" r="2"/></svg>
-          <span>MedInteli</span>
+        <div class="gate-logo-hero">
+          <img src="/static/img/logo-legacy.png?v=20261221h" alt="Logo Legacy" />
+          <div style="text-align:left;">
+            <div class="brand-wordmark"><span>Leg</span><span class="brand-accent">acy</span></div>
+            <small class="muted block" style="font-size:0.78rem;">Estudos Inteligentes • Alta Performance</small>
+          </div>
         </div>
         <h1>Quem está estudando agora?</h1>
         <p>Cada perfil tem seus próprios cursos importados do Telegram, progresso salvo, cronograma sob demanda e Agente de Estudos.</p>
@@ -33,12 +37,10 @@
     <aside class="sidebar">
       <div class="sidebar-top">
         <div class="brand">
-          <span class="brand-icon-box">
-            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4.8 2.3A.3.3 0 1 0 5 2H4a2 2 0 0 0-2 2v5a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6V4a2 2 0 0 0-2-2h-1a.2.2 0 1 0 .3.3"/><path d="M8 15v1a6 6 0 0 0 6 6v0a6 6 0 0 0 6-6v-4"/><circle cx="20" cy="10" r="2"/></svg>
-          </span>
+          <img src="/static/img/logo-legacy.png?v=20261221h" alt="Legacy" class="brand-logo-img" />
           <div>
-            <strong>MedInteli</strong>
-            <small id="sidebar-server-origin">Servidor local</small>
+            <div class="brand-wordmark"><span>Leg</span><span class="brand-accent">acy</span></div>
+            <small id="sidebar-server-origin" class="muted block" style="font-size:0.74rem;">Servidor local</small>
           </div>
         </div>
 
@@ -49,6 +51,16 @@
             <small id="sidebar-profile-goal">Trocar perfil</small>
           </div>
           <span class="chevron">⇄</span>
+        </button>
+
+        <button id="sidebar-xp-card" type="button" class="xp-sidebar-card" title="Ver XP, Medalhas e Conquistas">
+          <div class="row space-between align-center" style="width:100%;">
+            <span id="sidebar-medal-badge" class="medal-pill bronze">Bronze I</span>
+            <strong id="sidebar-xp-value" style="font-size:0.78rem;">0 XP</strong>
+          </div>
+          <div class="progress-bar" style="height:5px;width:100%;margin-top:5px;">
+            <div id="sidebar-xp-fill" class="progress-fill" style="width:0%;"></div>
+          </div>
         </button>
 
         <nav class="nav-menu">
@@ -64,6 +76,10 @@
             <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>
             <span>Cronograma</span>
           </button>
+          <button class="nav-item" data-view="questions">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            <span>Banco de Questões</span>
+          </button>
           <button class="nav-item" data-view="reviews">
             <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
             <span>Revisão</span>
@@ -72,6 +88,10 @@
           <button class="nav-item" data-view="simulados">
             <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><path d="M10 2h4"/></svg>
             <span>Simulados</span>
+          </button>
+          <button class="nav-item" data-view="metas">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
+            <span>Metas</span>
           </button>
           <button class="nav-item" data-view="telegram">
             <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
@@ -85,16 +105,35 @@
       </div>
 
       <div class="sidebar-bottom">
-        <div class="ram-pill" id="sidebar-ram-pill" title="Consumo de RAM do servidor local MedInteli">
+        <div class="ram-pill" id="sidebar-ram-pill" title="Consumo de RAM do servidor local Legacy">
           <small id="sidebar-ram-text" class="muted">RAM: —</small>
           <button type="button" id="btn-cleanup-ram" class="btn btn-xs btn-ghost" style="padding:2px 7px;font-size:0.72rem;">Liberar</button>
         </div>
-        <button id="btn-toggle-theme" class="btn btn-ghost btn-block">Tema Claro (Sálvia/Lima)</button>
+        <button id="btn-app-updates" type="button" class="btn btn-ghost btn-block btn-sm update-sidebar-btn">
+          <span id="sidebar-version-text">Versão 2.0.0 • Novidades</span>
+          <span id="sidebar-update-dot" class="update-dot hidden"></span>
+        </button>
+        <button id="btn-toggle-theme" class="btn btn-ghost btn-block">Tema Claro (Platina/Grafite)</button>
         <button id="btn-profile-settings" class="btn btn-ghost btn-block">Configurações do Perfil</button>
       </div>
     </aside>
 
     <main class="main-content">
+      <!-- Update Notification Banner (auto-shown when a newer version exists on GitHub) -->
+      <div id="update-banner" class="update-banner hidden">
+        <div class="row gap-sm align-center wrap">
+          <span class="badge badge-success" id="update-banner-badge">Nova versão</span>
+          <div>
+            <strong id="update-banner-title">Atualização disponível no Legacy!</strong>
+            <div id="update-banner-sub" class="muted" style="font-size:0.83rem;">Veja as principais mudanças e o passo a passo seguro para atualizar sem perder seus dados.</div>
+          </div>
+        </div>
+        <div class="row gap-xs wrap">
+          <button type="button" id="btn-update-banner-open" class="btn btn-primary btn-sm">Ver Novidades &amp; Tutorial</button>
+          <button type="button" id="btn-update-banner-dismiss" class="btn btn-ghost btn-sm">Depois</button>
+        </div>
+      </div>
+
       <!-- VIEW: DASHBOARD -->
       <section id="view-dashboard" class="view active">
         <header class="view-header">
@@ -125,6 +164,11 @@
             <span>Reagende automaticamente respeitando sua rotina diária.</span>
           </div>
           <button id="btn-dash-reschedule" class="btn btn-warning">Reagendar Atrasadas</button>
+        </div>
+
+        <div class="dash-top-grid">
+          <div id="dash-streak-card" class="card streak-card"></div>
+          <div id="dash-thinker-card" class="card thinker-card"></div>
         </div>
 
         <div class="stats-grid">
@@ -183,11 +227,11 @@
         <header class="view-header">
           <div>
             <h1>Meus Cursos</h1>
-            <p class="muted">Canais e tópicos importados do Telegram ficam salvos aqui. Você pode manter, sincronizar ou remover mantendo seu progresso guardado.</p>
+            <p class="muted">Seus cursos importados organizados e prontos para estudar, com todo o progresso salvo automaticamente.</p>
           </div>
           <div class="header-actions wrap">
+            <button id="btn-courses-manage" class="btn btn-ghost">Gerenciar</button>
             <button id="btn-courses-go-telegram" class="btn btn-primary">+ Importar do Telegram</button>
-            <button id="btn-new-course" class="btn btn-secondary">+ Curso Manual</button>
           </div>
         </header>
 
@@ -208,12 +252,7 @@
                 </div>
               </div>
               <div class="row gap-xs wrap">
-                <button id="btn-course-sync" class="btn btn-primary btn-sm hidden">↻ Sincronizar</button>
-                <button id="btn-course-pair" class="btn btn-secondary btn-sm" title="Vincular PDFs automaticamente aos vídeos correspondentes">Parear PDFs</button>
-                <button id="btn-course-new-module" class="btn btn-ghost btn-sm">+ Módulo</button>
-                <button id="btn-course-new-lesson" class="btn btn-ghost btn-sm">+ Aula</button>
-                <button id="btn-course-edit" class="btn btn-ghost btn-sm">Editar</button>
-                <button id="btn-course-delete" class="btn btn-danger-ghost btn-sm">Remover</button>
+                <button id="btn-course-manage" class="btn btn-secondary btn-sm">Gerenciar Curso</button>
               </div>
             </div>
 
@@ -222,7 +261,6 @@
                 <div class="row gap-md wrap muted" style="font-size:0.86rem;">
                   <strong id="detail-stat-progress" style="color:var(--text);">0 / 0 aulas</strong>
                   <span id="detail-stat-duration">0h 00m de conteúdo</span>
-                  <span id="detail-stat-pdfs">0 PDFs anexados</span>
                 </div>
                 <strong id="detail-stat-pct" style="color:var(--accent-label);">0%</strong>
               </div>
@@ -232,12 +270,11 @@
             </div>
 
             <div class="course-toolbar">
-              <input type="search" id="course-lesson-search" class="input input-sm" style="flex:1;min-width:200px;" placeholder="Buscar aula ou PDF..." />
+              <input type="search" id="course-lesson-search" class="input input-sm" style="flex:1;min-width:200px;" placeholder="Buscar aula..." />
               <div class="row gap-xs wrap" id="course-filter-pills">
                 <button type="button" class="chip chip-sm active" data-lesson-filter="all">Todas</button>
                 <button type="button" class="chip chip-sm" data-lesson-filter="pending">Pendentes</button>
                 <button type="button" class="chip chip-sm" data-lesson-filter="done">Concluídas</button>
-                <button type="button" class="chip chip-sm" data-lesson-filter="pdf">Com PDF</button>
               </div>
               <div class="segmented">
                 <button type="button" class="seg-btn active" data-course-view="grid">Cards</button>
@@ -545,6 +582,286 @@
         </div>
       </section>
 
+      <!-- VIEW: BANCO DE QUESTÕES -->
+      <section id="view-questions" class="view">
+        <header class="view-header" style="margin-bottom:10px;">
+          <div>
+            <h1>Questões</h1>
+            <p class="muted" id="qb-subtitle">Explore todas as questões oficiais disponíveis por disciplina, assuntos, banca ou dificuldade e pratique no seu ritmo.</p>
+          </div>
+          <div class="header-actions wrap">
+            <button id="btn-qb-create" class="btn btn-primary btn-sm">+ Nova Questão</button>
+          </div>
+        </header>
+
+        <!-- Top Tabs (Banco de Questões | Meu Caderno de Erros | Minhas Listas) -->
+        <div class="qb-tabs-bar" id="qb-top-tabs">
+          <button type="button" class="qb-tab-btn active" data-qb-tab="bank">Banco de Questões <span class="badge" id="qb-total-badge" style="margin-left:4px;">0</span></button>
+          <button type="button" class="qb-tab-btn" data-qb-tab="errors">Meu Caderno de Erros <span class="badge badge-danger" id="qb-err-count" style="margin-left:4px;">0</span></button>
+          <button type="button" class="qb-tab-btn" data-qb-tab="lists">Minhas Listas <span class="badge" id="qb-lists-count" style="margin-left:4px;">0</span></button>
+        </div>
+
+        <!-- SCREEN 1: FILTER LAUNCHER PANEL (shown immediately when opening Banco de Questões) -->
+        <div id="qb-filter-screen" class="stack gap-md">
+          <div class="row space-between align-center wrap gap-sm">
+            <div class="segmented" id="qb-mode-toggle">
+              <button type="button" class="seg-btn active" data-qb-mode="filters">Filtros de Questões</button>
+              <button type="button" class="seg-btn" data-qb-mode="code">Código da Questão</button>
+            </div>
+            <button type="button" id="btn-qb-clear-filters" class="btn btn-ghost btn-sm">Limpar filtros</button>
+          </div>
+
+          <!-- Code Lookup Panel -->
+          <div id="qb-code-panel" class="card hidden">
+            <h3 style="margin:0 0 6px;">Buscar por Código da Questão</h3>
+            <p class="muted" style="margin:0 0 12px;font-size:0.86rem;">Informe o código oficial da questão (ex.: <code>ENEM-INEP-2024</code>, <code>FUVEST-2023</code>, <code>ITA-2019</code>, <code>EN2024-F01</code>).</p>
+            <form id="form-qb-code-search" class="row gap-sm wrap">
+              <input type="search" id="qb-input-code" class="input" style="flex:1;min-width:240px;" placeholder="Digite o código ou trecho do enunciado..." />
+              <button type="submit" class="btn btn-primary">Buscar questão</button>
+            </form>
+          </div>
+
+          <!-- Visual Filter Cards Grid -->
+          <div id="qb-filters-panel" class="stack gap-md">
+            <div class="qb-panel-grid">
+              <!-- Left Card: Disciplina -->
+              <div class="card qb-filter-box">
+                <h3 style="margin:0 0 4px;">Disciplina</h3>
+                <p class="muted" style="margin:0 0 12px;font-size:0.83rem;">Selecione uma disciplina para ativar os filtros de assunto. Sem assunto selecionado, filtra a matéria geral.</p>
+                <div id="qb-disciplines-grid" class="qb-disciplines-grid"></div>
+              </div>
+
+              <!-- Right Card: Status + Banca + Nível de Dificuldade -->
+              <div class="card qb-filter-box stack gap-md">
+                <div>
+                  <strong class="qb-field-title">Status</strong>
+                  <div class="qb-radio-group" id="qb-status-radios">
+                    <button type="button" class="qb-radio-pill active" data-qb-status="">Todas</button>
+                    <button type="button" class="qb-radio-pill" data-qb-status="unanswered">Não respondidas</button>
+                    <button type="button" class="qb-radio-pill" data-qb-status="correct">Acertadas</button>
+                    <button type="button" class="qb-radio-pill" data-qb-status="wrong">Erradas</button>
+                  </div>
+                </div>
+
+                <div>
+                  <strong class="qb-field-title">Banca / Origem</strong>
+                  <div class="qb-radio-group" id="qb-cat-radios">
+                    <button type="button" class="qb-radio-pill active" data-qb-cat="">Todas</button>
+                    <button type="button" class="qb-radio-pill" data-qb-cat="enem">ENEM</button>
+                    <button type="button" class="qb-radio-pill" data-qb-cat="vestibular">Vestibulares</button>
+                    <button type="button" class="qb-radio-pill" data-qb-cat="militar">Militares</button>
+                  </div>
+                  <div class="qb-sub-selects" style="margin-top:10px;">
+                    <select id="qb-filter-exam" class="input input-sm"><option value="">Todas as Provas Específicas</option></select>
+                    <select id="qb-filter-edition" class="input input-sm"><option value="">Todas as Edições (Tradicional, PPL, Libras...)</option></select>
+                    <select id="qb-filter-year" class="input input-sm"><option value="">Todos os Anos</option></select>
+                  </div>
+                </div>
+
+                <div>
+                  <strong class="qb-field-title">Nível de Dificuldade <span class="muted" style="font-weight:400;font-size:0.78rem;">(vale para qualquer banca)</span></strong>
+                  <div class="qb-radio-group" id="qb-diff-pills">
+                    <button type="button" class="qb-radio-pill active" data-qb-diff="">Todos</button>
+                    <button type="button" class="qb-radio-pill" data-qb-diff="facil">Fácil</button>
+                    <button type="button" class="qb-radio-pill" data-qb-diff="medio">Médio</button>
+                    <button type="button" class="qb-radio-pill" data-qb-diff="dificil">Difícil</button>
+                  </div>
+                </div>
+
+                <div>
+                  <input type="search" id="qb-filter-search" class="input input-sm" placeholder="Palavra-chave no enunciado (opcional)..." />
+                </div>
+              </div>
+            </div>
+
+            <!-- Collapsible Bottom Card: Assuntos (opcional) -->
+            <div class="card qb-filter-box" id="qb-topics-card">
+              <div class="row space-between align-center gap-sm">
+                <div>
+                  <h3 style="margin:0;">Assuntos <span class="muted" style="font-weight:400;font-size:0.85rem;">opcional</span></h3>
+                  <p class="muted" style="margin:4px 0 0;font-size:0.83rem;">Selecione até 3 assuntos primários e assuntos secundários para refinar. Se não adicionar nenhum assunto, filtramos a matéria geral.</p>
+                </div>
+                <button type="button" id="btn-qb-toggle-topics" class="qb-collapse-btn" title="Recolher/Expandir assuntos">−</button>
+              </div>
+              <div id="qb-topics-body" class="qb-topics-grid" style="margin-top:14px;">
+                <div class="qb-topic-col">
+                  <span class="qb-col-num">1</span>
+                  <label>Assunto primário
+                    <select id="qb-topic-1" class="input input-sm" disabled><option value="">Selecione uma disciplina acima</option></select>
+                  </label>
+                  <label>Assuntos secundários
+                    <select id="qb-subtopic-1" class="input input-sm" disabled><option value="">Geral do assunto</option></select>
+                  </label>
+                </div>
+                <div class="qb-topic-col">
+                  <span class="qb-col-num">2</span>
+                  <label>Assunto primário
+                    <select id="qb-topic-2" class="input input-sm" disabled><option value="">Selecione uma disciplina acima</option></select>
+                  </label>
+                  <label>Assuntos secundários
+                    <select id="qb-subtopic-2" class="input input-sm" disabled><option value="">Geral do assunto</option></select>
+                  </label>
+                </div>
+                <div class="qb-topic-col">
+                  <span class="qb-col-num">3</span>
+                  <label>Assunto primário
+                    <select id="qb-topic-3" class="input input-sm" disabled><option value="">Selecione uma disciplina acima</option></select>
+                  </label>
+                  <label>Assuntos secundários
+                    <select id="qb-subtopic-3" class="input input-sm" disabled><option value="">Geral do assunto</option></select>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="qb-filter-footer">
+              <div id="qb-filter-summary" class="muted" style="font-size:0.86rem;">Carregando acervo...</div>
+              <div class="row gap-xs wrap">
+                <button type="button" id="btn-qb-export-pdf-filter" class="btn btn-secondary">Salvar / Imprimir PDF</button>
+                <button type="button" id="btn-qb-apply-filters" class="btn btn-primary">Filtrar questões</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SCREEN 1B: MY LISTS PANEL -->
+        <div id="qb-lists-screen" class="hidden stack gap-md">
+          <div class="row space-between align-center wrap gap-sm">
+            <div>
+              <h3 style="margin:0;">Minhas Listas de Questões</h3>
+              <small class="muted">Crie cadernos personalizados para treinar ou imprimir em PDF com gabarito e resolução.</small>
+            </div>
+            <button type="button" id="btn-qb-new-list-tab" class="btn btn-primary btn-sm">+ Nova Lista</button>
+          </div>
+          <div id="qb-lists-grid" class="areas-grid"></div>
+        </div>
+
+        <!-- SCREEN 2: ACTIVE QUESTION SOLVER WORKSPACE -->
+        <div id="qb-solver-screen" class="hidden">
+          <div class="card" style="padding:10px 14px;margin-bottom:12px;">
+            <div class="row space-between align-center wrap gap-sm">
+              <div class="row gap-xs align-center wrap">
+                <button type="button" id="btn-qb-back-filters" class="btn btn-secondary btn-sm">← Alterar filtros</button>
+                <div id="qb-active-filter-tags" class="row gap-xs wrap"></div>
+              </div>
+              <div class="row gap-xs wrap">
+                <button id="btn-qb-new-list" class="btn btn-ghost btn-sm">+ Salvar como Lista</button>
+                <button id="btn-qb-print" class="btn btn-secondary btn-sm">Salvar / Imprimir PDF</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Numbered Question Strip -->
+          <div class="card qb-strip-card" style="margin-bottom:14px;">
+            <div id="qb-number-strip" class="qb-number-strip"></div>
+            <div class="qb-nav-bar">
+              <div class="row gap-sm align-center wrap">
+                <button type="button" id="btn-qb-prev" class="btn btn-xs btn-ghost">← Anterior</button>
+                <strong id="qb-counter" style="font-size:0.9rem;">Questão 0 de 0</strong>
+                <button type="button" id="btn-qb-next" class="btn btn-xs btn-ghost">Próxima →</button>
+                <button type="button" id="btn-qb-toggle-all" class="btn btn-xs btn-ghost">Ver todas ▾</button>
+                <span class="muted" id="qb-page-info" style="font-size:0.8rem;"></span>
+                <button type="button" id="btn-qb-page-prev" class="btn btn-xs btn-ghost hidden">‹ Bloco ant.</button>
+                <button type="button" id="btn-qb-page-next" class="btn btn-xs btn-ghost hidden">Próx. bloco ›</button>
+              </div>
+              <div class="qb-mini-timer">
+                <span>Total: <strong id="qb-timer-total">00:00</strong></span>
+                <span class="muted">•</span>
+                <span>Questão: <strong id="qb-timer-item">00:00</strong></span>
+                <button type="button" id="btn-qb-timer-toggle" class="btn btn-xs btn-ghost" title="Pausar/Retomar cronômetro">⏸</button>
+                <button type="button" id="btn-qb-toggle-pad" class="btn btn-xs btn-secondary">Lousa de Cálculo</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Question + Side Scratchpad Workspace -->
+          <div id="qb-workspace" class="qb-workspace">
+            <div id="qb-question-card" class="card qb-question-card"></div>
+
+            <aside id="qb-scratchpad-pane" class="card qb-scratchpad-pane">
+              <div class="row space-between align-center wrap gap-xs" style="margin-bottom:8px;">
+                <strong style="font-size:0.9rem;">Rascunho / Cálculos</strong>
+                <div class="row gap-xs align-center">
+                  <button type="button" class="btn btn-xs btn-primary" data-pad-tool="pen">Caneta</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-pad-tool="eraser">Borracha</button>
+                  <button type="button" class="btn btn-xs btn-ghost" id="btn-pad-grid" title="Alternar grade">Grade</button>
+                  <button type="button" class="btn btn-xs btn-danger-ghost" id="btn-pad-clear">Limpar</button>
+                </div>
+              </div>
+              <div class="row gap-xs align-center" style="margin-bottom:8px;" id="qb-pad-colors">
+                <button type="button" class="annot-color selected" data-pad-color="#f8fafc" style="background:#f8fafc;"></button>
+                <button type="button" class="annot-color" data-pad-color="#10b981" style="background:#10b981;"></button>
+                <button type="button" class="annot-color" data-pad-color="#38bdf8" style="background:#38bdf8;"></button>
+                <button type="button" class="annot-color" data-pad-color="#facc15" style="background:#facc15;"></button>
+                <button type="button" class="annot-color" data-pad-color="#ef4444" style="background:#ef4444;"></button>
+                <button type="button" class="annot-color" data-pad-color="#0f172a" style="background:#0f172a;"></button>
+              </div>
+              <div class="qb-pad-canvas-wrap grid-on" id="qb-pad-wrap">
+                <canvas id="qb-pad-canvas"></canvas>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: METAS, HÁBITOS & HUMOR -->
+      <section id="view-metas" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Metas, Hábitos &amp; XP</h1>
+            <p class="muted">Acompanhe seus hábitos semanais de estudo e bem-estar, humor diário, metas pessoais e conquistas.</p>
+          </div>
+          <div class="header-actions wrap">
+            <button id="btn-metas-xp-modal" class="btn btn-secondary btn-sm">Ver Medalhas &amp; XP</button>
+            <button id="btn-metas-add-habit" class="btn btn-ghost btn-sm">+ Novo Hábito</button>
+            <button id="btn-metas-add-goal" class="btn btn-primary btn-sm">+ Nova Meta</button>
+          </div>
+        </header>
+
+        <div class="metas-layout">
+          <div class="stack gap-md">
+            <div class="card">
+              <div class="row space-between align-center wrap gap-xs" style="margin-bottom:10px;">
+                <div>
+                  <h2 style="margin:0;font-size:1.05rem;">Humor × Hábitos</h2>
+                  <small id="metas-chart-sub" class="muted">Semana atual</small>
+                </div>
+                <div class="row gap-sm muted" style="font-size:0.78rem;">
+                  <span><span class="color-dot" style="background:#10b981;"></span> Hábitos (%)</span>
+                  <span><span class="color-dot" style="background:#f59e0b;"></span> Humor (1–5)</span>
+                </div>
+              </div>
+              <div id="metas-chart-wrap" class="metas-chart-wrap"></div>
+            </div>
+
+            <div class="card">
+              <div class="row space-between align-center" style="margin-bottom:14px;">
+                <button type="button" id="btn-metas-prev-week" class="btn btn-xs btn-ghost">‹ Semana anterior</button>
+                <strong id="metas-week-label">Semana atual</strong>
+                <button type="button" id="btn-metas-next-week" class="btn btn-xs btn-ghost">Próxima semana ›</button>
+              </div>
+              <div id="metas-habits-table" class="metas-habits-table"></div>
+            </div>
+
+            <div class="card">
+              <strong style="display:block;margin-bottom:10px;font-size:0.94rem;">Como você se sentiu?</strong>
+              <div id="metas-mood-row" class="metas-mood-row"></div>
+            </div>
+          </div>
+
+          <aside class="stack gap-md">
+            <div class="card" id="metas-xp-summary-card"></div>
+            <div class="card">
+              <div class="card-header" style="margin-bottom:10px;">
+                <h2 style="margin:0;font-size:1rem;">Metas</h2>
+                <button type="button" id="btn-metas-side-new" class="btn btn-xs btn-secondary">+ Nova</button>
+              </div>
+              <div id="metas-goals-list" class="stack gap-sm"></div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
       <!-- VIEW: TELEGRAM -->
       <section id="view-telegram" class="view">
         <header class="view-header">
@@ -734,7 +1051,7 @@
                 <button id="btn-player-edit-lesson" class="btn btn-sm btn-secondary">Vincular Vídeo ou PDF</button>
               </div>
             </div>
-            <!-- MedInteli Video Quick Controls (-15s / +15s / Speed) -->
+            <!-- Legacy Video Quick Controls (-15s / +15s / Speed) -->
             <div class="video-controls-bar">
               <div class="row gap-xs align-center wrap">
                 <button type="button" id="btn-video-back15" class="btn btn-xs btn-secondary" title="Voltar 15 segundos (tecla J)">↺ -15s</button>
@@ -802,6 +1119,18 @@
           <div id="player-pdf-attachment"></div>
         </div>
 
+        <!-- Lesson End Practice: 5 Questions (2 Fácil + 2 Média + 1 Difícil) -->
+        <div id="player-lesson-practice-card" class="card" style="margin-top:14px;">
+          <div class="row space-between align-center wrap gap-sm" style="margin-bottom:10px;">
+            <div>
+              <strong style="font-size:1rem;">Prática ao Final da Aula — 5 Questões sobre o Tema</strong>
+              <div id="player-practice-sub" class="muted" style="font-size:0.82rem;">2 Fáceis (ENEM) • 2 Médias (Vestibular) • 1 Difícil (Militar)</div>
+            </div>
+            <button type="button" id="btn-player-load-5pack" class="btn btn-primary btn-sm">Carregar 5 Questões da Aula</button>
+          </div>
+          <div id="player-practice-container" class="stack gap-sm"></div>
+        </div>
+
         <!-- Notes Strip -->
         <div class="notes-strip">
           <div class="row space-between align-center">
@@ -847,7 +1176,8 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/js/app.js?v=20261218h"></script>
-  <script src="/static/js/extras.js?v=20261218h"></script>
+  <script src="/static/js/app.js?v=20261221m"></script>
+  <script src="/static/js/extras.js?v=20261221m"></script>
+  <script src="/static/js/hub.js?v=20261221m"></script>
 </body>
 </html>

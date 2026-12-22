@@ -147,7 +147,7 @@ def _convert_office_to_pdf_sync(raw_bytes: bytes, ext: str) -> bytes | None:
     if not soffice:
         return None
     suffix = ext if ext.startswith(".") else f".{ext}"
-    with tempfile.TemporaryDirectory(prefix="medinteli_conv_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="legacy_conv_") as tmp:
         tmp_path = Path(tmp)
         src = tmp_path / f"input{suffix}"
         src.write_bytes(raw_bytes)

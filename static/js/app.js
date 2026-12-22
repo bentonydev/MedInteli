@@ -1,4 +1,4 @@
-/* MedInteli — Frontend Application (Meus Cursos + Telegram Nuvem + Agente IA) */
+/* Legacy — Frontend Application (Meus Cursos + Telegram Nuvem + Agente IA) */
 
 const state = {
   profiles: [],
@@ -254,11 +254,10 @@ function getMaterialExtLabel(lessonOrTitle, mime = "") {
   return "PDF";
 }
 
-function extractLessonBadge(title, hasVideo, hasPdf) {
+function extractLessonBadge(title) {
   const m = String(title || "").match(/\b(?:aula|ep|epis[oó]dio|cap)\s*0*(\d+)/i);
   if (m) return `AULA ${String(m[1]).padStart(2, "0")}`;
   if (/inaugural|apresenta/i.test(title || "")) return "INAUGURAL";
-  if (!hasVideo && hasPdf) return "MATERIAL";
   return "AULA";
 }
 
@@ -376,7 +375,7 @@ function applyTheme(theme) {
   const gateBtn = document.getElementById("btn-gate-theme");
   if (sideBtn) {
     sideBtn.textContent =
-      normalized === "light" ? "Tema Escuro (Azul/Verde)" : "Tema Claro (Sálvia/Lima)";
+      normalized === "light" ? "Tema Escuro (Obsidiana/Cromo)" : "Tema Claro (Platina/Grafite)";
   }
   if (gateBtn) {
     gateBtn.textContent =
@@ -406,7 +405,7 @@ function showProfileModal(existing = null) {
   const SEGMENT_SUGGESTIONS = {
     enem: ["Medicina", "Direito", "Psicologia", "Engenharia", "Ciência da Computação", "Odontologia", "Arquitetura"],
     vestibular: ["Medicina", "Direito", "Psicologia", "Engenharia", "Ciência da Computação", "Odontologia", "Economia"],
-    militar: ["ITA / IME", "AFA", "EsPCEx", "EFOMM / Escola Naval", "EPCAR / Colégio Naval", "ESA / EEAR"],
+    militar: ["ITA", "IME", "AFA", "EsPCEx", "EFOMM", "Escola Naval", "EPCAR", "Colégio Naval", "ESA", "EEAR", "EAM"],
   };
 
   const avatarPickerHtml = `
@@ -429,8 +428,8 @@ function showProfileModal(existing = null) {
       <div class="form-row-2">
         <label>Tema visual preferido
           <select id="pf-theme" class="input">
-            <option value="dark" ${(existing?.theme || "dark") === "dark" ? "selected" : ""}>Escuro (Preto, Verde e Azul Escuro)</option>
-            <option value="light" ${existing?.theme === "light" ? "selected" : ""}>Claro (Sálvia, Rosa e Verde-Lima)</option>
+            <option value="dark" ${(existing?.theme || "dark") === "dark" ? "selected" : ""}>Escuro (Obsidiana, Esmeralda e Ciano Neural)</option>
+            <option value="light" ${existing?.theme === "light" ? "selected" : ""}>Claro (Marfim Científico, Esmeralda e Safira)</option>
           </select>
         </label>
         <label>Tempo diário padrão (min)
@@ -453,7 +452,7 @@ function showProfileModal(existing = null) {
     <form id="form-profile" class="form-grid">
       <div class="profile-preview-bar" id="pf-preview-bar" style="border-left:4px solid ${escapeHtml(initialColor)};">
         <div class="profile-preview-avatar" id="pf-preview-avatar" style="border-color:${escapeHtml(initialColor)};background:${escapeHtml(initialColor)}26;color:${escapeHtml(initialColor)};">
-          ${renderAvatarContent(initialAvatar, existing?.name || "MedInteli")}
+          ${renderAvatarContent(initialAvatar, existing?.name || "Legacy")}
         </div>
         <div>
           <strong id="pf-preview-name">${escapeHtml(existing?.name || "Seu apelido")}</strong>
@@ -683,8 +682,10 @@ async function switchView(viewName) {
   if (viewName === "dashboard") await loadDashboard();
   else if (viewName === "courses") await loadCoursesView();
   else if (viewName === "schedule") await loadScheduleView();
+  else if (viewName === "questions" && window.MedInteliHub) await window.MedInteliHub.loadQuestionsView();
   else if (viewName === "reviews" && window.MedInteliExtras) await window.MedInteliExtras.loadReviewsView();
   else if (viewName === "simulados" && window.MedInteliExtras) await window.MedInteliExtras.loadSimuladosView();
+  else if (viewName === "metas" && window.MedInteliHub) await window.MedInteliHub.loadMetasView();
   else if (viewName === "telegram") await loadTelegramView();
   else if (viewName === "agent") await loadAgentView();
 }
@@ -692,6 +693,121 @@ async function switchView(viewName) {
 // ---------------------------------------------------------------------------
 // Dashboard (Hoje & Resumo)
 // ---------------------------------------------------------------------------
+
+function renderDashboardStreakCard(streak) {
+  const el = document.getElementById("dash-streak-card");
+  if (!el) return;
+  const days = (streak && Array.isArray(streak.days)) ? streak.days : [];
+  const current = Number(streak?.current_streak || 0);
+  const best = Number(streak?.best_streak || 0);
+  const active28 = Number(streak?.active_days_28 || 0);
+
+  const recent14 = days.slice(-14);
+  const maxXp = Math.max(30, ...recent14.map((d) => Number(d.xp || 0)));
+  const chartW = 364;
+  const chartH = 92;
+  const padL = 6;
+  const padR = 6;
+  const padT = 10;
+  const padB = 22;
+  const innerH = chartH - padT - padB;
+  const slotW = recent14.length ? (chartW - padL - padR) / recent14.length : 24;
+  const barW = Math.max(10, Math.min(18, slotW - 7));
+
+  const barsSvg = recent14
+    .map((d, idx) => {
+      const cx = padL + idx * slotW + slotW / 2;
+      const bx = cx - barW / 2;
+      const ratio = d.studied ? Math.max(0.18, Number(d.xp || 0) / maxXp) : 0;
+      const bh = d.studied ? Math.max(8, Math.round(ratio * innerH)) : 4;
+      const by = padT + (innerH - bh);
+      const fill = d.is_today
+        ? "url(#legacyStreakTodayGrad)"
+        : d.studied
+          ? "url(#legacyStreakActiveGrad)"
+          : "var(--streak-empty)";
+      const labelTxt = d.is_today ? "Hoje" : d.weekday.slice(0, 1);
+      const tip = `${d.label} (${d.weekday}) • ${d.studied ? `${d.xp} XP (${d.actions} ação/ões)` : "Sem registro"}`;
+      return `
+        <g class="streak-bar-group">
+          <title>${escapeHtml(tip)}</title>
+          <rect x="${bx.toFixed(1)}" y="${padT}" width="${barW.toFixed(1)}" height="${innerH}" rx="4" class="streak-bar-track"></rect>
+          <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh}" rx="4" fill="${fill}" class="streak-bar-fill ${d.studied ? "is-active" : ""} ${d.is_today ? "is-today" : ""}"></rect>
+          <text x="${cx.toFixed(1)}" y="${chartH - 5}" text-anchor="middle" class="streak-axis-lbl ${d.is_today ? "is-today" : ""}">${escapeHtml(labelTxt)}</text>
+        </g>
+      `;
+    })
+    .join("");
+
+  const strip28 = days
+    .map((d) => {
+      const tip = `${d.label} (${d.weekday}) • ${d.studied ? `${d.xp} XP` : "Inativo"}`;
+      const cls = `streak-dot${d.studied ? " active" : ""}${d.is_today ? " today" : ""}`;
+      return `<span class="${cls}" title="${escapeHtml(tip)}"></span>`;
+    })
+    .join("");
+
+  el.innerHTML = `
+    <div class="streak-card-head">
+      <div>
+        <span class="streak-eyebrow">Streak</span>
+        <div class="streak-headline">
+          <strong class="streak-number">${current}</strong>
+          <span>${current === 1 ? "dia" : "dias"}</span>
+        </div>
+      </div>
+      <div class="streak-kpis">
+        <div class="streak-kpi">
+          <small>Recorde</small>
+          <strong>${best}d</strong>
+        </div>
+        <div class="streak-kpi">
+          <small>28 dias</small>
+          <strong>${active28}/28</strong>
+        </div>
+      </div>
+    </div>
+    <div class="streak-chart-wrap" aria-label="Gráfico de streak dos últimos 14 dias">
+      <svg viewBox="0 0 ${chartW} ${chartH}" class="streak-chart-svg" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="legacyStreakActiveGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--streak-active-top)" />
+            <stop offset="100%" stop-color="var(--streak-active-bot)" />
+          </linearGradient>
+          <linearGradient id="legacyStreakTodayGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--streak-today-top)" />
+            <stop offset="100%" stop-color="var(--streak-today-bot)" />
+          </linearGradient>
+        </defs>
+        ${barsSvg}
+      </svg>
+    </div>
+    <div class="streak-28-footer">
+      <small class="muted">Últimos 28 dias</small>
+      <div class="streak-28-strip">${strip28}</div>
+    </div>
+  `;
+}
+
+function renderDailyThinkerCard(thinker) {
+  const el = document.getElementById("dash-thinker-card");
+  if (!el) return;
+  if (!thinker || !thinker.name) {
+    el.classList.add("hidden");
+    return;
+  }
+  el.classList.remove("hidden");
+  el.innerHTML = `
+    <blockquote class="thinker-quote">“${escapeHtml(thinker.quote)}”</blockquote>
+    <div class="thinker-author-row">
+      <img src="${escapeHtml(thinker.photo)}" alt="${escapeHtml(thinker.name)}" class="thinker-avatar" loading="lazy" />
+      <div class="thinker-author-meta">
+        <strong>${escapeHtml(thinker.name)}</strong>
+        <small class="muted">${escapeHtml(thinker.role)}${thinker.era ? ` • ${escapeHtml(thinker.era)}` : ""}</small>
+      </div>
+    </div>
+  `;
+}
 
 async function loadDashboard() {
   const pid = state.profile.id;
@@ -713,6 +829,11 @@ async function loadDashboard() {
   document.getElementById("stat-lessons").textContent = `${data.stats.completed_lessons} / ${data.stats.total_lessons}`;
   const pct = data.stats.total_lessons ? Math.round((data.stats.completed_lessons / data.stats.total_lessons) * 100) : 0;
   document.getElementById("stat-lessons-pct").textContent = `${pct}% concluído`;
+  if (data.xp && window.MedInteliHub) {
+    window.MedInteliHub.renderXpSidebar(data.xp);
+  }
+  renderDashboardStreakCard(data.streak || data.xp?.streak_chart);
+  renderDailyThinkerCard(data.daily_thinker);
   document.getElementById("stat-courses").textContent = data.stats.courses_count;
   document.getElementById("stat-courses-tg").textContent = `${data.stats.telegram_courses_count || 0} vinculado(s) ao Telegram`;
   document.getElementById("stat-overdue").textContent = data.stats.overdue_count;
@@ -829,32 +950,45 @@ async function loadCoursesView() {
     .map((c) => {
       const pct = c.lessons_count ? Math.round((c.completed_count / c.lessons_count) * 100) : 0;
       const isTg = Boolean(c.telegram_chat_id);
-      const sourceBadge = isTg
-        ? `<span class="badge badge-success">${c.telegram_topic_id ? "Telegram • Tópico" : "Telegram • Canal"}</span>`
-        : `<span class="badge">Manual</span>`;
+      const accent = c.color || "#10b981";
+      const sourceLabel = isTg ? (c.telegram_topic_id ? "Telegram • Tópico" : "Telegram") : "Manual";
+      const ctaText = c.completed_count > 0 && pct < 100 ? "Continuar Estudando" : pct === 100 && c.lessons_count > 0 ? "Revisar Curso" : "Abrir Curso";
+      const descText = c.description || (isTg ? (c.telegram_chat_name || "Curso importado pronto para estudo") : "Curso organizado para seus estudos");
       return `
-        <div class="area-card" style="border-top-color:${escapeHtml(c.color)}" data-open-course="${c.id}">
-          <div class="row space-between align-center">
-            ${sourceBadge}
-            <span class="muted" style="font-size:0.8rem;">${pct}% concluído</span>
-          </div>
-          <h3>${escapeHtml(c.name)}</h3>
-          <p class="muted" style="margin:0 0 12px;min-height:34px;">${escapeHtml(c.description || "Curso salvo em Meus Cursos")}</p>
-          <div class="row space-between muted" style="font-size:0.82rem;margin-bottom:6px;">
-            <span>${c.modules_count} módulos • ${c.completed_count}/${c.lessons_count} aulas</span>
-            <span>Meta: ${c.weekly_goal_min} min/sem</span>
-          </div>
-          <div class="progress-bar">
-            <div class="progress-fill" style="width:${pct}%;background:${escapeHtml(c.color)};"></div>
-          </div>
-          <div class="course-card-footer">
-            <button class="btn btn-xs btn-primary" data-card-open="${c.id}">Abrir Curso</button>
-            <div class="row gap-xs">
-              ${isTg ? `<button class="btn btn-xs btn-ghost" data-card-sync="${c.id}" title="Buscar novas aulas no Telegram">↻ Sincronizar</button>` : ""}
-              <button class="btn btn-xs btn-danger-ghost" data-card-remove="${c.id}" title="Remover de Meus Cursos">Remover</button>
+        <article class="course-showcase-card" data-open-course="${c.id}" style="--course-accent:${escapeHtml(accent)};">
+          <div class="course-cover">
+            <div class="course-cover-top">
+              <span class="course-source-pill">${escapeHtml(sourceLabel)}</span>
+              <span class="course-pct-pill">${pct}%</span>
+            </div>
+            <div class="course-cover-brand">
+              <div class="course-cover-monogram">${escapeHtml(getInitials(c.name))}</div>
+              <div class="course-cover-meta">
+                <span>${c.lessons_count} ${c.lessons_count === 1 ? "aula" : "aulas"}</span>
+                ${c.modules_count ? `<span>• ${c.modules_count} ${c.modules_count === 1 ? "módulo" : "módulos"}</span>` : ""}
+              </div>
             </div>
           </div>
-        </div>
+
+          <div class="course-showcase-body">
+            <h3 title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</h3>
+            <p class="muted course-showcase-desc">${escapeHtml(descText)}</p>
+
+            <div class="course-showcase-progress">
+              <div class="row space-between muted" style="font-size:0.79rem;margin-bottom:6px;">
+                <span>${c.completed_count} de ${c.lessons_count} concluídas</span>
+                <span>${c.weekly_goal_min} min/sem</span>
+              </div>
+              <div class="progress-bar" style="height:7px;">
+                <div class="progress-fill" style="width:${pct}%;background:${escapeHtml(accent)};"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="course-showcase-footer">
+            <button type="button" class="btn btn-primary btn-sm btn-block" data-card-open="${c.id}">${ctaText}</button>
+          </div>
+        </article>
       `;
     })
     .join("");
@@ -872,13 +1006,239 @@ async function loadCoursesView() {
       loadCoursesView();
     })
   );
-  grid.querySelectorAll("[data-card-sync]").forEach((b) =>
-    b.addEventListener("click", () => syncCourseFromTelegram(Number(b.dataset.cardSync)))
+}
+
+function openCoursesManagerModal() {
+  openModal(
+    "Gerenciar Cursos",
+    `
+    <div class="stack gap-md">
+      <div class="row space-between align-center wrap gap-sm">
+        <p class="muted" style="margin:0;font-size:0.86rem;">Central única para criar, editar, sincronizar ou remover cursos mantendo seu progresso salvo.</p>
+        <div class="row gap-xs">
+          <button type="button" id="btn-mgr-go-tg" class="btn btn-secondary btn-sm">+ Importar do Telegram</button>
+          <button type="button" id="btn-mgr-new-manual" class="btn btn-primary btn-sm">+ Curso Manual</button>
+        </div>
+      </div>
+
+      ${
+        state.courses.length
+          ? `<div class="stack gap-xs" style="max-height:380px;overflow-y:auto;">
+              ${state.courses
+                .map((c) => {
+                  const isTg = Boolean(c.telegram_chat_id);
+                  const pct = c.lessons_count ? Math.round((c.completed_count / c.lessons_count) * 100) : 0;
+                  return `
+                    <div class="list-row">
+                      <div class="row gap-sm align-center" style="min-width:0;">
+                        <span class="color-dot" style="background:${escapeHtml(c.color || "#10b981")};width:11px;height:11px;"></span>
+                        <div style="min-width:0;">
+                          <div class="row-title">${escapeHtml(c.name)}</div>
+                          <div class="row-meta">
+                            <span>${isTg ? "Telegram" : "Manual"}</span>
+                            <span>• ${c.completed_count}/${c.lessons_count} aulas (${pct}%)</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="row gap-xs wrap">
+                        ${isTg ? `<button type="button" class="btn btn-xs btn-ghost" data-mgr-sync="${c.id}">↻ Sincronizar</button>` : ""}
+                        <button type="button" class="btn btn-xs btn-ghost" data-mgr-edit="${c.id}">Editar</button>
+                        <button type="button" class="btn btn-xs btn-danger-ghost" data-mgr-remove="${c.id}">Remover</button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>`
+          : `<p class="muted" style="margin:0;">Nenhum curso cadastrado ainda.</p>`
+      }
+
+      <div class="form-actions">
+        <button type="button" class="btn btn-primary" onclick="closeModal()">Concluir</button>
+      </div>
+    </div>
+    `,
+    true
   );
-  grid.querySelectorAll("[data-card-remove]").forEach((b) =>
+
+  document.getElementById("btn-mgr-go-tg")?.addEventListener("click", () => {
+    closeModal();
+    switchView("telegram");
+  });
+  document.getElementById("btn-mgr-new-manual")?.addEventListener("click", () => {
+    closeModal();
+    showCourseModal(null);
+  });
+  document.querySelectorAll("[data-mgr-sync]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      closeModal();
+      await syncCourseFromTelegram(Number(b.dataset.mgrSync));
+    })
+  );
+  document.querySelectorAll("[data-mgr-edit]").forEach((b) =>
     b.addEventListener("click", () => {
-      const c = state.courses.find((x) => x.id === Number(b.dataset.cardRemove));
+      const c = state.courses.find((x) => x.id === Number(b.dataset.mgrEdit));
+      if (c) {
+        closeModal();
+        showCourseModal(c);
+      }
+    })
+  );
+  document.querySelectorAll("[data-mgr-remove]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const c = state.courses.find((x) => x.id === Number(b.dataset.mgrRemove));
       if (c) showRemoveCourseModal(c);
+    })
+  );
+}
+
+function openCourseManageModal(course) {
+  if (!course) return;
+  const pid = state.profile.id;
+  const isTg = Boolean(course.telegram_chat_id);
+
+  openModal(
+    `Gerenciar Curso — ${escapeHtml(course.name)}`,
+    `
+    <div class="stack gap-md">
+      <div class="stack gap-xs">
+        <strong style="font-size:0.86rem;">Ações do Curso</strong>
+        <div class="row gap-xs wrap">
+          ${isTg ? `<button type="button" id="btn-cm-sync" class="btn btn-primary btn-sm">↻ Sincronizar Telegram</button>` : ""}
+          <button type="button" id="btn-cm-organize" class="btn btn-secondary btn-sm">Organizar Sumário em Módulos</button>
+          <button type="button" id="btn-cm-pair" class="btn btn-secondary btn-sm">Parear Materiais às Aulas</button>
+          <button type="button" id="btn-cm-edit" class="btn btn-ghost btn-sm">Editar Nome / Cor / Meta</button>
+          <button type="button" id="btn-cm-new-mod" class="btn btn-ghost btn-sm">+ Novo Módulo</button>
+          <button type="button" id="btn-cm-new-lesson" class="btn btn-ghost btn-sm">+ Nova Aula</button>
+        </div>
+      </div>
+
+      ${
+        state.modules.length
+          ? `
+          <details class="card" style="padding:10px 14px;">
+            <summary style="cursor:pointer;font-weight:700;font-size:0.86rem;">Módulos (${state.modules.length})</summary>
+            <div class="stack gap-xs" style="margin-top:10px;max-height:200px;overflow-y:auto;">
+              ${state.modules
+                .map(
+                  (m) => `
+                  <div class="list-row">
+                    <span>${escapeHtml(m.title)}</span>
+                    <div class="row gap-xs">
+                      <button type="button" class="btn btn-xs btn-ghost" data-cm-add-lesson-mod="${m.id}">+ Aula</button>
+                      <button type="button" class="btn btn-xs btn-danger-ghost" data-cm-del-mod="${m.id}">Excluir</button>
+                    </div>
+                  </div>`
+                )
+                .join("")}
+            </div>
+          </details>
+          `
+          : ""
+      }
+
+      ${
+        state.lessons.length
+          ? `
+          <details class="card" style="padding:10px 14px;">
+            <summary style="cursor:pointer;font-weight:700;font-size:0.86rem;">Editar ou Remover Aulas (${state.lessons.length})</summary>
+            <div class="stack gap-xs" style="margin-top:10px;max-height:240px;overflow-y:auto;">
+              ${state.lessons
+                .map(
+                  (l) => `
+                  <div class="list-row">
+                    <span style="font-size:0.84rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(l.title)}</span>
+                    <div class="row gap-xs" style="flex-shrink:0;">
+                      <button type="button" class="btn btn-xs btn-ghost" data-cm-edit-lesson="${l.id}">Editar</button>
+                      <button type="button" class="btn btn-xs btn-danger-ghost" data-cm-del-lesson="${l.id}">Remover</button>
+                    </div>
+                  </div>`
+                )
+                .join("")}
+            </div>
+          </details>
+          `
+          : ""
+      }
+
+      <div class="row space-between align-center wrap gap-sm" style="padding-top:10px;border-top:1px solid var(--border);">
+        <button type="button" id="btn-cm-delete-course" class="btn btn-danger-ghost btn-sm">Remover Curso de Meus Cursos</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="closeModal()">Fechar</button>
+      </div>
+    </div>
+    `,
+    true
+  );
+
+  document.getElementById("btn-cm-sync")?.addEventListener("click", async () => {
+    closeModal();
+    await syncCourseFromTelegram(course.id);
+  });
+  document.getElementById("btn-cm-organize")?.addEventListener("click", async () => {
+    closeModal();
+    if (window.MedInteliHub) await window.MedInteliHub.openOrganizeCourseModal(course.id);
+  });
+  document.getElementById("btn-cm-pair")?.addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/profiles/${pid}/courses/${course.id}/pair-pdfs`, { method: "POST" });
+      closeModal();
+      toast(
+        res.paired_count
+          ? `${res.paired_count} material(is) vinculado(s) às aulas!`
+          : "Aulas organizadas! Nenhum material solto restante."
+      );
+      await loadCoursesView();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  document.getElementById("btn-cm-edit")?.addEventListener("click", () => {
+    closeModal();
+    showCourseModal(course);
+  });
+  document.getElementById("btn-cm-new-mod")?.addEventListener("click", () => {
+    closeModal();
+    showModuleModal(course.id);
+  });
+  document.getElementById("btn-cm-new-lesson")?.addEventListener("click", () => {
+    closeModal();
+    showLessonModal(course.id);
+  });
+  document.getElementById("btn-cm-delete-course")?.addEventListener("click", () => {
+    showRemoveCourseModal(course);
+  });
+
+  document.querySelectorAll("[data-cm-add-lesson-mod]").forEach((b) =>
+    b.addEventListener("click", () => {
+      closeModal();
+      showLessonModal(course.id, Number(b.dataset.cmAddLessonMod));
+    })
+  );
+  document.querySelectorAll("[data-cm-del-mod]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (!confirm("Excluir módulo? As aulas continuarão salvas no curso.")) return;
+      await api(`/api/profiles/${pid}/modules/${b.dataset.cmDelMod}`, { method: "DELETE" });
+      toast("Módulo excluído.");
+      closeModal();
+      await loadCoursesView();
+    })
+  );
+  document.querySelectorAll("[data-cm-edit-lesson]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const l = state.lessons.find((x) => x.id === Number(b.dataset.cmEditLesson));
+      if (l) {
+        closeModal();
+        showLessonModal(course.id, l.module_id, l);
+      }
+    })
+  );
+  document.querySelectorAll("[data-cm-del-lesson]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (!confirm("Remover esta aula do curso? (O progresso no Telegram continua salvo na memória.)")) return;
+      await api(`/api/profiles/${pid}/lessons/${b.dataset.cmDelLesson}`, { method: "DELETE" });
+      toast("Aula removida (progresso preservado).");
+      closeModal();
+      await loadCoursesView();
     })
   );
 }
@@ -967,18 +1327,15 @@ async function renderCourseDetail(course) {
       ? `Telegram • ${course.telegram_chat_name} / ${course.telegram_topic_name}`
       : `Telegram • ${course.telegram_chat_name || "Canal vinculado"}`
     : "Curso Manual";
-  document.getElementById("btn-course-sync").classList.toggle("hidden", !isTg);
 
   // Hero progress & stats
   const totalCount = lessons.length;
   const doneCount = lessons.filter((l) => l.completed).length;
-  const pdfCount = lessons.filter((l) => Boolean(l.pdf_source)).length;
   const totalMin = lessons.reduce((acc, l) => acc + (Number(l.estimated_minutes) || 0), 0);
   const pct = totalCount ? Math.round((doneCount / totalCount) * 100) : 0;
 
   document.getElementById("detail-stat-progress").textContent = `${doneCount} / ${totalCount} aulas concluídas`;
   document.getElementById("detail-stat-duration").textContent = `${formatDurationLabel(totalMin)} de conteúdo`;
-  document.getElementById("detail-stat-pdfs").textContent = `${pdfCount} PDF(s) vinculado(s)`;
   document.getElementById("detail-stat-pct").textContent = `${pct}%`;
   const fillEl = document.getElementById("detail-progress-fill");
   fillEl.style.width = `${pct}%`;
@@ -996,9 +1353,8 @@ function renderCourseLessonsContent(course) {
   const filteredLessons = state.lessons.filter((l) => {
     if (filter === "pending" && l.completed) return false;
     if (filter === "done" && !l.completed) return false;
-    if (filter === "pdf" && !l.pdf_source) return false;
     if (q) {
-      const hay = `${l.title || ""} ${l.pdf_title || ""} ${l.description || ""}`.toLowerCase();
+      const hay = `${l.title || ""} ${l.description || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1025,20 +1381,14 @@ function renderCourseLessonsContent(course) {
     .map((g) => {
       const modTitle = g.module ? g.module.title : "Aulas do Curso";
       const modMin = g.lessons.reduce((acc, l) => acc + (Number(l.estimated_minutes) || 0), 0);
+      const modDone = g.lessons.filter((l) => l.completed).length;
       return `
         <div class="module-box">
           <div class="module-header wrap gap-sm">
             <div>
               <h3>${escapeHtml(modTitle)} <span class="muted">(${g.lessons.length} • ${formatDurationLabel(modMin)})</span></h3>
             </div>
-            <div class="row gap-xs">
-              ${
-                g.module
-                  ? `<button class="btn btn-xs btn-ghost" data-add-lesson-mod="${g.module.id}">+ Aula aqui</button>
-                     <button class="btn btn-xs btn-danger-ghost" data-del-mod="${g.module.id}">Excluir módulo</button>`
-                  : ""
-              }
-            </div>
+            <span class="badge ${modDone === g.lessons.length && g.lessons.length ? "badge-success" : ""}">${modDone}/${g.lessons.length} concluídas</span>
           </div>
           ${
             g.lessons.length
@@ -1052,17 +1402,6 @@ function renderCourseLessonsContent(course) {
     })
     .join("");
 
-  container.querySelectorAll("[data-add-lesson-mod]").forEach((b) =>
-    b.addEventListener("click", () => showLessonModal(course.id, Number(b.dataset.addLessonMod)))
-  );
-  container.querySelectorAll("[data-del-mod]").forEach((b) =>
-    b.addEventListener("click", async () => {
-      if (!confirm("Excluir módulo? As aulas continuarão salvas no curso.")) return;
-      await api(`/api/profiles/${pid}/modules/${b.dataset.delMod}`, { method: "DELETE" });
-      toast("Módulo excluído.");
-      await loadCoursesView();
-    })
-  );
   container.querySelectorAll("[data-play-lesson]").forEach((b) =>
     b.addEventListener("click", () => openLessonPlayer(Number(b.dataset.playLesson), "courses"))
   );
@@ -1075,29 +1414,12 @@ function renderCourseLessonsContent(course) {
       await loadCoursesView();
     })
   );
-  container.querySelectorAll("[data-edit-lesson]").forEach((b) =>
-    b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const l = state.lessons.find((x) => x.id === Number(b.dataset.editLesson));
-      if (l) showLessonModal(course.id, l.module_id, l);
-    })
-  );
-  container.querySelectorAll("[data-del-lesson]").forEach((b) =>
-    b.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      if (!confirm("Remover esta aula do curso? (O progresso no Telegram continua salvo na memória.)")) return;
-      await api(`/api/profiles/${pid}/lessons/${b.dataset.delLesson}`, { method: "DELETE" });
-      toast("Aula removida (progresso preservado).");
-      await loadCoursesView();
-    })
-  );
 }
 
 function renderLessonCard(l, course) {
   const hasVideo = Boolean(l.video_source);
-  const hasPdf = Boolean(l.pdf_source);
   const durLabel = formatDurationLabel(l.estimated_minutes, l.video_duration_sec);
-  const badgeText = extractLessonBadge(l.title, hasVideo, hasPdf);
+  const badgeText = extractLessonBadge(l.title);
   const totalSec = l.video_duration_sec > 0 ? l.video_duration_sec : (Number(l.estimated_minutes) || 30) * 60;
   const watchPct = l.completed
     ? 100
@@ -1105,9 +1427,18 @@ function renderLessonCard(l, course) {
       ? Math.min(96, Math.round((l.video_position_sec / totalSec) * 100))
       : 0;
 
-  const pdfName = l.pdf_title || "Material anexado na descrição";
-  const matLabel = hasPdf ? getMaterialExtLabel(l) : "PDF";
-  const ctaLabel = !hasVideo && hasPdf ? `Abrir ${matLabel}` : l.video_position_sec > 10 && !l.completed ? "Continuar" : "Assistir";
+  const ctaLabel = l.completed
+    ? "Revisar"
+    : l.video_position_sec > 10
+      ? "Continuar"
+      : hasVideo
+        ? "Assistir"
+        : "Abrir Aula";
+  const statusLabel = l.completed
+    ? "Concluída"
+    : l.video_position_sec > 10
+      ? `Parou em ${formatTimeShort(l.video_position_sec)}`
+      : "Pronta para estudar";
   const accent = course?.color || "#10b981";
 
   return `
@@ -1115,31 +1446,15 @@ function renderLessonCard(l, course) {
       <div class="lesson-thumb" data-play-lesson="${l.id}" style="box-shadow: inset 0 0 0 1px ${escapeHtml(accent)}22;">
         <div class="lesson-thumb-top">
           <span class="lesson-num-pill">${escapeHtml(badgeText)}</span>
-          <div class="row gap-xs align-center">
-            ${
-              hasPdf
-                ? `<span class="lesson-pdf-pill" title="${escapeHtml(pdfName)}">
-                    <svg style="width:12px;height:12px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-                    ${escapeHtml(matLabel)}
-                  </span>`
-                : ""
-            }
-            ${l.completed ? `<span class="badge badge-success" style="font-size:0.7rem;">✓</span>` : ""}
-          </div>
+          ${l.completed ? `<span class="badge badge-success" style="font-size:0.7rem;">✓ Feita</span>` : ""}
         </div>
 
         <div class="lesson-play-circle" aria-hidden="true">
-          ${
-            hasVideo
-              ? `<svg style="width:20px;height:20px;margin-left:2px;" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`
-              : `<svg style="width:20px;height:20px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`
-          }
+          <svg style="width:20px;height:20px;margin-left:2px;" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
         </div>
 
         <div class="lesson-thumb-bottom">
-          <span class="muted" style="font-size:0.74rem;color:rgba(248,250,252,0.85);">
-            ${l.video_position_sec > 10 && !l.completed ? `Parou em ${formatTimeShort(l.video_position_sec)}` : hasVideo ? "Vídeo HD" : "Apostila"}
-          </span>
+          <span class="lesson-thumb-status">${escapeHtml(statusLabel)}</span>
           <span class="lesson-duration-pill">
             <svg style="width:12px;height:12px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
             ${escapeHtml(durLabel)}
@@ -1153,37 +1468,21 @@ function renderLessonCard(l, course) {
 
       <div class="lesson-card-body">
         <div class="lesson-card-title" data-play-lesson="${l.id}" title="${escapeHtml(l.title)}">${escapeHtml(l.title)}</div>
-        ${
-          hasPdf
-            ? `<div class="lesson-card-pdf-row" title="${escapeHtml(pdfName)}">
-                <svg style="width:13px;height:13px;flex-shrink:0;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-                <span>${escapeHtml(pdfName)}</span>
-              </div>`
-            : `<span class="muted" style="font-size:0.78rem;">${hasVideo ? "Vídeo do Telegram" : "Material de estudo"}</span>`
-        }
       </div>
 
       <div class="lesson-card-footer">
         <button class="btn btn-sm btn-primary" data-play-lesson="${l.id}">${ctaLabel}</button>
-        <div class="row gap-xs align-center">
-          <button class="btn btn-xs ${l.completed ? "btn-primary" : "btn-ghost"}" data-toggle-lesson="${l.id}" data-completed="${l.completed ? "1" : "0"}" title="Marcar concluída">
-            ${l.completed ? "✓" : "○"}
-          </button>
-          <button class="btn btn-xs btn-ghost" data-edit-lesson="${l.id}">Editar</button>
-          <button class="btn btn-xs btn-danger-ghost" data-del-lesson="${l.id}">✕</button>
-        </div>
+        <button class="btn btn-xs ${l.completed ? "btn-primary" : "btn-ghost"}" data-toggle-lesson="${l.id}" data-completed="${l.completed ? "1" : "0"}" title="${l.completed ? "Marcar como pendente" : "Marcar como concluída"}">
+          ${l.completed ? "✓ Concluída" : "○ Marcar"}
+        </button>
       </div>
     </article>
   `;
 }
 
 function renderLessonRow(l) {
-  const badges = [];
-  if (l.video_source) badges.push(`Vídeo (${l.video_source})`);
-  if (l.pdf_source) badges.push(`PDF (${l.pdf_source})`);
-  const progressInfo = [];
-  if (l.video_position_sec > 5 && !l.completed) progressInfo.push(`parou em ${formatTimeShort(l.video_position_sec)}`);
-  if (l.pdf_source && l.pdf_page > 1) progressInfo.push(`pág. ${l.pdf_page}`);
+  const durLabel = formatDurationLabel(l.estimated_minutes, l.video_duration_sec);
+  const progressInfo = l.video_position_sec > 5 && !l.completed ? `parou em ${formatTimeShort(l.video_position_sec)}` : "";
   return `
     <div class="list-row ${l.completed ? "done" : ""}">
       <div class="row gap-sm align-center">
@@ -1193,16 +1492,13 @@ function renderLessonRow(l) {
         <div>
           <div class="row-title">${escapeHtml(l.title)}</div>
           <div class="row-meta">
-            <span>${l.estimated_minutes} min</span>
-            ${badges.map((b) => `<span class="badge">${b}</span>`).join("")}
-            ${progressInfo.length ? `<span class="badge badge-success">${progressInfo.join(" • ")}</span>` : ""}
+            <span>${escapeHtml(durLabel)}</span>
+            ${progressInfo ? `<span class="badge badge-success">${escapeHtml(progressInfo)}</span>` : ""}
           </div>
         </div>
       </div>
       <div class="row gap-xs">
-        <button class="btn btn-sm btn-primary" data-play-lesson="${l.id}">Estudar</button>
-        <button class="btn btn-xs btn-ghost" data-edit-lesson="${l.id}">Editar</button>
-        <button class="btn btn-xs btn-danger-ghost" data-del-lesson="${l.id}">Remover</button>
+        <button class="btn btn-sm btn-primary" data-play-lesson="${l.id}">${l.completed ? "Revisar" : "Estudar"}</button>
       </div>
     </div>
   `;
@@ -1737,7 +2033,7 @@ async function loadTelegramView() {
       <div>
         <span class="badge badge-danger">Telethon indisponível neste Python</span>
         <p style="margin:10px 0 4px;">${escapeHtml(status.reason || "O servidor foi iniciado fora da .venv do projeto.")}</p>
-        <p class="muted" style="margin:0;">Reinicie o MedInteli usando <code>./start.sh</code> ou <code>.venv/bin/python run.py</code> na pasta do projeto.</p>
+        <p class="muted" style="margin:0;">Reinicie o Legacy usando <code>./start.sh</code> ou <code>.venv/bin/python run.py</code> na pasta do projeto.</p>
       </div>
     `;
     authBox.classList.add("hidden");
@@ -1995,7 +2291,6 @@ async function refreshTelegramSourceState() {
     actionsEl.innerHTML = `
       <button id="btn-tg-open-saved" class="btn btn-primary btn-sm">Abrir em Meus Cursos</button>
       <button id="btn-tg-sync-saved" class="btn btn-secondary btn-sm">↻ Sincronizar Novas Aulas</button>
-      <button id="btn-tg-remove-saved" class="btn btn-danger-ghost btn-sm">Remover (mantém progresso)</button>
     `;
     document.getElementById("btn-tg-open-saved").addEventListener("click", () => {
       state.selectedCourseId = linkedCourse.id;
@@ -2003,18 +2298,6 @@ async function refreshTelegramSourceState() {
     });
     document.getElementById("btn-tg-sync-saved").addEventListener("click", () =>
       syncCourseFromTelegram(linkedCourse.id)
-    );
-    document.getElementById("btn-tg-remove-saved").addEventListener("click", () =>
-      showRemoveCourseModal(linkedCourse, async () => {
-        await loadTelegramDialogs();
-        if (dialog.is_forum) {
-          state.tgTopics = await api(
-            `/api/profiles/${pid}/telegram/dialogs/${encodeURIComponent(dialog.chat_id)}/topics`
-          );
-          renderTelegramTopicsBar();
-        }
-        await refreshTelegramSourceState();
-      })
     );
   } else {
     statusLine.textContent = topic
@@ -2201,7 +2484,7 @@ function renderChatMessages(container, msgs) {
   if (!msgs.length) {
     container.innerHTML = `
       <div class="chat-bubble assistant">
-        Olá! Sou seu <strong>Agente de Estudos</strong> no MedInteli. Posso tirar dúvidas sobre suas aulas, estruturar seus cursos importados do Telegram em módulos e adaptar seu cronograma sob demanda. Como posso te ajudar hoje?
+        Olá! Sou seu <strong>Agente de Estudos</strong> no Legacy. Posso tirar dúvidas sobre suas aulas, estruturar seus cursos importados do Telegram em módulos e adaptar seu cronograma sob demanda. Como posso te ajudar hoje?
       </div>
     `;
     return;
@@ -2333,6 +2616,9 @@ async function openLessonPlayer(lessonId, backView = "dashboard") {
   const nextLesson = idx >= 0 && idx < courseLessons.length - 1 ? courseLessons[idx + 1] : null;
   const idxEl = document.getElementById("player-lesson-index");
   if (idxEl) idxEl.textContent = idx >= 0 ? `Aula ${idx + 1} de ${courseLessons.length}` : "";
+  if (window.MedInteliHub) {
+    window.MedInteliHub.resetLessonPracticePanel(lesson);
+  }
 
   const prevBtn = document.getElementById("btn-player-prev-lesson");
   const nextBtn = document.getElementById("btn-player-next-lesson");
@@ -2698,7 +2984,7 @@ function confirmLessonNavigation(onNavigate) {
     <div class="stack gap-md">
       <p style="margin:0;">Deseja marcar <strong>${escapeHtml(lesson.title)}</strong> como feita antes de continuar?</p>
       <p class="muted" style="margin:0;font-size:0.84rem;">
-        Ao marcar como concluída, o MedInteli salva seu progresso, agenda automaticamente os 4 ciclos de <strong>Revisão Espaçada</strong> (horas depois, 24h, 1 semana e 1 mês) e adiciona ${lesson.pdf_source ? "o estudo do PDF + questões" : "questões de revisão"} nas tarefas de hoje.
+        Ao marcar como concluída, o Legacy salva seu progresso, agenda automaticamente os 4 ciclos de <strong>Revisão Espaçada</strong> (horas depois, 24h, 1 semana e 1 mês) e adiciona ${lesson.pdf_source ? "o estudo do PDF + questões" : "questões de revisão"} nas tarefas de hoje.
       </p>
       <div class="form-actions wrap">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">Ficar na Aula</button>
@@ -2791,32 +3077,17 @@ function bindGlobalEvents() {
   });
 
   // Meus Cursos
-  document.getElementById("btn-courses-go-telegram").addEventListener("click", () => switchView("telegram"));
-  document.getElementById("btn-new-course").addEventListener("click", () => showCourseModal(null));
-  document.getElementById("btn-close-course-detail").addEventListener("click", () => {
+  document.getElementById("btn-courses-go-telegram")?.addEventListener("click", () => switchView("telegram"));
+  document.getElementById("btn-courses-manage")?.addEventListener("click", () => openCoursesManagerModal());
+  document.getElementById("btn-close-course-detail")?.addEventListener("click", () => {
     state.selectedCourseId = null;
     loadCoursesView();
   });
-  document.getElementById("btn-course-sync").addEventListener("click", () => {
-    if (state.selectedCourseId) syncCourseFromTelegram(state.selectedCourseId);
+  document.getElementById("btn-course-manage")?.addEventListener("click", () => {
+    const course = state.courses.find((c) => c.id === state.selectedCourseId);
+    if (course) openCourseManageModal(course);
   });
-  document.getElementById("btn-course-pair").addEventListener("click", async () => {
-    if (!state.selectedCourseId) return;
-    try {
-      const res = await api(`/api/profiles/${state.profile.id}/courses/${state.selectedCourseId}/pair-pdfs`, {
-        method: "POST",
-      });
-      toast(
-        res.paired_count
-          ? `${res.paired_count} PDF(s) vinculado(s) às suas aulas e ordenados!`
-          : "Aulas ordenadas! Nenhum PDF solto restante para parear."
-      );
-      await loadCoursesView();
-    } catch (err) {
-      toast(err.message, true);
-    }
-  });
-  document.getElementById("course-lesson-search").addEventListener("input", (e) => {
+  document.getElementById("course-lesson-search")?.addEventListener("input", (e) => {
     state.courseSearch = e.target.value;
     const course = state.courses.find((c) => c.id === state.selectedCourseId);
     if (course) renderCourseLessonsContent(course);
@@ -2840,16 +3111,6 @@ function bindGlobalEvents() {
       const course = state.courses.find((c) => c.id === state.selectedCourseId);
       if (course) renderCourseLessonsContent(course);
     });
-  });
-  document.getElementById("btn-course-new-module").addEventListener("click", () => showModuleModal(state.selectedCourseId));
-  document.getElementById("btn-course-new-lesson").addEventListener("click", () => showLessonModal(state.selectedCourseId));
-  document.getElementById("btn-course-edit").addEventListener("click", () => {
-    const course = state.courses.find((c) => c.id === state.selectedCourseId);
-    if (course) showCourseModal(course);
-  });
-  document.getElementById("btn-course-delete").addEventListener("click", () => {
-    const course = state.courses.find((c) => c.id === state.selectedCourseId);
-    if (course) showRemoveCourseModal(course);
   });
 
   // Schedule

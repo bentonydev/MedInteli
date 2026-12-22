@@ -1,0 +1,14 @@
+{
+  "version": "2.0.0",
+  "released_at": "2026-12-21",
+  "repo": "bentonydev/MedInteli",
+  "branch": "main",
+  "highlights": [
+    "Rebrand completo para Legacy com a nova logo oficial do Pégaso Cromado",
+    "Nova paleta de cores completa: Tema Escuro Obsidiana Cromada (Preto & Prata Líquido) e Tema Claro Platina & Grafite",
+    "Acervo oficial com 30.800+ questões reais (40 bancas + 4.100+ ENEM) embutido diretamente no projeto (carregamento 100% offline na inicialização)",
+    "Novo painel visual de filtros do Banco de Questões com Disciplina, Status, Banca/Edição, Dificuldade independente da banca e 3 colunas de Assuntos Primários e Secundários",
+    "Listas impressas limpas (sem nome/horário e apenas Gabarito Oficial + Resolução, mantendo marca d'água Legacy)",
+    "Meus Cursos em vitrine visual limpa e reordenação automática de cursos importados do Telegram ao atualizar pelo GitHub"
+  ]
+}

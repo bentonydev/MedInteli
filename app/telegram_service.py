@@ -289,33 +289,72 @@ class TelegramManager:
         profile_id: int,
         chat_id: str,
         topic_id: int | None = None,
-        limit: int = 300,
+        limit: int = 500,
+        fetch_all: bool = False,
     ) -> list[dict[str, Any]]:
         client = await self.get_client(profile_id, require_authorized=True)
         entity = await client.get_entity(int(chat_id))
-        kwargs: dict[str, Any] = {"limit": limit}
-        if topic_id is not None:
-            kwargs["reply_to"] = int(topic_id)
+        effective_limit = max(limit, 10000) if fetch_all else limit
 
         refs = db.list_imported_telegram_refs(profile_id)
         imported_msgs = refs["imported_messages"]
         progress_mem = refs["progress_memory"]
 
+        # For full forum-topic imports/syncs (fetch_all=True + topic_id), use reverse=False with
+        # a high limit so Telegram's GetRepliesRequest paginates reliably through 100% of every
+        # message in the topic (avoiding Telethon's GetRepliesRequest reverse=True pagination bug),
+        # then sort strictly by message_id ASC (= exact top-to-bottom Telegram order).
+        # For normal channels or previews, fetch oldest-first (reverse=True) with safe fallback.
+        raw_messages: list[Any] = []
+        use_reverse = not (fetch_all and topic_id is not None)
+        kwargs: dict[str, Any] = {"limit": effective_limit}
+        if use_reverse:
+            kwargs["reverse"] = True
+        if topic_id is not None:
+            kwargs["reply_to"] = int(topic_id)
+
+        try:
+            async for msg in client.iter_messages(entity, **kwargs):
+                raw_messages.append(msg)
+        except Exception:
+            raw_messages = []
+
+        if not raw_messages and use_reverse:
+            # Fallback if Telegram rejected or returned empty for reverse=True + reply_to
+            fallback_kwargs: dict[str, Any] = {"limit": effective_limit}
+            if topic_id is not None:
+                fallback_kwargs["reply_to"] = int(topic_id)
+            async for msg in client.iter_messages(entity, **fallback_kwargs):
+                raw_messages.append(msg)
+
         items: list[dict[str, Any]] = []
-        async for msg in client.iter_messages(entity, **kwargs):
+        for msg in raw_messages:
+            if getattr(msg, "sticker", None) or getattr(msg, "gif", None):
+                continue
             doc = getattr(msg, "document", None)
             if not doc:
                 continue
             mime = getattr(doc, "mime_type", "") or ""
+            if mime in ("application/x-tgsticker",):
+                continue
             filename = ""
             duration_sec = 0
+            is_sticker_or_anim = False
             for attr in getattr(doc, "attributes", []) or []:
+                attr_name = type(attr).__name__
+                if attr_name in ("DocumentAttributeSticker", "DocumentAttributeAnimated"):
+                    is_sticker_or_anim = True
+                    break
                 if isinstance(attr, DocumentAttributeFilename):
                     filename = attr.file_name
                 elif isinstance(attr, DocumentAttributeVideo):
                     duration_sec = int(getattr(attr, "duration", 0) or 0)
+            if is_sticker_or_anim:
+                continue
 
             lower_name = filename.lower()
+            if lower_name in ("sticker.webp", "animatedsticker.tgs") or (mime == "image/webp" and "sticker" in lower_name):
+                continue
             is_video = mime.startswith("video/") or lower_name.endswith((".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"))
             material_exts = (
                 ".pdf", ".docx", ".doc", ".pptx", ".ppt", ".odp", ".odt", ".rtf",
@@ -392,7 +431,7 @@ class TelegramManager:
         color: str = "#10b981",
         topics_as_modules: bool = False,
         pair_video_pdf: bool = True,
-        max_items: int = 600,
+        max_items: int = 10000,
     ) -> dict[str, Any]:
         """Imports an entire Telegram channel, specific topic, or full forum (topics -> modules) into Meus Cursos."""
         resolved_chat_name = chat_name
@@ -448,7 +487,7 @@ class TelegramManager:
                         profile_id, course["id"], int(t["topic_id"]), t["title"]
                     )
                     media = await self.list_media(
-                        profile_id, chat_id, topic_id=int(t["topic_id"]), limit=per_topic_limit
+                        profile_id, chat_id, topic_id=int(t["topic_id"]), limit=per_topic_limit, fetch_all=True
                     )
                     if not media:
                         continue
@@ -464,7 +503,7 @@ class TelegramManager:
                     total_skipped += res["skipped_duplicates"]
                     total_restored += res["restored_progress_count"]
             else:
-                media = await self.list_media(profile_id, chat_id, topic_id=None, limit=max_items)
+                media = await self.list_media(profile_id, chat_id, topic_id=None, limit=max_items, fetch_all=True)
                 res = db.import_telegram_items_into_course(
                     profile_id, course["id"], media, module_id=None, pair_video_pdf=pair_video_pdf
                 )
@@ -473,7 +512,7 @@ class TelegramManager:
                 total_skipped = res["skipped_duplicates"]
                 total_restored = res["restored_progress_count"]
         else:
-            media = await self.list_media(profile_id, chat_id, topic_id=topic_id, limit=max_items)
+            media = await self.list_media(profile_id, chat_id, topic_id=topic_id, limit=max_items, fetch_all=True)
             res = db.import_telegram_items_into_course(
                 profile_id, course["id"], media, module_id=None, pair_video_pdf=pair_video_pdf
             )
@@ -481,6 +520,9 @@ class TelegramManager:
             total_paired = res["paired_count"]
             total_skipped = res["skipped_duplicates"]
             total_restored = res["restored_progress_count"]
+
+        # Always guarantee clean pairing and exact top-to-bottom Telegram order
+        db.repair_course_telegram_order(profile_id, course["id"])
 
         refreshed = db.get_course(profile_id, course["id"])
         return {
