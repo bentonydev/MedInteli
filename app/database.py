@@ -449,6 +449,33 @@ def init_db() -> None:
                 key TEXT PRIMARY KEY,
                 applied_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS app_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER REFERENCES profiles(id) ON DELETE SET NULL,
+                profile_name TEXT NOT NULL DEFAULT '',
+                app_version TEXT NOT NULL DEFAULT '',
+                rating INTEGER NOT NULL DEFAULT 5,
+                nps_score INTEGER,
+                category TEXT NOT NULL DEFAULT 'melhoria',
+                used_areas_json TEXT NOT NULL DEFAULT '[]',
+                what_liked TEXT NOT NULL DEFAULT '',
+                improvements TEXT NOT NULL DEFAULT '',
+                bug_notes TEXT NOT NULL DEFAULT '',
+                contact TEXT NOT NULL DEFAULT '',
+                forwarded_remote INTEGER NOT NULL DEFAULT 0,
+                jira_issue_key TEXT NOT NULL DEFAULT '',
+                jira_issue_url TEXT NOT NULL DEFAULT '',
+                jira_status TEXT NOT NULL DEFAULT '',
+                jira_error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             """
         )
         _ensure_column(conn, "simulados", "is_diagnostic", "INTEGER NOT NULL DEFAULT 0")
@@ -458,6 +485,10 @@ def init_db() -> None:
         _ensure_column(conn, "questions", "exam_edition", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "questions", "subtopic", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "questions", "source_url", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "app_feedback", "jira_issue_key", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "app_feedback", "jira_issue_url", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "app_feedback", "jira_status", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "app_feedback", "jira_error", "TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_questions_subject_subtopic ON questions(subject, topic, subtopic)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_questions_exam_cat ON questions(exam_category, exam_name)")
 
@@ -4560,6 +4591,124 @@ def delete_goal(profile_id: int, goal_id: int) -> bool:
         return cur.rowcount > 0
 
 
+# ---------------------------------------------------------------------------
+# App Experience & Improvements Feedback
+# ---------------------------------------------------------------------------
+
+
+def _decode_feedback_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["used_areas"] = json.loads(d.pop("used_areas_json", "[]") or "[]")
+    except (json.JSONDecodeError, TypeError):
+        d["used_areas"] = []
+    d["forwarded_remote"] = bool(d.get("forwarded_remote"))
+    return d
+
+
+def get_app_setting(key: str) -> str | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    return str(row["value"]) if row else None
+
+
+def set_app_setting(key: str, value: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (key, value, utc_now()),
+        )
+
+
+def create_app_feedback(data: dict[str, Any]) -> dict[str, Any]:
+    used_areas = [str(a).strip() for a in (data.get("used_areas") or []) if str(a).strip()][:12]
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO app_feedback (
+                profile_id, profile_name, app_version, rating, nps_score,
+                category, used_areas_json, what_liked, improvements, bug_notes,
+                contact, forwarded_remote, jira_issue_key, jira_issue_url,
+                jira_status, jira_error, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                data.get("profile_id"),
+                str(data.get("profile_name") or "").strip()[:100],
+                str(data.get("app_version") or "").strip()[:30],
+                max(1, min(5, int(data.get("rating") or 5))),
+                data.get("nps_score"),
+                str(data.get("category") or "melhoria").strip()[:60],
+                json.dumps(used_areas, ensure_ascii=False),
+                str(data.get("what_liked") or "").strip()[:2500],
+                str(data.get("improvements") or "").strip()[:3000],
+                str(data.get("bug_notes") or "").strip()[:2500],
+                str(data.get("contact") or "").strip()[:160],
+                1 if data.get("forwarded_remote") else 0,
+                str(data.get("jira_issue_key") or "").strip()[:80],
+                str(data.get("jira_issue_url") or "").strip()[:400],
+                str(data.get("jira_status") or "").strip()[:40],
+                str(data.get("jira_error") or "").strip()[:400],
+                utc_now(),
+            ),
+        )
+        row = conn.execute("SELECT * FROM app_feedback WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _decode_feedback_row(row)
+
+
+def get_app_feedback(feedback_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM app_feedback WHERE id = ?", (feedback_id,)).fetchone()
+    return _decode_feedback_row(row) if row else None
+
+
+def update_app_feedback_jira(
+    feedback_id: int,
+    *,
+    jira_issue_key: str = "",
+    jira_issue_url: str = "",
+    jira_status: str = "",
+    jira_error: str = "",
+) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE app_feedback
+            SET jira_issue_key = ?, jira_issue_url = ?, jira_status = ?, jira_error = ?
+            WHERE id = ?
+            """,
+            (
+                jira_issue_key[:80],
+                jira_issue_url[:400],
+                jira_status[:40],
+                jira_error[:400],
+                feedback_id,
+            ),
+        )
+        row = conn.execute("SELECT * FROM app_feedback WHERE id = ?", (feedback_id,)).fetchone()
+    return _decode_feedback_row(row) if row else None
+
+
+def list_app_feedback(limit: int = 50) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM app_feedback ORDER BY id DESC LIMIT ?",
+            (max(1, min(200, int(limit))),),
+        ).fetchall()
+    return [_decode_feedback_row(r) for r in rows]
+
+
+def delete_app_feedback(feedback_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM app_feedback WHERE id = ?", (feedback_id,))
+        return cur.rowcount > 0
+
+
 def get_simulado_correction_details(
     profile_id: int, attempt_id: int
 ) -> dict[str, Any] | None:
@@ -6394,5 +6543,123 @@ def update_goal(profile_id: int, goal_id: int, data: dict[str, Any]) -> dict[str
 def delete_goal(profile_id: int, goal_id: int) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM goals WHERE id = ? AND profile_id = ?", (goal_id, profile_id))
+        return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# App Experience & Improvements Feedback
+# ---------------------------------------------------------------------------
+
+
+def _decode_feedback_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["used_areas"] = json.loads(d.pop("used_areas_json", "[]") or "[]")
+    except (json.JSONDecodeError, TypeError):
+        d["used_areas"] = []
+    d["forwarded_remote"] = bool(d.get("forwarded_remote"))
+    return d
+
+
+def get_app_setting(key: str) -> str | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    return str(row["value"]) if row else None
+
+
+def set_app_setting(key: str, value: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (key, value, utc_now()),
+        )
+
+
+def create_app_feedback(data: dict[str, Any]) -> dict[str, Any]:
+    used_areas = [str(a).strip() for a in (data.get("used_areas") or []) if str(a).strip()][:12]
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO app_feedback (
+                profile_id, profile_name, app_version, rating, nps_score,
+                category, used_areas_json, what_liked, improvements, bug_notes,
+                contact, forwarded_remote, jira_issue_key, jira_issue_url,
+                jira_status, jira_error, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                data.get("profile_id"),
+                str(data.get("profile_name") or "").strip()[:100],
+                str(data.get("app_version") or "").strip()[:30],
+                max(1, min(5, int(data.get("rating") or 5))),
+                data.get("nps_score"),
+                str(data.get("category") or "melhoria").strip()[:60],
+                json.dumps(used_areas, ensure_ascii=False),
+                str(data.get("what_liked") or "").strip()[:2500],
+                str(data.get("improvements") or "").strip()[:3000],
+                str(data.get("bug_notes") or "").strip()[:2500],
+                str(data.get("contact") or "").strip()[:160],
+                1 if data.get("forwarded_remote") else 0,
+                str(data.get("jira_issue_key") or "").strip()[:80],
+                str(data.get("jira_issue_url") or "").strip()[:400],
+                str(data.get("jira_status") or "").strip()[:40],
+                str(data.get("jira_error") or "").strip()[:400],
+                utc_now(),
+            ),
+        )
+        row = conn.execute("SELECT * FROM app_feedback WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _decode_feedback_row(row)
+
+
+def get_app_feedback(feedback_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM app_feedback WHERE id = ?", (feedback_id,)).fetchone()
+    return _decode_feedback_row(row) if row else None
+
+
+def update_app_feedback_jira(
+    feedback_id: int,
+    *,
+    jira_issue_key: str = "",
+    jira_issue_url: str = "",
+    jira_status: str = "",
+    jira_error: str = "",
+) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE app_feedback
+            SET jira_issue_key = ?, jira_issue_url = ?, jira_status = ?, jira_error = ?
+            WHERE id = ?
+            """,
+            (
+                jira_issue_key[:80],
+                jira_issue_url[:400],
+                jira_status[:40],
+                jira_error[:400],
+                feedback_id,
+            ),
+        )
+        row = conn.execute("SELECT * FROM app_feedback WHERE id = ?", (feedback_id,)).fetchone()
+    return _decode_feedback_row(row) if row else None
+
+
+def list_app_feedback(limit: int = 50) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM app_feedback ORDER BY id DESC LIMIT ?",
+            (max(1, min(200, int(limit))),),
+        ).fetchall()
+    return [_decode_feedback_row(r) for r in rows]
+
+
+def delete_app_feedback(feedback_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM app_feedback WHERE id = ?", (feedback_id,))
         return cur.rowcount > 0
 

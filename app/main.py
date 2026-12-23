@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import os
 import re
@@ -14,6 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from dotenv import load_dotenv
@@ -25,6 +28,7 @@ from app import agent_service
 from app import course_organizer
 from app import database as db
 from app import flashcards_service
+from app import jira_service
 from app import material_renderer
 from app import questions_bank
 from app import scheduler
@@ -192,6 +196,233 @@ async def api_check_updates(force: bool = Query(default=False)) -> dict[str, Any
     _UPDATE_CACHE["ts"] = now
     _UPDATE_CACHE["data"] = result
     return result
+
+
+_FEEDBACK_CATEGORY_LABELS: dict[str, str] = {
+    "melhoria": "Sugestão de Melhoria",
+    "experiencia": "Experiência Geral",
+    "funcionalidade": "Nova Funcionalidade",
+    "bug": "Problema / Bug",
+    "design": "Design & Usabilidade",
+}
+
+
+def _build_feedback_report(item: dict[str, Any], repo: str) -> tuple[str, str]:
+    cat_key = str(item.get("category") or "melhoria")
+    cat_label = _FEEDBACK_CATEGORY_LABELS.get(cat_key, cat_key)
+    rating = int(item.get("rating") or 5)
+    nps = item.get("nps_score")
+    ver = item.get("app_version") or "2.0.0"
+    areas = item.get("used_areas") or []
+
+    lines = [
+        f"## Feedback Legacy v{ver} — {cat_label}",
+        "",
+        f"- **Avaliação Geral:** {rating}/5",
+    ]
+    if nps is not None:
+        lines.append(f"- **Recomendação (0–10):** {nps}/10")
+    if areas:
+        lines.append(f"- **Áreas mais usadas:** {', '.join(areas)}")
+    if item.get("profile_name"):
+        lines.append(f"- **Estudante:** {item['profile_name']}")
+    if item.get("contact"):
+        lines.append(f"- **Contato (opcional):** {item['contact']}")
+    lines.append("")
+    if item.get("what_liked"):
+        lines.extend(["### O que está funcionando bem", item["what_liked"], ""])
+    if item.get("improvements"):
+        lines.extend(["### Sugestões de melhoria", item["improvements"], ""])
+    if item.get("bug_notes"):
+        lines.extend(["### Problemas ou bugs encontrados", item["bug_notes"], ""])
+
+    markdown_report = "\n".join(lines).strip()
+    issue_title = f"[Feedback v{ver}] {cat_label} ({rating}/5)"
+    q_title = quote(issue_title, safe="")
+    q_body = quote(markdown_report, safe="")
+    gh_url = f"https://github.com/{repo}/issues/new?title={q_title}&body={q_body}"
+    return markdown_report, gh_url
+
+
+def _require_owner_admin() -> None:
+    if not jira_service.is_owner_admin_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Integrações Jira e exportação de respostas são restritas ao ambiente local do administrador.",
+        )
+
+
+@app.get("/api/system/feedback")
+async def api_list_feedback(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+    local = _read_local_version()
+    repo = str(local.get("repo") or "bentonydev/MedInteli").strip()
+    is_owner = jira_service.is_owner_admin_enabled()
+    integ = jira_service.get_public_config() if is_owner else None
+    items = db.list_app_feedback(limit=limit)
+    for it in items:
+        md, gh_url = _build_feedback_report(it, repo)
+        it["markdown_report"] = md
+        it["github_issue_url"] = gh_url
+        if not is_owner:
+            # Do not expose private Jira project URLs/errors to regular users
+            it["jira_issue_key"] = ""
+            it["jira_issue_url"] = ""
+            it["jira_status"] = ""
+            it["jira_error"] = ""
+    return {
+        "items": items,
+        "count": len(items),
+        "current_version": str(local.get("version") or "2.0.0"),
+        "repo_url": f"https://github.com/{repo}",
+        "has_webhook": bool(jira_service.get_raw_config().get("feedback_webhook_url")),
+        "is_owner": is_owner,
+        "integrations": integ,
+    }
+
+
+@app.get("/api/system/feedback/integrations")
+async def api_get_feedback_integrations() -> dict[str, Any]:
+    _require_owner_admin()
+    return jira_service.get_public_config()
+
+
+@app.put("/api/system/feedback/integrations")
+async def api_save_feedback_integrations(payload: schemas.FeedbackIntegrationsUpdate) -> dict[str, Any]:
+    _require_owner_admin()
+    return jira_service.save_config(payload.model_dump(exclude_unset=True))
+
+
+@app.post("/api/system/feedback/integrations/test-jira")
+async def api_test_jira_integration() -> dict[str, Any]:
+    _require_owner_admin()
+    return await jira_service.test_jira_connection()
+
+
+@app.get("/api/system/feedback/export")
+async def api_export_feedback(format: str = Query(default="csv")) -> Response:
+    _require_owner_admin()
+    items = db.list_app_feedback(limit=200)
+    fmt = format.strip().lower()
+    if fmt == "json":
+        content = json.dumps(items, ensure_ascii=False, indent=2)
+        return Response(
+            content=content.encode("utf-8"),
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="legacy_feedback_respostas.json"'},
+        )
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=";")
+    writer.writerow(
+        [
+            "ID",
+            "Data",
+            "Versão",
+            "Estudante",
+            "Nota (1-5)",
+            "NPS (0-10)",
+            "Categoria",
+            "Áreas Usadas",
+            "Pontos Positivos",
+            "Melhorias Sugeridas",
+            "Bugs",
+            "Contato",
+            "Jira Issue",
+            "Jira Status",
+            "Enviado Destino",
+        ]
+    )
+    for it in items:
+        cat_lbl = _FEEDBACK_CATEGORY_LABELS.get(it.get("category", ""), it.get("category", ""))
+        writer.writerow(
+            [
+                it.get("id", ""),
+                it.get("created_at", ""),
+                it.get("app_version", ""),
+                it.get("profile_name", ""),
+                it.get("rating", ""),
+                "" if it.get("nps_score") is None else it.get("nps_score"),
+                cat_lbl,
+                ", ".join(it.get("used_areas") or []),
+                it.get("what_liked", ""),
+                it.get("improvements", ""),
+                it.get("bug_notes", ""),
+                it.get("contact", ""),
+                it.get("jira_issue_key", ""),
+                it.get("jira_status", ""),
+                "Sim" if it.get("forwarded_remote") else "Não",
+            ]
+        )
+    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="legacy_feedback_respostas.csv"'},
+    )
+
+
+@app.post("/api/system/feedback", status_code=201)
+async def api_submit_feedback(payload: schemas.AppFeedbackCreate) -> dict[str, Any]:
+    local = _read_local_version()
+    repo = str(local.get("repo") or "bentonydev/MedInteli").strip()
+    app_ver = str(local.get("version") or "2.0.0")
+    data = payload.model_dump()
+    data["app_version"] = app_ver
+
+    if data.get("profile_id") and not data.get("profile_name"):
+        prof = db.get_profile(int(data["profile_id"]))
+        if prof:
+            data["profile_name"] = prof["name"]
+
+    forwarded_remote = await jira_service.forward_to_response_destination(data)
+
+    data["forwarded_remote"] = forwarded_remote
+    data["jira_issue_key"] = ""
+    data["jira_issue_url"] = ""
+    data["jira_status"] = ""
+    data["jira_error"] = ""
+
+    saved = db.create_app_feedback(data)
+    md, gh_url = _build_feedback_report(saved, repo)
+    saved["markdown_report"] = md
+    saved["github_issue_url"] = gh_url
+    is_owner = jira_service.is_owner_admin_enabled()
+    return {
+        "item": saved,
+        "markdown_report": md,
+        "github_issue_url": gh_url,
+        "forwarded_remote": forwarded_remote,
+        "is_owner": is_owner,
+    }
+
+
+@app.post("/api/system/feedback/{feedback_id}/send-jira")
+async def api_send_feedback_to_jira(feedback_id: int) -> dict[str, Any]:
+    _require_owner_admin()
+    item = db.get_app_feedback(feedback_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Feedback não encontrado.")
+    jira_res = await jira_service.send_feedback_to_jira(item, force=True)
+    updated = db.update_app_feedback_jira(
+        feedback_id,
+        jira_issue_key=jira_res.get("issue_key", ""),
+        jira_issue_url=jira_res.get("issue_url", ""),
+        jira_status=jira_res.get("status", ""),
+        jira_error=jira_res.get("error", ""),
+    )
+    local = _read_local_version()
+    repo = str(local.get("repo") or "bentonydev/MedInteli").strip()
+    if updated:
+        md, gh_url = _build_feedback_report(updated, repo)
+        updated["markdown_report"] = md
+        updated["github_issue_url"] = gh_url
+    return {"item": updated, "jira": jira_res}
+
+
+@app.delete("/api/system/feedback/{feedback_id}")
+async def api_delete_feedback(feedback_id: int) -> dict[str, Any]:
+    if not db.delete_app_feedback(feedback_id):
+        raise HTTPException(status_code=404, detail="Feedback não encontrado.")
+    return {"deleted": True}
 
 
 @app.get("/api/tracks")

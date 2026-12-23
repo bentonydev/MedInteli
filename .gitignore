@@ -27,6 +27,13 @@ sessions/
 .env
 .env.local
 
+# Configurações privadas do criador (Jira, webhooks privados e exportações de respostas — NUNCA subir para o GitHub!)
+jira_config.local.json
+feedback_integrations.local.json
+feedback_exports/
+legacy_feedback_*.csv
+legacy_feedback_*.json
+
 # Sistema operacional e editores
 .DS_Store
 Thumbs.db

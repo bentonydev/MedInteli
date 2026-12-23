@@ -1,14 +1,14 @@
 {
-  "version": "2.0.0",
-  "released_at": "2026-12-21",
+  "version": "2.1.0",
+  "released_at": "2026-12-23",
   "repo": "bentonydev/MedInteli",
   "branch": "main",
   "highlights": [
-    "Rebrand completo para Legacy com a nova logo oficial do Pégaso Cromado",
-    "Nova paleta de cores completa: Tema Escuro Obsidiana Cromada (Preto & Prata Líquido) e Tema Claro Platina & Grafite",
-    "Acervo oficial com 30.800+ questões reais (40 bancas + 4.100+ ENEM) embutido diretamente no projeto (carregamento 100% offline na inicialização)",
-    "Novo painel visual de filtros do Banco de Questões com Disciplina, Status, Banca/Edição, Dificuldade independente da banca e 3 colunas de Assuntos Primários e Secundários",
-    "Listas impressas limpas (sem nome/horário e apenas Gabarito Oficial + Resolução, mantendo marca d'água Legacy)",
-    "Meus Cursos em vitrine visual limpa e reordenação automática de cursos importados do Telegram ao atualizar pelo GitHub"
-  ]
+    "Sistema de XP 100% automático (acesso diário, conclusão de metas criadas, hábitos, aulas, questões e simulados — sem XP manual por tempo de estudo)",
+    "Gráfico de Streak responsivo na tela inicial (14 dias em barras + grade de 28 dias) ao lado da frase diária de filósofos e sociólogos com mini retrato offline",
+    "Novo formulário nativo de Experiência & Melhorias integrado ao visual do Legacy",
+    "Topo do dashboard mais limpo com botões de Avaliar, Modo Claro/Noturno e botão Atualizar exibido apenas quando houver nova versão disponível",
+    "Banco de Questões com 49.800+ questões oficiais pré-carregadas na abertura, resoluções pedagógicas detalhadas e exportação de listas em PDF"
+  ],
+  "feedback_webhook_url": "https://script.google.com/macros/s/AKfycbzuH2KVeLcGRMrim51974doxbtcrluJtjtZcXcAsUJDUUKxx_yx3VN_88VL-x27Pu1U/exec"
 }

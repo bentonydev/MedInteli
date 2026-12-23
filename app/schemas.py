@@ -455,3 +455,31 @@ class GoalUpdateRequest(BaseModel):
 
 class CourseOrganizeRequest(BaseModel):
     apply: bool = True
+
+
+class AppFeedbackCreate(BaseModel):
+    profile_id: Optional[int] = None
+    profile_name: str = Field(default="", max_length=100)
+    rating: int = Field(..., ge=1, le=5)
+    nps_score: Optional[int] = Field(default=None, ge=0, le=10)
+    category: str = Field(default="melhoria", max_length=60)
+    used_areas: list[str] = Field(default_factory=list)
+    what_liked: str = Field(default="", max_length=2500)
+    improvements: str = Field(default="", max_length=3000)
+    bug_notes: str = Field(default="", max_length=2500)
+    contact: str = Field(default="", max_length=160)
+
+
+class FeedbackIntegrationsUpdate(BaseModel):
+    feedback_webhook_url: Optional[str] = Field(default=None, max_length=600)
+    jira_mode: Optional[str] = Field(default=None, max_length=20)
+    jira_webhook_url: Optional[str] = Field(default=None, max_length=600)
+    jira_webhook_secret: Optional[str] = Field(default=None, max_length=300)
+    clear_jira_webhook_secret: bool = False
+    jira_base_url: Optional[str] = Field(default=None, max_length=300)
+    jira_email: Optional[str] = Field(default=None, max_length=200)
+    jira_api_token: Optional[str] = Field(default=None, max_length=400)
+    clear_jira_api_token: bool = False
+    jira_project_key: Optional[str] = Field(default=None, max_length=40)
+    jira_issue_type: Optional[str] = Field(default=None, max_length=60)
+    jira_categories: Optional[list[str]] = None

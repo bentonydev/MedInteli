@@ -1437,7 +1437,7 @@ html[data-theme="light"] .lesson-duration-pill {
   gap: 14px;
   margin-bottom: 20px;
 }
-.alert-banner span { display: block; font-size: 0.88rem; color: var(--muted); }
+.alert-banner > div > span { display: block; font-size: 0.88rem; color: var(--muted); margin-top: 2px; }
 
 .stats-grid {
   display: grid;
@@ -2868,6 +2868,142 @@ html[data-theme="dark"] .badge-warning { color: #fde047; }
   font-size: 0.88rem;
 }
 
+/* Experience & Improvements Feedback Banner & Modal */
+.feedback-banner {
+  border-left-color: var(--accent-border);
+}
+.feedback-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  flex-shrink: 0;
+}
+.fb-tabs {
+  display: flex;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+.fb-tab {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 9px;
+  padding: 7px 14px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.fb-tab:hover {
+  color: var(--text);
+  border-color: var(--secondary-border);
+}
+.fb-tab.active {
+  background: var(--primary);
+  color: var(--primary-text);
+  border-color: var(--primary);
+}
+.fb-section-card {
+  padding: 13px 15px;
+  background: var(--bg-surface);
+}
+.fb-star-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.fb-star-btn {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.fb-star-btn svg {
+  width: 20px;
+  height: 20px;
+}
+.fb-star-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--secondary-border);
+}
+.fb-star-btn.active {
+  color: var(--warning);
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+}
+.fb-nps-row {
+  display: grid;
+  grid-template-columns: repeat(11, 1fr);
+  gap: 5px;
+}
+.fb-nps-btn {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 8px;
+  padding: 7px 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.fb-nps-btn:hover {
+  color: var(--text);
+  border-color: var(--secondary-border);
+}
+.fb-nps-btn.active {
+  background: var(--primary);
+  color: var(--primary-text);
+  border-color: var(--primary);
+}
+.fb-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.fb-chip {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.fb-chip:hover {
+  color: var(--text);
+  border-color: var(--secondary-border);
+}
+.fb-chip.active {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-color: var(--primary);
+}
+.fb-history-card {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.fb-success-box {
+  padding: 4px 2px;
+}
+@media (max-width: 560px) {
+  .fb-nps-row { grid-template-columns: repeat(6, 1fr); }
+}
+
 /* Dashboard Streak Chart */
 :root {
   --streak-empty: rgba(148, 163, 184, 0.16);
@@ -2901,7 +3037,7 @@ html[data-theme="dark"] .badge-warning { color: #fde047; }
   font-weight: 700;
   letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: var(--text-muted);
+  color: var(--muted);
 }
 .streak-card-head {
   display: flex;
@@ -2924,7 +3060,7 @@ html[data-theme="dark"] .badge-warning { color: #fde047; }
 }
 .streak-headline span {
   font-size: 0.88rem;
-  color: var(--text-muted);
+  color: var(--muted);
   font-weight: 500;
 }
 .streak-kpis {
@@ -2942,38 +3078,77 @@ html[data-theme="dark"] .badge-warning { color: #fde047; }
 .streak-kpi small {
   display: block;
   font-size: 0.68rem;
-  color: var(--text-muted);
+  color: var(--muted);
 }
 .streak-kpi strong {
   font-size: 0.92rem;
   color: var(--text);
 }
-.streak-chart-wrap {
+.dash-top-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.dash-theme-icon {
+  display: inline-flex;
+  align-items: center;
+}
+.icon-svg-xs {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.streak-bars-grid {
+  display: grid;
+  grid-template-columns: repeat(14, minmax(0, 1fr));
+  gap: 6px;
+  align-items: end;
+  padding: 6px 2px 2px;
+}
+.streak-bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.streak-bar-track-el {
   width: 100%;
-  height: 92px;
+  max-width: 18px;
+  height: 64px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.08);
 }
-.streak-chart-svg {
+.streak-bar-fill-el {
   width: 100%;
-  height: 100%;
-  display: block;
+  border-radius: 5px;
+  transition: height 0.25s ease, opacity 0.15s ease;
 }
-.streak-bar-track {
-  fill: var(--bg-surface);
-  opacity: 0.65;
+.streak-bar-fill-el.is-empty {
+  background: var(--streak-empty);
 }
-.streak-bar-fill {
-  transition: opacity 0.15s ease;
+.streak-bar-fill-el.is-active {
+  background: linear-gradient(180deg, var(--streak-active-top) 0%, var(--streak-active-bot) 100%);
 }
-.streak-bar-group:hover .streak-bar-fill {
-  opacity: 0.85;
+.streak-bar-fill-el.is-today {
+  background: linear-gradient(180deg, var(--streak-today-top) 0%, var(--streak-today-bot) 100%);
 }
-.streak-axis-lbl {
-  font-size: 9px;
-  fill: var(--text-muted);
+.streak-bar-col:hover .streak-bar-fill-el {
+  opacity: 0.88;
+}
+.streak-day-lbl {
+  font-size: 0.68rem;
   font-weight: 600;
+  color: var(--muted);
+  line-height: 1;
+  white-space: nowrap;
 }
-.streak-axis-lbl.is-today {
-  fill: var(--success);
+.streak-day-lbl.is-today {
+  color: var(--success);
   font-weight: 800;
 }
 .streak-28-footer {
@@ -2989,6 +3164,7 @@ html[data-theme="dark"] .badge-warning { color: #fde047; }
   display: flex;
   align-items: center;
   gap: 3px;
+  flex-wrap: wrap;
 }
 .streak-dot {
   width: 8px;
@@ -3025,7 +3201,7 @@ html[data-theme="dark"] .badge-warning { color: #fde047; }
   border-radius: 50%;
   object-fit: cover;
   object-position: center top;
-  border: 2px solid var(--border-strong);
+  border: 2px solid var(--secondary-border);
   background: var(--bg-surface);
   filter: grayscale(100%) contrast(1.08);
   flex-shrink: 0;

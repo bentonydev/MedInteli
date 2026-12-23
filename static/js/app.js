@@ -373,13 +373,23 @@ function applyTheme(theme) {
   localStorage.setItem("medinteli_theme", normalized);
   const sideBtn = document.getElementById("btn-toggle-theme");
   const gateBtn = document.getElementById("btn-gate-theme");
+  const dashThemeLbl = document.getElementById("dash-theme-label");
+  const dashThemeIcon = document.getElementById("dash-theme-icon");
   if (sideBtn) {
     sideBtn.textContent =
       normalized === "light" ? "Tema Escuro (Obsidiana/Cromo)" : "Tema Claro (Platina/Grafite)";
   }
   if (gateBtn) {
-    gateBtn.textContent =
-      normalized === "light" ? "Ver Tema Escuro" : "Ver Tema Claro";
+    gateBtn.textContent = normalized === "light" ? "Modo Noturno" : "Modo Claro";
+  }
+  if (dashThemeLbl) {
+    dashThemeLbl.textContent = normalized === "light" ? "Modo Noturno" : "Modo Claro";
+  }
+  if (dashThemeIcon) {
+    dashThemeIcon.innerHTML =
+      normalized === "light"
+        ? `<svg class="icon-svg-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`
+        : `<svg class="icon-svg-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`;
   }
 }
 
@@ -704,37 +714,20 @@ function renderDashboardStreakCard(streak) {
 
   const recent14 = days.slice(-14);
   const maxXp = Math.max(30, ...recent14.map((d) => Number(d.xp || 0)));
-  const chartW = 364;
-  const chartH = 92;
-  const padL = 6;
-  const padR = 6;
-  const padT = 10;
-  const padB = 22;
-  const innerH = chartH - padT - padB;
-  const slotW = recent14.length ? (chartW - padL - padR) / recent14.length : 24;
-  const barW = Math.max(10, Math.min(18, slotW - 7));
 
-  const barsSvg = recent14
-    .map((d, idx) => {
-      const cx = padL + idx * slotW + slotW / 2;
-      const bx = cx - barW / 2;
-      const ratio = d.studied ? Math.max(0.18, Number(d.xp || 0) / maxXp) : 0;
-      const bh = d.studied ? Math.max(8, Math.round(ratio * innerH)) : 4;
-      const by = padT + (innerH - bh);
-      const fill = d.is_today
-        ? "url(#legacyStreakTodayGrad)"
-        : d.studied
-          ? "url(#legacyStreakActiveGrad)"
-          : "var(--streak-empty)";
+  const barsHtml = recent14
+    .map((d) => {
+      const pct = d.studied ? Math.max(22, Math.min(100, Math.round((Number(d.xp || 0) / maxXp) * 100))) : 0;
       const labelTxt = d.is_today ? "Hoje" : d.weekday.slice(0, 1);
       const tip = `${d.label} (${d.weekday}) • ${d.studied ? `${d.xp} XP (${d.actions} ação/ões)` : "Sem registro"}`;
+      const fillCls = d.is_today ? "is-today" : d.studied ? "is-active" : "is-empty";
       return `
-        <g class="streak-bar-group">
-          <title>${escapeHtml(tip)}</title>
-          <rect x="${bx.toFixed(1)}" y="${padT}" width="${barW.toFixed(1)}" height="${innerH}" rx="4" class="streak-bar-track"></rect>
-          <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh}" rx="4" fill="${fill}" class="streak-bar-fill ${d.studied ? "is-active" : ""} ${d.is_today ? "is-today" : ""}"></rect>
-          <text x="${cx.toFixed(1)}" y="${chartH - 5}" text-anchor="middle" class="streak-axis-lbl ${d.is_today ? "is-today" : ""}">${escapeHtml(labelTxt)}</text>
-        </g>
+        <div class="streak-bar-col" title="${escapeHtml(tip)}">
+          <div class="streak-bar-track-el">
+            <div class="streak-bar-fill-el ${fillCls}" style="height:${d.studied ? pct : 10}%;"></div>
+          </div>
+          <span class="streak-day-lbl ${d.is_today ? "is-today" : ""}">${escapeHtml(labelTxt)}</span>
+        </div>
       `;
     })
     .join("");
@@ -767,20 +760,8 @@ function renderDashboardStreakCard(streak) {
         </div>
       </div>
     </div>
-    <div class="streak-chart-wrap" aria-label="Gráfico de streak dos últimos 14 dias">
-      <svg viewBox="0 0 ${chartW} ${chartH}" class="streak-chart-svg" preserveAspectRatio="none">
-        <defs>
-          <linearGradient id="legacyStreakActiveGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="var(--streak-active-top)" />
-            <stop offset="100%" stop-color="var(--streak-active-bot)" />
-          </linearGradient>
-          <linearGradient id="legacyStreakTodayGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="var(--streak-today-top)" />
-            <stop offset="100%" stop-color="var(--streak-today-bot)" />
-          </linearGradient>
-        </defs>
-        ${barsSvg}
-      </svg>
+    <div class="streak-bars-grid" aria-label="Gráfico de streak dos últimos 14 dias">
+      ${barsHtml}
     </div>
     <div class="streak-28-footer">
       <small class="muted">Últimos 28 dias</small>
@@ -815,7 +796,7 @@ async function loadDashboard() {
   state.courses = data.courses || data.areas || [];
 
   document.getElementById("dash-greeting").textContent = `Olá, ${data.profile.name}!`;
-  document.getElementById("dash-subtitle").textContent = `${formatDateBR(data.today)} • Resumo dos seus cursos e progresso`;
+  document.getElementById("dash-subtitle").textContent = formatDateBR(data.today);
 
   const empty = data.stats.courses_count === 0;
   document.getElementById("dash-empty-onboarding").classList.toggle("hidden", !empty);
@@ -3037,13 +3018,15 @@ function bindGlobalEvents() {
   });
   document.getElementById("btn-switch-profile").addEventListener("click", () => loadProfilesGate());
   document.getElementById("btn-profile-settings").addEventListener("click", () => showProfileModal(state.profile));
-  document.getElementById("btn-toggle-theme").addEventListener("click", async () => {
+  const handleThemeToggle = async () => {
     const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
     applyTheme(next);
     if (state.profile) {
       state.profile = await api(`/api/profiles/${state.profile.id}`, { method: "PATCH", body: { theme: next } });
     }
-  });
+  };
+  document.getElementById("btn-toggle-theme")?.addEventListener("click", handleThemeToggle);
+  document.getElementById("btn-dash-theme")?.addEventListener("click", handleThemeToggle);
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
@@ -3058,10 +3041,7 @@ function bindGlobalEvents() {
   });
 
   // Dashboard
-  document.getElementById("btn-dash-telegram").addEventListener("click", () => switchView("telegram"));
-  document.getElementById("btn-dash-generate").addEventListener("click", showGenerateScheduleModal);
-  document.getElementById("btn-dash-ask-agent").addEventListener("click", () => switchView("agent"));
-  document.getElementById("btn-onboard-telegram").addEventListener("click", () => switchView("telegram"));
+  document.getElementById("btn-onboard-telegram")?.addEventListener("click", () => switchView("telegram"));
   document.getElementById("btn-onboard-course").addEventListener("click", () => {
     switchView("courses").then(() => showCourseModal(null));
   });

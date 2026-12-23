@@ -2012,6 +2012,8 @@ function renderUpdateIndicators() {
   const info = updateState.info;
   if (!info) return;
 
+  const dashUpdateBtn = document.getElementById("btn-dash-updates");
+  const dashUpdateText = document.getElementById("dash-update-text");
   const verText = document.getElementById("sidebar-version-text");
   const dot = document.getElementById("sidebar-update-dot");
   const banner = document.getElementById("update-banner");
@@ -2020,17 +2022,26 @@ function renderUpdateIndicators() {
   const sub = document.getElementById("update-banner-sub");
   const openBtn = document.getElementById("btn-update-banner-open");
 
+  const hasUpdate = Boolean(info.update_available);
+
+  // Show the Update button ONLY when user is NOT on the latest version
+  if (dashUpdateBtn) {
+    dashUpdateBtn.classList.toggle("hidden", !hasUpdate);
+  }
+  if (dashUpdateText && hasUpdate) {
+    dashUpdateText.textContent = `Atualizar para v${info.latest_version}`;
+  }
   if (verText) {
-    verText.textContent = info.update_available
+    verText.textContent = hasUpdate
       ? `Atualizar para v${info.latest_version}`
       : `Versão ${info.current_version} • Novidades`;
   }
-  if (dot) dot.classList.toggle("hidden", !info.update_available);
+  if (dot) dot.classList.toggle("hidden", !hasUpdate);
 
   if (!banner) return;
 
   // Case 1: Newer version available on GitHub
-  if (info.update_available) {
+  if (hasUpdate) {
     const dismissedVer = sessionStorage.getItem("medinteli_dismissed_update_ver");
     updateState.mode = "update";
     if (dismissedVer === info.latest_version) {
@@ -2230,12 +2241,500 @@ async function openUpdatesModal(forceRefresh = false) {
 }
 
 // ===========================================================================
+// 6. EXPERIENCE & IMPROVEMENTS FEEDBACK FORM (Accessible to all users)
+// ===========================================================================
+
+const FEEDBACK_CATEGORIES = [
+  { key: "melhoria", label: "Sugestão de Melhoria" },
+  { key: "experiencia", label: "Experiência Geral" },
+  { key: "funcionalidade", label: "Nova Funcionalidade" },
+  { key: "design", label: "Design & Usabilidade" },
+  { key: "bug", label: "Problema / Bug" },
+];
+
+const FEEDBACK_AREAS = [
+  "Meus Cursos (Telegram)",
+  "Banco de Questões",
+  "Cronograma",
+  "Simulados",
+  "Revisão & Flashcards",
+  "Metas & Hábitos",
+  "Agente de Estudos",
+  "Player & PDF",
+];
+
+const FEEDBACK_RATING_LABELS = {
+  1: "1/5 — Precisa melhorar bastante",
+  2: "2/5 — Regular",
+  3: "3/5 — Bom",
+  4: "4/5 — Muito bom",
+  5: "5/5 — Excelente",
+};
+
+const feedbackState = {
+  items: [],
+  currentVersion: "2.0.0",
+  repoUrl: "https://github.com/bentonydev/MedInteli",
+  hasWebhook: false,
+  isOwner: false,
+  integrations: null,
+};
+
+function renderFeedbackBannerState() {
+  const banner = document.getElementById("feedback-banner");
+  const dot = document.getElementById("sidebar-feedback-dot");
+  const dashDot = document.getElementById("dash-feedback-dot");
+  const ver = feedbackState.currentVersion || updateState.info?.current_version || "2.0.0";
+  const doneVer = localStorage.getItem("legacy_feedback_done_ver");
+  const dismissedVer = sessionStorage.getItem("legacy_feedback_dismissed_ver");
+  const alreadyDone = doneVer === ver || (feedbackState.items || []).some((it) => it.app_version === ver);
+
+  if (dot) dot.classList.toggle("hidden", alreadyDone);
+  if (dashDot) dashDot.classList.toggle("hidden", alreadyDone);
+  if (!banner) return;
+
+  const updateBannerVisible = !document.getElementById("update-banner")?.classList.contains("hidden");
+  if (alreadyDone || dismissedVer === ver || updateBannerVisible) {
+    banner.classList.add("hidden");
+  } else {
+    banner.classList.remove("hidden");
+  }
+}
+
+async function initFeedbackStatus() {
+  try {
+    const res = await api("/api/system/feedback?limit=30");
+    feedbackState.items = res.items || [];
+    feedbackState.currentVersion = res.current_version || feedbackState.currentVersion;
+    feedbackState.repoUrl = res.repo_url || feedbackState.repoUrl;
+    feedbackState.hasWebhook = Boolean(res.has_webhook);
+    feedbackState.isOwner = Boolean(res.is_owner);
+    feedbackState.integrations = res.integrations || null;
+  } catch {
+    // Non-blocking
+  }
+  renderFeedbackBannerState();
+}
+
+function renderFeedbackStarsSvg(activeRating) {
+  return [1, 2, 3, 4, 5]
+    .map(
+      (n) => `
+      <button type="button" class="fb-star-btn ${n <= activeRating ? "active" : ""}" data-fb-star="${n}" aria-label="${n} de 5 estrelas">
+        <svg viewBox="0 0 24 24" fill="${n <= activeRating ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.8">
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+        </svg>
+      </button>`
+    )
+    .join("");
+}
+
+async function openFeedbackModal(initialTab = "form") {
+  try {
+    const res = await api("/api/system/feedback?limit=50");
+    feedbackState.items = res.items || [];
+    feedbackState.currentVersion = res.current_version || feedbackState.currentVersion;
+    feedbackState.repoUrl = res.repo_url || feedbackState.repoUrl;
+    feedbackState.hasWebhook = Boolean(res.has_webhook);
+    feedbackState.isOwner = Boolean(res.is_owner);
+    feedbackState.integrations = res.integrations || null;
+  } catch {
+    // Keep last state
+  }
+
+  let activeTab = initialTab === "integrations" && !feedbackState.isOwner ? "form" : initialTab;
+  let selectedRating = 5;
+  let selectedNps = 10;
+  let selectedCategory = "melhoria";
+  const selectedAreas = new Set();
+
+  const renderModalContent = (submittedPayload = null) => {
+    const count = feedbackState.items.length;
+    const isOwner = Boolean(feedbackState.isOwner);
+    const integ = feedbackState.integrations || {};
+    const destConnected = Boolean(integ.feedback_webhook_url);
+    const tabsHtml = `
+      <div class="fb-tabs">
+        <button type="button" class="fb-tab ${activeTab === "form" ? "active" : ""}" data-fb-tab="form">Avaliar &amp; Sugerir</button>
+        <button type="button" class="fb-tab ${activeTab === "history" ? "active" : ""}" data-fb-tab="history">Meus Envios (${count})</button>
+        ${isOwner ? `<button type="button" class="fb-tab ${activeTab === "integrations" ? "active" : ""}" data-fb-tab="integrations">Destino das Respostas${destConnected ? " • Ativo" : ""}</button>` : ""}
+      </div>
+    `;
+
+    let bodyHtml = "";
+    if (submittedPayload) {
+      const it = submittedPayload.item || {};
+      const statusBadges = [`<span class="badge badge-success">Salvo localmente</span>`];
+      if (submittedPayload.forwarded_remote) {
+        statusBadges.push(`<span class="badge badge-success">Enviado com sucesso</span>`);
+      }
+
+      bodyHtml = `
+        <div class="fb-success-box stack gap-md">
+          <div class="row space-between align-center wrap gap-xs">
+            <div class="row gap-xs wrap">${statusBadges.join("")}</div>
+            <small class="muted">Legacy v${escapeHtml(it.app_version || feedbackState.currentVersion)}</small>
+          </div>
+          <div>
+            <h4 style="margin:0 0 6px;">Obrigado por ajudar a evoluir o Legacy</h4>
+            <p class="muted" style="margin:0;font-size:0.86rem;">
+              ${submittedPayload.forwarded_remote ? "Sua resposta foi registrada automaticamente. " : ""}Você também pode abrir no GitHub em 1 clique ou copiar o relatório formatado abaixo.
+            </p>
+          </div>
+          <div class="update-code-block" style="max-height:210px;overflow-y:auto;white-space:pre-wrap;">${escapeHtml(submittedPayload.markdown_report || "")}</div>
+          <div class="row gap-sm wrap">
+            <a href="${escapeHtml(submittedPayload.github_issue_url || feedbackState.repoUrl)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">Enviar via GitHub</a>
+            <button type="button" id="btn-fb-copy-report" class="btn btn-secondary btn-sm">Copiar Relatório</button>
+            <button type="button" id="btn-fb-new-again" class="btn btn-ghost btn-sm">Nova Sugestão</button>
+          </div>
+        </div>
+      `;
+    } else if (activeTab === "history") {
+      if (!feedbackState.items.length) {
+        bodyHtml = `
+          <div class="card" style="padding:20px;text-align:center;">
+            <p class="muted" style="margin:0 0 12px;">Você ainda não registrou nenhuma avaliação ou sugestão de melhoria.</p>
+            <button type="button" id="btn-fb-go-form" class="btn btn-primary btn-sm">Preencher Formulário</button>
+          </div>
+        `;
+      } else {
+        bodyHtml = `
+          <div class="row space-between align-center wrap gap-xs">
+            <small class="muted">${feedbackState.items.length} resposta(s) salva(s) neste computador</small>
+            ${
+              isOwner
+                ? `<div class="row gap-xs wrap">
+                    <a href="/api/system/feedback/export?format=csv" download="legacy_feedback_respostas.csv" class="btn btn-secondary btn-xs">Exportar Planilha (.csv)</a>
+                    <a href="/api/system/feedback/export?format=json" download="legacy_feedback_respostas.json" class="btn btn-ghost btn-xs">Exportar (.json)</a>
+                  </div>`
+                : ""
+            }
+          </div>
+          <div class="stack gap-sm" style="max-height:430px;overflow-y:auto;padding-right:4px;">
+            ${feedbackState.items
+              .map((it) => {
+                const catObj = FEEDBACK_CATEGORIES.find((c) => c.key === it.category);
+                const catLbl = catObj ? catObj.label : it.category;
+                const dateStr = (it.created_at || "").slice(0, 10);
+                return `
+                  <div class="card fb-history-card">
+                    <div class="row space-between align-center wrap gap-xs">
+                      <div class="row gap-xs align-center wrap">
+                        <span class="badge">${escapeHtml(catLbl)}</span>
+                        <span class="badge badge-success">${it.rating}/5 estrelas</span>
+                        ${it.nps_score != null ? `<span class="badge">NPS ${it.nps_score}/10</span>` : ""}
+                        ${it.forwarded_remote ? `<span class="badge badge-success">Enviado</span>` : ""}
+                      </div>
+                      <small class="muted">v${escapeHtml(it.app_version || "2.0.0")} • ${escapeHtml(dateStr)}</small>
+                    </div>
+                    ${it.used_areas?.length ? `<div class="muted" style="font-size:0.78rem;">Áreas: ${it.used_areas.map(escapeHtml).join(" • ")}</div>` : ""}
+                    ${it.what_liked ? `<div style="font-size:0.86rem;"><strong>Pontos positivos:</strong> ${escapeHtml(it.what_liked)}</div>` : ""}
+                    ${it.improvements ? `<div style="font-size:0.86rem;"><strong>Melhorias sugeridas:</strong> ${escapeHtml(it.improvements)}</div>` : ""}
+                    ${it.bug_notes ? `<div style="font-size:0.86rem;"><strong>Problemas relatados:</strong> ${escapeHtml(it.bug_notes)}</div>` : ""}
+                    <div class="row gap-xs wrap" style="margin-top:4px;">
+                      <a href="${escapeHtml(it.github_issue_url || feedbackState.repoUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">Abrir no GitHub</a>
+                      <button type="button" class="btn btn-ghost btn-xs" data-fb-copy-id="${it.id}">Copiar Relatório</button>
+                      <button type="button" class="btn btn-ghost btn-xs" data-fb-del-id="${it.id}">Excluir</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        `;
+      }
+    } else if (activeTab === "integrations" && isOwner) {
+      const statusDest = integ.feedback_webhook_url
+        ? `<span class="badge badge-success">Google Sheets / Destino central ativo</span>`
+        : `<span class="badge">Destino: apenas local (SQLite + CSV)</span>`;
+
+      bodyHtml = `
+        <form id="form-fb-integrations" class="stack gap-md">
+          <div class="row gap-xs wrap">
+            ${statusDest}
+          </div>
+
+          <div class="card fb-section-card stack gap-sm">
+            <strong style="font-size:0.94rem;">Destino Central das Respostas (Google Sheets / Webhook)</strong>
+            <label class="stack gap-xs">
+              <small class="muted">URL do seu Google Apps Script (<code>/exec</code>), Formspree, Discord Webhook ou Make/Zapier/n8n. Todo o roteamento para o Jira fica centralizado com segurança lá dentro do Google Sheets.</small>
+              <input type="url" id="fb-int-dest-webhook" class="input input-sm" value="${escapeHtml(integ.feedback_webhook_url || "")}" placeholder="https://script.google.com/macros/s/.../exec" />
+            </label>
+            <details>
+              <summary class="muted" style="cursor:pointer;font-size:0.8rem;">Ver código da ponte Google Sheets → Jira</summary>
+              <div class="stack gap-xs" style="margin-top:8px;font-size:0.82rem;">
+                <ol class="update-changelog-list" style="margin-left:18px;">
+                  <li>Na planilha Google Sheets, abra <strong>Extensões → Apps Script</strong> e cole o código abaixo com a URL e Chave Secreta do seu Jira.</li>
+                  <li>Implante como <strong>App da Web</strong> (<em>Executar como: Eu</em>, <em>Quem pode acessar: Qualquer pessoa</em>).</li>
+                  <li>Cole a URL <code>/exec</code> gerada acima (e em <code>version.json</code> se quiser ativar para todos os usuários do GitHub).</li>
+                </ol>
+                <div class="update-code-block" style="max-height:190px;overflow-y:auto;">${escapeHtml(integ.google_sheets_script || "")}</div>
+                <div>
+                  <button type="button" id="btn-copy-gsheet-script" class="btn btn-ghost btn-xs">Copiar Código do Google Sheets</button>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div class="row space-between align-center wrap gap-sm" style="border-top:1px solid var(--border);padding-top:10px;">
+            <small class="muted">Configuração salva em <code>jira_config.local.json</code> (ignorado no <code>.gitignore</code>).</small>
+            <button type="submit" id="btn-fb-save-int" class="btn btn-primary btn-sm">Salvar Destino</button>
+          </div>
+        </form>
+      `;
+    } else {
+      bodyHtml = `
+        <form id="form-app-feedback" class="stack gap-md">
+          <div class="card fb-section-card">
+            <div class="row space-between align-center wrap gap-xs">
+              <strong style="font-size:0.9rem;">1. Como você avalia sua experiência geral no Legacy?</strong>
+              <small id="fb-rating-label" class="muted">${escapeHtml(FEEDBACK_RATING_LABELS[selectedRating])}</small>
+            </div>
+            <div id="fb-stars-wrap" class="fb-star-row" style="margin-top:8px;">
+              ${renderFeedbackStarsSvg(selectedRating)}
+            </div>
+          </div>
+
+          <div class="card fb-section-card">
+            <div class="row space-between align-center wrap gap-xs" style="margin-bottom:8px;">
+              <strong style="font-size:0.9rem;">2. De 0 a 10, o quanto você recomendaria o Legacy?</strong>
+              <small id="fb-nps-label" class="muted">Nota selecionada: ${selectedNps}/10</small>
+            </div>
+            <div class="fb-nps-row" id="fb-nps-wrap">
+              ${Array.from({ length: 11 }, (_, n) => `<button type="button" class="fb-nps-btn ${n === selectedNps ? "active" : ""}" data-fb-nps="${n}">${n}</button>`).join("")}
+            </div>
+          </div>
+
+          <div class="card fb-section-card">
+            <strong style="display:block;font-size:0.9rem;margin-bottom:8px;">3. Sobre o que você gostaria de falar?</strong>
+            <div class="fb-chip-group" id="fb-cat-wrap">
+              ${FEEDBACK_CATEGORIES.map(
+                (c) => `<button type="button" class="fb-chip ${c.key === selectedCategory ? "active" : ""}" data-fb-cat="${c.key}">${escapeHtml(c.label)}</button>`
+              ).join("")}
+            </div>
+          </div>
+
+          <div class="card fb-section-card">
+            <strong style="display:block;font-size:0.9rem;margin-bottom:8px;">4. Quais áreas do app você mais utiliza? <span class="muted" style="font-weight:400;">(opcional)</span></strong>
+            <div class="fb-chip-group" id="fb-areas-wrap">
+              ${FEEDBACK_AREAS.map(
+                (a) => `<button type="button" class="fb-chip ${selectedAreas.has(a) ? "active" : ""}" data-fb-area="${escapeHtml(a)}">${escapeHtml(a)}</button>`
+              ).join("")}
+            </div>
+          </div>
+
+          <label class="stack gap-xs">
+            <strong style="font-size:0.88rem;">O que você mais gostou na experiência até agora?</strong>
+            <textarea id="fb-what-liked" class="input" rows="2" placeholder="Ex: organização dos cursos do Telegram, banco de questões, visual escuro, simulados..."></textarea>
+          </label>
+
+          <label class="stack gap-xs">
+            <strong style="font-size:0.88rem;">Quais melhorias ou novidades tornariam o Legacy ainda melhor?</strong>
+            <textarea id="fb-improvements" class="input" rows="3" placeholder="Conte ideias de recursos, ajustes de fluxo, filtros, gráficos ou melhorias de uso..."></textarea>
+          </label>
+
+          <label class="stack gap-xs">
+            <strong style="font-size:0.88rem;">Encontrou algum bug ou travamento? <span class="muted" style="font-weight:400;">(opcional)</span></strong>
+            <textarea id="fb-bug-notes" class="input" rows="2" placeholder="Se algo não funcionou como esperado, descreva rapidamente onde aconteceu..."></textarea>
+          </label>
+
+          <label class="stack gap-xs">
+            <strong style="font-size:0.88rem;">Seu nome ou contato <span class="muted" style="font-weight:400;">(opcional)</span></strong>
+            <input type="text" id="fb-contact" class="input" value="${escapeHtml(state.profile?.name || "")}" placeholder="Apelido, @github ou e-mail (se quiser retorno)" />
+          </label>
+
+          <div class="row space-between align-center wrap gap-sm" style="border-top:1px solid var(--border);padding-top:12px;">
+            <small class="muted">Legacy v${escapeHtml(feedbackState.currentVersion)} • Nenhuma chave de API ou dado privado é incluído.</small>
+            <div class="row gap-xs">
+              <button type="button" class="btn btn-ghost" onclick="closeModal()">Fechar</button>
+              <button type="submit" id="btn-fb-submit" class="btn btn-primary">Enviar Avaliação</button>
+            </div>
+          </div>
+        </form>
+      `;
+    }
+
+    openModal("Experiência & Melhorias — Legacy", `<div class="stack gap-md">${tabsHtml}${bodyHtml}</div>`, true);
+
+    document.querySelectorAll("[data-fb-tab]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        activeTab = btn.dataset.fbTab;
+        renderModalContent(null);
+      })
+    );
+
+    if (submittedPayload) {
+      document.getElementById("btn-fb-copy-report")?.addEventListener("click", () => {
+        copyTextSafe(submittedPayload.markdown_report || "", "Relatório de avaliação copiado!");
+      });
+      document.getElementById("btn-fb-new-again")?.addEventListener("click", () => {
+        activeTab = "form";
+        renderModalContent(null);
+      });
+      return;
+    }
+
+    if (activeTab === "history") {
+      document.getElementById("btn-fb-go-form")?.addEventListener("click", () => {
+        activeTab = "form";
+        renderModalContent(null);
+      });
+      document.querySelectorAll("[data-fb-copy-id]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          const it = feedbackState.items.find((x) => x.id === Number(btn.dataset.fbCopyId));
+          if (it) copyTextSafe(it.markdown_report || "", "Relatório copiado!");
+        })
+      );
+      document.querySelectorAll("[data-fb-del-id]").forEach((btn) =>
+        btn.addEventListener("click", async () => {
+          const id = Number(btn.dataset.fbDelId);
+          await api(`/api/system/feedback/${id}`, { method: "DELETE" });
+          feedbackState.items = feedbackState.items.filter((x) => x.id !== id);
+          toast("Avaliação removida do histórico local.");
+          renderModalContent(null);
+        })
+      );
+      return;
+    }
+
+    if (activeTab === "integrations") {
+      const integRef = feedbackState.integrations || {};
+      document.getElementById("btn-copy-gsheet-script")?.addEventListener("click", () => {
+        copyTextSafe(integRef.google_sheets_script || "", "Código do Google Sheets copiado!");
+      });
+
+      document.getElementById("form-fb-integrations")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const btnSave = document.getElementById("btn-fb-save-int");
+        if (btnSave) {
+          btnSave.disabled = true;
+          btnSave.textContent = "Salvando...";
+        }
+        try {
+          const saved = await api("/api/system/feedback/integrations", {
+            method: "PUT",
+            body: {
+              feedback_webhook_url: (document.getElementById("fb-int-dest-webhook")?.value || "").trim(),
+              jira_mode: "off",
+            },
+          });
+          feedbackState.integrations = saved;
+          feedbackState.hasWebhook = Boolean(saved.feedback_webhook_url);
+          toast("Destino das respostas salvo com sucesso!");
+          renderModalContent(null);
+        } catch (err) {
+          toast(err.message || "Erro ao salvar destino.", true);
+          if (btnSave) {
+            btnSave.disabled = false;
+            btnSave.textContent = "Salvar Destino";
+          }
+        }
+      });
+      return;
+    }
+
+    // Bind form interactive controls
+    document.querySelectorAll("[data-fb-star]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        selectedRating = Number(btn.dataset.fbStar) || 5;
+        document.querySelectorAll("[data-fb-star]").forEach((s) => {
+          const n = Number(s.dataset.fbStar);
+          const isOn = n <= selectedRating;
+          s.classList.toggle("active", isOn);
+          const svg = s.querySelector("svg");
+          if (svg) svg.setAttribute("fill", isOn ? "currentColor" : "none");
+        });
+        const lbl = document.getElementById("fb-rating-label");
+        if (lbl) lbl.textContent = FEEDBACK_RATING_LABELS[selectedRating];
+      })
+    );
+
+    document.querySelectorAll("[data-fb-nps]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        selectedNps = Number(btn.dataset.fbNps);
+        document.querySelectorAll("[data-fb-nps]").forEach((b) => b.classList.toggle("active", Number(b.dataset.fbNps) === selectedNps));
+        const lbl = document.getElementById("fb-nps-label");
+        if (lbl) lbl.textContent = `Nota selecionada: ${selectedNps}/10`;
+      })
+    );
+
+    document.querySelectorAll("[data-fb-cat]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        selectedCategory = btn.dataset.fbCat;
+        document.querySelectorAll("[data-fb-cat]").forEach((b) => b.classList.toggle("active", b.dataset.fbCat === selectedCategory));
+      })
+    );
+
+    document.querySelectorAll("[data-fb-area]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const area = btn.dataset.fbArea;
+        if (selectedAreas.has(area)) selectedAreas.delete(area);
+        else selectedAreas.add(area);
+        btn.classList.toggle("active", selectedAreas.has(area));
+      })
+    );
+
+    document.getElementById("form-app-feedback")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const whatLiked = (document.getElementById("fb-what-liked")?.value || "").trim();
+      const improvements = (document.getElementById("fb-improvements")?.value || "").trim();
+      const bugNotes = (document.getElementById("fb-bug-notes")?.value || "").trim();
+      const contact = (document.getElementById("fb-contact")?.value || "").trim();
+
+      if (!whatLiked && !improvements && !bugNotes) {
+        toast("Escreva pelo menos um comentário sobre sua experiência ou uma sugestão de melhoria.", true);
+        return;
+      }
+
+      const btnSubmit = document.getElementById("btn-fb-submit");
+      if (btnSubmit) {
+        btnSubmit.disabled = true;
+        btnSubmit.textContent = "Enviando...";
+      }
+      try {
+        const resp = await api("/api/system/feedback", {
+          method: "POST",
+          body: {
+            profile_id: state.profile?.id || null,
+            profile_name: state.profile?.name || "",
+            rating: selectedRating,
+            nps_score: selectedNps,
+            category: selectedCategory,
+            used_areas: Array.from(selectedAreas),
+            what_liked: whatLiked,
+            improvements,
+            bug_notes: bugNotes,
+            contact,
+          },
+        });
+        if (resp.item) {
+          feedbackState.items.unshift(resp.item);
+          localStorage.setItem("legacy_feedback_done_ver", resp.item.app_version || feedbackState.currentVersion);
+        }
+        renderFeedbackBannerState();
+        toast("Avaliação registrada! Obrigado por contribuir com o Legacy.");
+        renderModalContent(resp);
+      } catch (err) {
+        toast(err.message || "Não foi possível salvar sua avaliação.", true);
+        if (btnSubmit) {
+          btnSubmit.disabled = false;
+          btnSubmit.textContent = "Enviar Avaliação";
+        }
+      }
+    });
+  };
+
+  renderModalContent(null);
+}
+
+// ===========================================================================
 // Wire Hub Events
 // ===========================================================================
 
 function bindHubEvents() {
   // Update Notifications & Tutorial
   document.getElementById("btn-app-updates")?.addEventListener("click", () => openUpdatesModal(false));
+  document.getElementById("btn-dash-updates")?.addEventListener("click", () => openUpdatesModal(false));
   document.getElementById("btn-update-banner-open")?.addEventListener("click", () => openUpdatesModal(false));
   document.getElementById("btn-update-banner-dismiss")?.addEventListener("click", () => {
     document.getElementById("update-banner")?.classList.add("hidden");
@@ -2244,9 +2743,24 @@ function bindHubEvents() {
     } else if (updateState.info?.current_version) {
       localStorage.setItem("medinteli_last_seen_version", updateState.info.current_version);
     }
+    renderFeedbackBannerState();
   });
   // Non-blocking background check on startup
-  setTimeout(() => checkAppUpdates(false), 1200);
+  setTimeout(async () => {
+    await checkAppUpdates(false);
+    await initFeedbackStatus();
+  }, 1200);
+
+  // Experience & Improvements Feedback Form
+  document.getElementById("btn-app-feedback")?.addEventListener("click", () => openFeedbackModal("form"));
+  document.getElementById("btn-dash-feedback")?.addEventListener("click", () => openFeedbackModal("form"));
+  document.getElementById("btn-gate-feedback")?.addEventListener("click", () => openFeedbackModal("form"));
+  document.getElementById("btn-feedback-banner-open")?.addEventListener("click", () => openFeedbackModal("form"));
+  document.getElementById("btn-feedback-banner-dismiss")?.addEventListener("click", () => {
+    document.getElementById("feedback-banner")?.classList.add("hidden");
+    const ver = feedbackState.currentVersion || updateState.info?.current_version || "2.0.0";
+    sessionStorage.setItem("legacy_feedback_dismissed_ver", ver);
+  });
 
   // XP Modal
   document.getElementById("sidebar-xp-card")?.addEventListener("click", openXpMedalsModal);
@@ -2426,6 +2940,7 @@ window.MedInteliHub = {
   openOrganizeCourseModal,
   checkAppUpdates,
   openUpdatesModal,
+  openFeedbackModal,
   bindHubEvents,
 };
 

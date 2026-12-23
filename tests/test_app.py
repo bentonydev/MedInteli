@@ -1134,7 +1134,7 @@ def test_update_checker_semver_and_endpoint(client: TestClient, monkeypatch):
 
         def json(self):
             return {
-                "version": "2.1.0",
+                "version": "2.2.0",
                 "released_at": "2026-12-30",
                 "highlights": [
                     "Novo modo de revisão rápida",
@@ -1154,7 +1154,7 @@ def test_update_checker_semver_and_endpoint(client: TestClient, monkeypatch):
     data = resp.json()
     assert data["checked_online"] is True
     assert data["update_available"] is True
-    assert data["latest_version"] == "2.1.0"
+    assert data["latest_version"] == "2.2.0"
     assert data["released_at"] == "2026-12-30"
     assert "Novo modo de revisão rápida" in data["remote_highlights"]
     assert data["repo_url"] == "https://github.com/bentonydev/MedInteli"
@@ -1311,3 +1311,189 @@ def test_pdf_export_quantity_pedagogical_resolution_and_subject_cleanup(client: 
     exp = client.post(f"/api/profiles/{pid}/questions/{q_first['id']}/explain")
     assert exp.status_code == 200
     assert len(exp.json()["detailed_solution"]) > 40
+
+
+def test_experience_feedback_form_submission_history_and_delete(client: TestClient):
+    p = client.post("/api/profiles", json={"name": "Avaliador"}).json()
+    pid = p["id"]
+
+    # Initially empty
+    res0 = client.get("/api/system/feedback")
+    assert res0.status_code == 200
+    assert res0.json()["count"] == 0
+
+    # Submit feedback
+    sub = client.post(
+        "/api/system/feedback",
+        json={
+            "profile_id": pid,
+            "rating": 5,
+            "nps_score": 10,
+            "category": "melhoria",
+            "used_areas": ["Banco de Questões", "Meus Cursos (Telegram)"],
+            "what_liked": "Visual escuro muito agradável e rápido.",
+            "improvements": "Adicionar atalhos de teclado no player de vídeo.",
+            "contact": "@avaliador",
+        },
+    )
+    assert sub.status_code == 201
+    body = sub.json()
+    assert body["item"]["profile_name"] == "Avaliador"
+    assert body["item"]["rating"] == 5
+    assert body["item"]["nps_score"] == 10
+    assert "Banco de Questões" in body["item"]["used_areas"]
+    assert "Adicionar atalhos de teclado" in body["markdown_report"]
+    assert body["github_issue_url"].startswith("https://github.com/bentonydev/MedInteli/issues/new?")
+
+    # Listed in history
+    lst = client.get("/api/system/feedback").json()
+    assert lst["count"] == 1
+    assert lst["items"][0]["id"] == body["item"]["id"]
+
+    # Delete works
+    del_r = client.delete(f"/api/system/feedback/{body['item']['id']}")
+    assert del_r.status_code == 200
+    assert client.get("/api/system/feedback").json()["count"] == 0
+
+
+def test_jira_melhorias_routing_destination_webhook_and_csv_export(client: TestClient, tmp_path: Path, monkeypatch):
+    from app import jira_service
+
+    # Isolate local config path to tmp_path so tests never touch the owner's real jira_config.local.json
+    isolated_cfg = tmp_path / "jira_config.local.json"
+    monkeypatch.setattr(jira_service, "LOCAL_CONFIG_FILE", isolated_cfg)
+    for k in ("LEGACY_OWNER_MODE", "JIRA_API_TOKEN", "JIRA_WEBHOOK_URL", "JIRA_BASE_URL"):
+        monkeypatch.delenv(k, raising=False)
+
+    # 0) Regular users (cloning GitHub without gitignored jira_config.local.json) do NOT have access to Jira/export
+    pub = client.get("/api/system/feedback").json()
+    assert pub["is_owner"] is False
+    assert pub["integrations"] is None
+    assert client.get("/api/system/feedback/integrations").status_code == 403
+    assert client.put("/api/system/feedback/integrations", json={"jira_mode": "api"}).status_code == 403
+    assert client.post("/api/system/feedback/integrations/test-jira").status_code == 403
+    assert client.get("/api/system/feedback/export?format=csv").status_code == 403
+
+    # Enable owner mode via local gitignored file (as on the creator's PC)
+    isolated_cfg.write_text("{}", encoding="utf-8")
+    assert client.get("/api/system/feedback").json()["is_owner"] is True
+
+    calls: list[dict] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, body: dict):
+            self.status_code = status_code
+            self._body = body
+            self.text = str(body)
+
+        def json(self):
+            return self._body
+
+    async def _fake_post(self, url, **kwargs):
+        calls.append({"method": "POST", "url": url, "json": kwargs.get("json"), "headers": kwargs.get("headers")})
+        if "/rest/api/3/issue" in url:
+            return _FakeResp(201, {"id": "10042", "key": "LEG-42"})
+        return _FakeResp(200, {"ok": True})
+
+    async def _fake_get(self, url, **kwargs):
+        calls.append({"method": "GET", "url": url})
+        return _FakeResp(200, {"key": "LEG", "name": "Legacy Roadmap"})
+
+    monkeypatch.setattr(jira_service.httpx.AsyncClient, "post", _fake_post)
+    monkeypatch.setattr(jira_service.httpx.AsyncClient, "get", _fake_get)
+
+    # 1) Save integrations (Jira Cloud API + Google Sheets destination webhook, routing only "melhoria" to Jira)
+    save_r = client.put(
+        "/api/system/feedback/integrations",
+        json={
+            "feedback_webhook_url": "https://script.google.com/macros/s/fake-id/exec",
+            "jira_mode": "api",
+            "jira_base_url": "https://legacy-team.atlassian.net",
+            "jira_email": "owner@legacy.app",
+            "jira_api_token": "super-secret-token-9876",
+            "jira_project_key": "leg",
+            "jira_issue_type": "Task",
+            "jira_categories": ["melhoria"],
+        },
+    )
+    assert save_r.status_code == 200
+    cfg = save_r.json()
+    assert cfg["jira_configured"] is True
+    assert cfg["jira_active_mode"] == "api"
+    assert cfg["jira_project_key"] == "LEG"
+    assert cfg["has_jira_api_token"] is True
+    assert "super-secret-token-9876" not in str(cfg)
+    assert cfg["jira_api_token_masked"].endswith("9876")
+
+    # 2) Test Jira connection endpoint
+    tst = client.post("/api/system/feedback/integrations/test-jira")
+    assert tst.status_code == 200
+    assert tst.json()["ok"] is True
+    assert "Legacy Roadmap" in tst.json()["message"]
+
+    # 3) Submit "melhoria" -> forwards cleanly to Google Sheets / destination webhook (which handles Jira centrally)
+    sub_melhoria = client.post(
+        "/api/system/feedback",
+        json={
+            "profile_name": "Thor",
+            "rating": 5,
+            "nps_score": 10,
+            "category": "melhoria",
+            "used_areas": ["Banco de Questões"],
+            "improvements": "Permitir exportar caderno de erros em PDF com resolução comentada.",
+        },
+    )
+    assert sub_melhoria.status_code == 201
+    b1 = sub_melhoria.json()
+    assert b1["forwarded_remote"] is True
+    assert "jira" not in b1
+
+    # 4) Submit "experiencia" -> also forwards to central destination webhook
+    sub_exp = client.post(
+        "/api/system/feedback",
+        json={
+            "profile_name": "Ana",
+            "rating": 5,
+            "category": "experiencia",
+            "what_liked": "App muito rápido e limpo!",
+        },
+    )
+    assert sub_exp.status_code == 201
+    b2 = sub_exp.json()
+    assert b2["forwarded_remote"] is True
+
+    # 5) Manual send-jira endpoint still works when explicitly called by owner
+    manual = client.post(f"/api/system/feedback/{b1['item']['id']}/send-jira")
+    assert manual.status_code == 200
+    assert manual.json()["jira"]["ok"] is True
+    assert manual.json()["item"]["jira_issue_key"] == "LEG-42"
+
+    # 6) CSV & JSON export include all responses and Jira keys
+    csv_r = client.get("/api/system/feedback/export?format=csv")
+    assert csv_r.status_code == 200
+    assert "text/csv" in csv_r.headers["content-type"]
+    csv_text = csv_r.content.decode("utf-8-sig")
+    assert "LEG-42" in csv_text
+    assert "Permitir exportar caderno de erros" in csv_text
+
+    json_r = client.get("/api/system/feedback/export?format=json")
+    assert json_r.status_code == 200
+    assert len(json_r.json()) == 2
+
+    # 7) Jira Automation Webhook mode sends X-Automation-Webhook-Token header
+    wh_save = client.put(
+        "/api/system/feedback/integrations",
+        json={
+            "jira_mode": "webhook",
+            "jira_webhook_url": "https://api-private.atlassian.com/automation/webhooks/jira/a/test",
+            "jira_webhook_secret": "secret-hook-480ff",
+        },
+    )
+    assert wh_save.status_code == 200
+    assert wh_save.json()["has_jira_webhook_secret"] is True
+    assert "secret-hook-480ff" not in str(wh_save.json())
+    wh_test = client.post("/api/system/feedback/integrations/test-jira")
+    assert wh_test.status_code == 200
+    assert wh_test.json()["ok"] is True
+    last_post = [c for c in calls if c["method"] == "POST"][-1]
+    assert last_post["headers"]["X-Automation-Webhook-Token"] == "secret-hook-480ff"

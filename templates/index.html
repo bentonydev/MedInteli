@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Legacy — Plataforma Inteligente de Estudos</title>
   <link rel="icon" type="image/png" href="/static/img/favicon-legacy.png?v=20261221h" />
-  <link rel="stylesheet" href="/static/css/style.css?v=20261221m" />
+  <link rel="stylesheet" href="/static/css/style.css?v=20261222f" />
   <!-- PDF.js for on-demand range-loading of large PDFs -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
 </head>
@@ -28,6 +28,7 @@
       <div class="gate-actions row gap-sm wrap" style="justify-content:center;">
         <button id="btn-gate-new-profile" class="btn btn-primary btn-lg">+ Criar Novo Perfil</button>
         <button id="btn-gate-theme" class="btn btn-ghost btn-lg">Tema Claro</button>
+        <button id="btn-gate-feedback" class="btn btn-ghost btn-lg">Experiência &amp; Melhorias</button>
       </div>
     </div>
   </div>
@@ -109,11 +110,6 @@
           <small id="sidebar-ram-text" class="muted">RAM: —</small>
           <button type="button" id="btn-cleanup-ram" class="btn btn-xs btn-ghost" style="padding:2px 7px;font-size:0.72rem;">Liberar</button>
         </div>
-        <button id="btn-app-updates" type="button" class="btn btn-ghost btn-block btn-sm update-sidebar-btn">
-          <span id="sidebar-version-text">Versão 2.0.0 • Novidades</span>
-          <span id="sidebar-update-dot" class="update-dot hidden"></span>
-        </button>
-        <button id="btn-toggle-theme" class="btn btn-ghost btn-block">Tema Claro (Platina/Grafite)</button>
         <button id="btn-profile-settings" class="btn btn-ghost btn-block">Configurações do Perfil</button>
       </div>
     </aside>
@@ -134,17 +130,42 @@
         </div>
       </div>
 
+      <!-- Experience & Improvements Feedback Banner (available to all users) -->
+      <div id="feedback-banner" class="update-banner feedback-banner hidden">
+        <div class="row gap-sm align-center wrap">
+          <span class="badge">Sua Opinião</span>
+          <div>
+            <strong>Como está sendo sua experiência no Legacy?</strong>
+            <div class="muted" style="font-size:0.83rem;">Avalie o app e envie sugestões de melhorias para as próximas versões.</div>
+          </div>
+        </div>
+        <div class="row gap-xs wrap">
+          <button type="button" id="btn-feedback-banner-open" class="btn btn-primary btn-sm">Avaliar &amp; Sugerir</button>
+          <button type="button" id="btn-feedback-banner-dismiss" class="btn btn-ghost btn-sm">Depois</button>
+        </div>
+      </div>
+
       <!-- VIEW: DASHBOARD -->
       <section id="view-dashboard" class="view active">
         <header class="view-header">
           <div>
             <h1 id="dash-greeting">Olá!</h1>
-            <p id="dash-subtitle" class="muted">Seu resumo de estudos de hoje com base nos seus cursos importados.</p>
+            <p id="dash-subtitle" class="muted"></p>
           </div>
           <div class="header-actions wrap">
-            <button id="btn-dash-telegram" class="btn btn-ghost">Importar do Telegram</button>
-            <button id="btn-dash-generate" class="btn btn-secondary">Gerar Cronograma</button>
-            <button id="btn-dash-ask-agent" class="btn btn-primary">Falar com Agente</button>
+            <button id="btn-dash-updates" type="button" class="btn btn-warning btn-sm dash-top-btn hidden">
+              <span class="update-dot"></span>
+              <span id="dash-update-text">Atualizar</span>
+            </button>
+            <button id="btn-dash-feedback" type="button" class="btn btn-ghost btn-sm dash-top-btn">
+              <svg class="icon-svg-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              <span>Avaliar</span>
+              <span id="dash-feedback-dot" class="feedback-dot hidden"></span>
+            </button>
+            <button id="btn-dash-theme" type="button" class="btn btn-secondary btn-sm dash-top-btn">
+              <span id="dash-theme-icon" class="dash-theme-icon"></span>
+              <span id="dash-theme-label">Modo Claro</span>
+            </button>
           </div>
         </header>
 
@@ -1176,8 +1197,8 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/js/app.js?v=20261221m"></script>
-  <script src="/static/js/extras.js?v=20261221m"></script>
-  <script src="/static/js/hub.js?v=20261221m"></script>
+  <script src="/static/js/app.js?v=20261222f"></script>
+  <script src="/static/js/extras.js?v=20261222f"></script>
+  <script src="/static/js/hub.js?v=20261222f"></script>
 </body>
 </html>
