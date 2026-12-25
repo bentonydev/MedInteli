@@ -1139,7 +1139,9 @@ def test_update_checker_semver_and_endpoint(client: TestClient, monkeypatch):
 
         def json(self):
             return {
-                "version": "2.2.0",
+                "version": "9.9.0",
+                "mandatory": True,
+                "min_required_version": "9.9.0",
                 "released_at": "2026-12-30",
                 "highlights": [
                     "Novo modo de revisão rápida",
@@ -1159,7 +1161,8 @@ def test_update_checker_semver_and_endpoint(client: TestClient, monkeypatch):
     data = resp.json()
     assert data["checked_online"] is True
     assert data["update_available"] is True
-    assert data["latest_version"] == "2.2.0"
+    assert data["mandatory_update"] is True
+    assert data["latest_version"] == "9.9.0"
     assert data["released_at"] == "2026-12-30"
     assert "Novo modo de revisão rápida" in data["remote_highlights"]
     assert data["repo_url"] == "https://github.com/bentonydev/MedInteli"

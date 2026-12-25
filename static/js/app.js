@@ -3946,6 +3946,24 @@ async function init() {
   applyTheme(savedTheme);
   playLegacyEntryIntro();
 
+  // Check for mandatory update BEFORE entering the platform (Profile Gate / Questionnaire / Dashboard)
+  try {
+    const updInfo = await api("/api/system/updates");
+    if (updInfo && updInfo.update_available && updInfo.mandatory_update) {
+      if (window._legacyIntroPromise) {
+        try { await window._legacyIntroPromise; } catch {}
+      }
+      document.getElementById("profile-gate")?.classList.add("hidden");
+      document.getElementById("app-shell")?.classList.add("hidden");
+      if (typeof window.showMandatoryUpdateGate === "function") {
+        window.showMandatoryUpdateGate(updInfo);
+      }
+      return;
+    }
+  } catch {
+    // Offline or transient error -> allow normal local usage
+  }
+
   const savedProfileId = localStorage.getItem("medinteli_profile_id");
   const profiles = await api("/api/profiles");
   state.profiles = profiles;

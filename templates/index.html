@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Legacy — Plataforma Inteligente de Estudos</title>
   <link rel="icon" type="image/png" href="/static/img/favicon-legacy.png?v=20261221h" />
-  <link rel="stylesheet" href="/static/css/style.css?v=20261224f" />
+  <link rel="stylesheet" href="/static/css/style.css?v=20261224g" />
   <!-- PDF.js for on-demand range-loading of large PDFs -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
 </head>
@@ -21,6 +21,34 @@
       <div class="legacy-intro-title"><span>Leg</span><span class="brand-accent">acy</span></div>
       <div class="legacy-intro-line"></div>
       <div class="legacy-intro-sub">Plataforma Inteligente de Estudos • Alta Performance</div>
+    </div>
+  </div>
+
+  <!-- Mandatory Update Blocking Gate (shown BEFORE entering the app when remote version requires update) -->
+  <div id="mandatory-update-gate" class="mandatory-update-gate hidden" role="dialog" aria-modal="true" aria-labelledby="mand-upd-title">
+    <div class="mandatory-update-card card">
+      <div class="row align-center gap-sm" style="margin-bottom:12px;">
+        <div class="brand-logo-wrap">
+          <img src="/static/img/logo-legacy.png?v=20261221h" alt="Legacy" class="brand-logo-img" />
+          <svg class="legacy-star-spark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.5 14.6 9.4 22.5 12l-7.9 2.6L12 22.5l-2.6-7.9L1.5 12l7.9-2.6Z"/></svg>
+        </div>
+        <div>
+          <span id="mand-upd-badge" class="badge badge-warning">Atualização Obrigatória</span>
+          <h2 id="mand-upd-title" style="margin:4px 0 0;font-size:1.25rem;">Atualize o Legacy para continuar</h2>
+        </div>
+      </div>
+      <p id="mand-upd-desc" class="muted" style="margin:0 0 12px;font-size:0.9rem;">
+        Uma nova versão obrigatória está disponível. Seus dados locais (cursos, progresso, anotações, livros e sessão do Telegram) são 100% preservados durante a atualização.
+      </p>
+      <div id="mand-upd-highlights" class="card" style="padding:12px 14px;margin-bottom:14px;max-height:190px;overflow:auto;"></div>
+      <div id="mand-upd-tutorial" class="card" style="padding:12px 14px;margin-bottom:14px;"></div>
+      <div class="row space-between align-center wrap gap-sm">
+        <a id="mand-upd-repo-link" href="https://github.com/bentonydev/MedInteli" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">Abrir GitHub</a>
+        <div class="row gap-xs wrap">
+          <button type="button" id="btn-mand-upd-copy" class="btn btn-secondary btn-sm">Copiar Comando</button>
+          <button type="button" id="btn-mand-upd-recheck" class="btn btn-primary btn-sm">Já atualizei — Verificar</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1555,9 +1583,9 @@
     <small id="pomo-dock-task" class="muted block" style="font-size:0.72rem;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></small>
   </div>
 
-  <script src="/static/js/app.js?v=20261224f"></script>
+  <script src="/static/js/app.js?v=20261224g"></script>
   <script src="/static/js/extras.js?v=20261224k"></script>
-  <script src="/static/js/hub.js?v=20261224d"></script>
+  <script src="/static/js/hub.js?v=20261224e"></script>
   <script src="/static/js/study_suite.js?v=20261224h"></script>
 </body>
 </html>

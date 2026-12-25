@@ -1,15 +1,19 @@
 {
-  "version": "2.1.0",
-  "released_at": "2026-12-23",
+  "version": "3.0.0",
+  "mandatory": true,
+  "min_required_version": "3.0.0",
+  "released_at": "2026-12-24",
   "repo": "bentonydev/MedInteli",
   "branch": "main",
   "highlights": [
-    "Sistema de XP 100% automático (acesso diário, conclusão de metas criadas, hábitos, aulas, questões e simulados — sem XP manual por tempo de estudo)",
-    "Gráfico de Streak responsivo na tela inicial (14 dias em barras + grade de 28 dias) ao lado da frase diária de filósofos e sociólogos com mini retrato offline",
-    "Novo formulário nativo de Experiência & Melhorias integrado ao visual do Legacy",
-    "Topo do dashboard mais limpo com botões de Avaliar, Modo Claro/Noturno e botão Atualizar exibido apenas quando houver nova versão disponível",
-    "Banco de Questões com 71.369 questões oficiais pré-carregadas na abertura, resoluções pedagógicas com cálculos passo a passo e exportação de listas em PDF"
+    "Legacy 3.0 — Pegasus: animação de entrada cromada, micro-animações do Pégaso e questionário inicial exibido apenas uma vez",
+    "Atualização obrigatória integrada antes da entrada no app para manter todos os alunos sempre na versão mais recente",
+    "Nova Biblioteca (PDF e EPUB) com leitor em página inteira sem scroll, escrita inline, marca-texto, caneta, borracha, atalho Ctrl+Z e acervo compartilhado via GitHub Releases",
+    "Nova aba Métodos (Pomodoro integrado com dock flutuante + Técnica Feynman) e Ciclos de Estudo em blocos de 1h + Cronograma Geral com revisão pós-data",
+    "Revisão reformulada com 'Banco de questões - erros' contínuo estilo Anki (Errei/Difícil/Médio/Fácil com avanço automático) e flashcards a partir das lacunas pós-aula",
+    "Simulados organizados em 4 nichos (ENEM, Concurso, Vestibular, Militar) com gerenciamento e edição completa, além de Listas de Exercícios em PDF e inclusão de Editais de concursos",
+    "Banco de Questões ampliado para 73.744 questões oficiais com limpeza completa de símbolos e logo minimalista nos PDFs gerados"
   ],
   "feedback_webhook_url": "https://script.google.com/macros/s/AKfycbzuH2KVeLcGRMrim51974doxbtcrluJtjtZcXcAsUJDUUKxx_yx3VN_88VL-x27Pu1U/exec",
-  "question_bank_total": 71369
+  "question_bank_total": 73744
 }

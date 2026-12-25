@@ -4321,6 +4321,30 @@ html[data-theme="light"] .legacy-intro-star {
   animation: legacyIntroSubIn 0.52s 0.56s ease-out forwards;
 }
 
+/* Mandatory Update Gate (blocks entry before Profile Gate / Dashboard) */
+.mandatory-update-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 3500;
+  background: radial-gradient(circle at 50% 28%, rgba(24, 24, 31, 0.96), rgba(8, 7, 8, 0.99));
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  overflow-y: auto;
+}
+html[data-theme="light"] .mandatory-update-gate {
+  background: radial-gradient(circle at 50% 28%, rgba(244, 244, 246, 0.97), rgba(232, 232, 238, 0.99));
+}
+.mandatory-update-card {
+  width: min(640px, 100%);
+  padding: 22px 24px;
+  border: 1px solid var(--accent-border);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);
+  animation: legacyModalPop 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 /* Respect OS accessibility preference */
 @media (prefers-reduced-motion: reduce) {
   .legacy-intro-splash { display: none !important; }

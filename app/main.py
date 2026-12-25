@@ -207,11 +207,17 @@ async def api_check_updates(force: bool = Query(default=False)) -> dict[str, Any
     current_ver = str(local.get("version") or "1.5.0")
     latest_ver = str((remote or {}).get("version") or current_ver)
     update_available = _parse_semver(latest_ver) > _parse_semver(current_ver)
+    min_req_ver = str((remote or {}).get("min_required_version") or "").strip()
+    below_min = bool(min_req_ver and _parse_semver(current_ver) < _parse_semver(min_req_ver))
+    mandatory_flag = bool((remote or {}).get("mandatory", False))
+    mandatory_update = bool(update_available and (mandatory_flag or below_min))
 
     result = {
         "current_version": current_ver,
         "latest_version": latest_ver,
         "update_available": update_available,
+        "mandatory_update": mandatory_update,
+        "min_required_version": min_req_ver,
         "released_at": (remote or local).get("released_at", ""),
         "local_highlights": local.get("highlights") or [],
         "remote_highlights": (remote or {}).get("highlights") or local.get("highlights") or [],

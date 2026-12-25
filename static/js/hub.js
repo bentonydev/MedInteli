@@ -2219,10 +2219,86 @@ function renderUpdateIndicators() {
   banner.classList.add("hidden");
 }
 
+function showMandatoryUpdateGate(info) {
+  const gate = document.getElementById("mandatory-update-gate");
+  if (!gate || !info) return;
+  const badge = document.getElementById("mand-upd-badge");
+  const title = document.getElementById("mand-upd-title");
+  const hlBox = document.getElementById("mand-upd-highlights");
+  const tutBox = document.getElementById("mand-upd-tutorial");
+  const repoLink = document.getElementById("mand-upd-repo-link");
+  const copyBtn = document.getElementById("btn-mand-upd-copy");
+  const recheckBtn = document.getElementById("btn-mand-upd-recheck");
+
+  const curVer = info.current_version || "2.1.0";
+  const latVer = info.latest_version || curVer;
+  const branch = info.branch || "main";
+  const updateCmd = `git pull origin ${branch} && pip install -r requirements.txt`;
+
+  if (badge) badge.textContent = `Atualização Obrigatória • v${curVer} → v${latVer}`;
+  if (title) title.textContent = `Legacy v${latVer} disponível — atualize para entrar`;
+  if (repoLink && info.repo_url) repoLink.href = info.repo_url;
+
+  const hls = (info.remote_highlights || []).length
+    ? info.remote_highlights
+    : ["Melhorias importantes de desempenho, estabilidade e novos recursos do Legacy."];
+  if (hlBox) {
+    hlBox.innerHTML = `
+      <strong style="font-size:0.86rem;display:block;margin-bottom:6px;">Principais novidades da v${escapeHtml(latVer)}:</strong>
+      <ul style="margin:0;padding-left:18px;font-size:0.84rem;line-height:1.55;">
+        ${hls.map((h) => `<li style="margin-bottom:4px;">${escapeHtml(h)}</li>`).join("")}
+      </ul>
+    `;
+  }
+  if (tutBox) {
+    tutBox.innerHTML = `
+      <strong style="font-size:0.86rem;display:block;margin-bottom:6px;">Como atualizar em 3 passos (sem perder seus dados):</strong>
+      <ol style="margin:0 0 8px;padding-left:18px;font-size:0.83rem;line-height:1.55;">
+        <li>Feche o servidor atual (<code>Ctrl + C</code> no terminal do <code>python run.py</code>).</li>
+        <li>Na pasta do Legacy, execute o comando abaixo:</li>
+        <li>Inicie novamente com <code>python run.py</code> e recarregue esta página.</li>
+      </ol>
+      <code style="display:block;padding:8px 10px;border-radius:8px;background:var(--bg-surface);border:1px solid var(--border);font-size:0.8rem;overflow-x:auto;">${escapeHtml(updateCmd)}</code>
+    `;
+  }
+
+  if (copyBtn) {
+    copyBtn.onclick = () => copyTextSafe(updateCmd, "Comando de atualização copiado!");
+  }
+  if (recheckBtn) {
+    recheckBtn.onclick = async () => {
+      recheckBtn.disabled = true;
+      recheckBtn.textContent = "Verificando...";
+      try {
+        const fresh = await api("/api/system/updates?force=true");
+        if (!fresh.update_available || !fresh.mandatory_update) {
+          window.location.reload();
+          return;
+        }
+        toast(`Ainda na v${fresh.current_version}. Rode o comando de atualização e reinicie o python run.py.`, true);
+      } catch {
+        toast("Não foi possível verificar agora.", true);
+      } finally {
+        recheckBtn.disabled = false;
+        recheckBtn.textContent = "Já atualizei — Verificar";
+      }
+    };
+  }
+
+  document.getElementById("profile-gate")?.classList.add("hidden");
+  document.getElementById("app-shell")?.classList.add("hidden");
+  gate.classList.remove("hidden");
+}
+window.showMandatoryUpdateGate = showMandatoryUpdateGate;
+
 async function checkAppUpdates(force = false) {
   try {
     const info = await api(`/api/system/updates${force ? "?force=true" : ""}`);
     updateState.info = info;
+    if (info && info.update_available && info.mandatory_update) {
+      showMandatoryUpdateGate(info);
+      return info;
+    }
     renderUpdateIndicators();
     return info;
   } catch {
