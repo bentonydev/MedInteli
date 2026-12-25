@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import unicodedata
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -1225,9 +1226,9 @@ SUBJECT_TAXONOMY: dict[str, list[tuple[str, list[tuple[str, tuple[str, ...]]]]]]
     ],
     "Química": [
         ("Química Geral e Inorgânica", [
-            ("Atomística e Tabela Periódica", ("atomo", "atomos", "eletron", "eletrons", "proton", "neutron", "eletronegatividade", "tabela periodica", "isotopo", "distribuicao eletronica", "numero atomico")),
-            ("Ligações e Polaridade", ("ligacao ionica", "ligacao covalente", "ligacao metalica", "polaridade", "forcas intermoleculares", "ligacao de hidrogenio", "geometria molecular")),
-            ("Funções Inorgânicas e Reações", ("acido", "acidos", "hidroxido", "oxido", "neutralizacao", "nox", "oxirreducao", "reacao quimica", "balanceamento")),
+            ("Atomística e Tabela Periódica", ("atomo", "atomos", "atomistica", "estrutura atomica", "eletron", "eletrons", "proton", "neutron", "eletronegatividade", "tabela periodica", "isotopo", "distribuicao eletronica", "numero atomico", "moleculas", "modelos atomicos")),
+            ("Ligações e Polaridade", ("ligacao ionica", "ligacao covalente", "ligacao metalica", "ligacoes quimicas", "polaridade", "forcas intermoleculares", "ligacao de hidrogenio", "geometria molecular")),
+            ("Funções Inorgânicas e Reações", ("acido", "acidos", "hidroxido", "oxido", "funcoes inorganicas", "quimica inorganica", "neutralizacao", "nox", "oxirreducao", "reacao quimica", "balanceamento")),
         ]),
         ("Físico-Química", [
             ("Estequiometria e Mol", ("estequiometria", "estequiometrica", "mols", "massa molar", "rendimento da reacao", "reagente limitante", "avogadro", "cntp")),
@@ -1268,13 +1269,13 @@ SUBJECT_TAXONOMY: dict[str, list[tuple[str, list[tuple[str, tuple[str, ...]]]]]]
     ],
     "Matemática": [
         ("Aritmética e Matemática Básica", [
-            ("Porcentagem, Razão e Proporção", ("porcentagem", "razao e proporcao", "regra de tres", "juros compostos", "juros simples", "desconto", "lucro", "proporcional")),
-            ("Divisibilidade e Conjuntos", ("mmc", "mdc", "numero primo", "divisor", "divisores", "diagrama de venn", "fracao", "subconjunto")),
+            ("Porcentagem, Razão e Proporção", ("porcentagem", "razao e proporcao", "razoes e proporcoes", "regra de tres", "juros compostos", "juros simples", "desconto", "lucro", "proporcional", "calendario", "aritmetica")),
+            ("Divisibilidade e Conjuntos", ("mmc", "mdc", "numero primo", "divisor", "divisores", "multiplos", "diagrama de venn", "fracao", "fracoes", "radiciacao", "potenciacao", "subconjunto", "subconjuntos", "conjuntos", "teoria dos conjuntos", "cardinalidade", "intervalos reais", "logica", "proposicao", "proposicoes", "silogismo", "tabela verdade", "dizima")),
         ]),
         ("Álgebra e Funções", [
-            ("Funções (1º, 2º Grau, Exp. e Log.)", ("funcao", "funcoes", "parabola", "vertice", "exponencial", "logaritmo", "logaritmica", "inequacao", "equacao do segundo grau", "dominio da funcao")),
-            ("Progressões (PA e PG)", ("progressao aritmetica", "progressao geometrica", "termo geral", "sequencia numerica")),
-            ("Matrizes, Sistemas e Polinômios", ("matriz", "matrizes", "determinante", "sistema linear", "polinomio", "numero complexo", "numeros complexos")),
+            ("Funções (1º, 2º Grau, Exp. e Log.)", ("funcao", "funcoes", "parabola", "vertice", "exponencial", "exponenciais", "logaritmo", "logaritmos", "logaritmica", "inequacao", "inequacoes", "equacao do primeiro grau", "equacao do segundo grau", "equacao do 1", "equacao do 2", "desigualdades", "produtos notaveis", "dominio da funcao", "algebra")),
+            ("Progressões (PA e PG)", ("progressao aritmetica", "progressao geometrica", "progressoes", "pa", "pg", "termo geral", "sequencia numerica", "sequencias", "soma dos termos", "soma de termos")),
+            ("Matrizes, Sistemas e Polinômios", ("matriz", "matrizes", "determinante", "sistema linear", "sistemas de equacoes", "polinomio", "polinomios", "numero complexo", "numeros complexos")),
         ]),
         ("Geometria", [
             ("Geometria Plana", ("triangulo", "triangulos", "quadrado", "circunferencia", "circulo", "poligono", "pitagoras", "perimetro", "semelhanca de triangulos", "angulo", "angulos", "retangulo", "trapezio")),
@@ -1328,6 +1329,104 @@ def _kw_matches(kw: str, padded_norm: str, token_set: set[str]) -> bool:
     if " " not in kw:
         return kw in token_set
     return f" {kw} " in padded_norm
+
+
+def canonicalize_topic_subtopic(
+    subject: str,
+    topic: str = "",
+    subtopic: str = "",
+    statement: str = "",
+    options: dict[str, str] | None = None,
+) -> tuple[str, str]:
+    """
+    Maps any fragmented or AI-invented (topic, subtopic) into the clean canonical
+    SUBJECT_TAXONOMY pair for `subject`, preserving exact canonical pairs untouched.
+    """
+    tax_list = SUBJECT_TAXONOMY.get(subject)
+    if not tax_list:
+        return (topic or "Geral").strip(), (subtopic or "").strip()
+
+    t_clean = str(topic or "").strip()
+    s_clean = str(subtopic or "").strip()
+    t_norm = db._normalize_text(t_clean)
+    s_norm = db._normalize_text(s_clean)
+
+    # 1) Already an exact canonical (topic, subtopic) pair -> return with exact canonical casing!
+    for canon_t, sub_list in tax_list:
+        if db._normalize_text(canon_t) == t_norm:
+            for canon_s, _kws in sub_list:
+                if db._normalize_text(canon_s) == s_norm:
+                    return canon_t, canon_s
+
+    # 2) Score against SUBJECT_TAXONOMY[subject], giving extra weight to topic/subtopic hints
+    opts_blob = " ".join(str(v) for v in (options or {}).values()) if options else ""
+    hint_norm = db._normalize_text(f"{t_clean} {s_clean}")
+    hint_padded = f" {hint_norm} "
+    hint_tokens = set(hint_norm.split())
+
+    body_norm = db._normalize_text(f"{statement[:1500]} {opts_blob[:500]}")
+    body_padded = f" {body_norm} "
+    body_tokens = set(body_norm.split())
+
+    best_t, best_s = tax_list[0][0], (tax_list[0][1][0][0] if tax_list[0][1] else "")
+    best_score = -1
+    for canon_t, sub_list in tax_list:
+        ct_norm = db._normalize_text(canon_t)
+        base_t_bonus = 4 if (ct_norm and (ct_norm in hint_norm or (t_norm and t_norm in ct_norm))) else 0
+        for canon_s, kws in sub_list:
+            score = base_t_bonus
+            cs_norm = db._normalize_text(canon_s)
+            if cs_norm and s_norm and (cs_norm in hint_norm or s_norm in cs_norm):
+                score += 6
+            for kw in kws:
+                if _kw_matches(kw, hint_padded, hint_tokens):
+                    score += 6 if " " in kw else 4
+                if _kw_matches(kw, body_padded, body_tokens):
+                    score += 2 if " " in kw else 1
+            if score > best_score:
+                best_score = score
+                best_t = canon_t
+                best_s = canon_s
+    return best_t, best_s
+
+
+def normalize_all_questions_taxonomy() -> dict[str, int]:
+    """Reclassifies all non-canonical/fragmented question topics & subtopics in SQLite into clean SUBJECT_TAXONOMY pairs."""
+    canonical_pairs: dict[str, set[tuple[str, str]]] = {}
+    for subj, tax_list in SUBJECT_TAXONOMY.items():
+        pairs: set[tuple[str, str]] = set()
+        for canon_t, sub_list in tax_list:
+            for canon_s, _ in sub_list:
+                pairs.add((canon_t, canon_s))
+        canonical_pairs[subj] = pairs
+
+    updated = 0
+    checked = 0
+    with db.get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, subject, topic, subtopic, statement, options_json FROM questions"
+        ).fetchall()
+        checked = len(rows)
+        updates: list[tuple[str, str, int]] = []
+        for r in rows:
+            subj = str(r["subject"] or "")
+            t_cur = str(r["topic"] or "")
+            s_cur = str(r["subtopic"] or "")
+            if subj in canonical_pairs and (t_cur, s_cur) in canonical_pairs[subj]:
+                continue
+            try:
+                opts = json.loads(r["options_json"] or "{}") if r["options_json"] else {}
+            except Exception:
+                opts = {}
+            new_t, new_s = canonicalize_topic_subtopic(
+                subj, t_cur, s_cur, str(r["statement"] or ""), opts if isinstance(opts, dict) else {}
+            )
+            if new_t != t_cur or new_s != s_cur:
+                updates.append((new_t, new_s, int(r["id"])))
+        if updates:
+            conn.executemany("UPDATE questions SET topic = ?, subtopic = ? WHERE id = ?", updates)
+            updated = len(updates)
+    return {"checked": checked, "updated": updated}
 
 
 def _classify_subject_topic_subtopic(
@@ -1868,6 +1967,97 @@ def _pdf_safe_text(text: str, unicode_ready: bool, font_cmap: set[int] | None = 
     return s.encode("latin-1", errors="replace").decode("latin-1")
 
 
+QUESTION_IMAGES_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets" / "question_images"
+QUESTION_IMAGES_CACHE_DIR = db.BASE_DIR / "data" / "question_images"
+
+
+def _detect_image_mime(raw: bytes) -> str:
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    if raw[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return "image/png"
+
+
+def resolve_question_image_bytes(image_url: str, timeout: float = 12.0) -> tuple[bytes, str] | None:
+    """
+    Resolves a question's image_url to (image_bytes, mime_type) using bundled assets or persistent local cache:
+    - /api/question-images/local/<filename> -> assets/question_images/<filename> (100% offline)
+    - /api/question-images/bsvaz/<row_idx>  -> cached from bsvaz/banco-de-questoes (com_imagem)
+    - /api/question-images/unesp/<filename> -> cached from lubashima/UNESP-University_Entrance_Exam-PTBR
+    """
+    url = str(image_url or "").strip()
+    if not url:
+        return None
+
+    m_local = re.match(r"^/api/question-images/local/([A-Za-z0-9._-]+)$", url)
+    if m_local:
+        fp = QUESTION_IMAGES_ASSETS_DIR / Path(m_local.group(1)).name
+        if fp.exists() and fp.is_file():
+            raw = fp.read_bytes()
+            return raw, _detect_image_mime(raw)
+        return None
+
+    m_bsvaz = re.match(r"^/api/question-images/bsvaz/(\d+)$", url)
+    if m_bsvaz:
+        row_idx = int(m_bsvaz.group(1))
+        if row_idx < 0 or row_idx > 200000:
+            return None
+        QUESTION_IMAGES_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        cache_fp = QUESTION_IMAGES_CACHE_DIR / f"bsvaz_{row_idx}.img"
+        if cache_fp.exists() and cache_fp.stat().st_size > 200:
+            raw = cache_fp.read_bytes()
+            return raw, _detect_image_mime(raw)
+        try:
+            with httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": "LegacyStudyApp/3.0"}) as client:
+                meta_url = (
+                    "https://datasets-server.huggingface.co/rows"
+                    f"?dataset=bsvaz/banco-de-questoes&config=com_imagem&split=train&offset={row_idx}&length=1"
+                )
+                r = client.get(meta_url)
+                if r.status_code != 200:
+                    return None
+                rows = (r.json() or {}).get("rows") or []
+                if not rows:
+                    return None
+                img_obj = (rows[0].get("row") or {}).get("imagem")
+                src_url = img_obj.get("src") if isinstance(img_obj, dict) else None
+                if not src_url:
+                    return None
+                r_img = client.get(src_url)
+                if r_img.status_code != 200 or len(r_img.content) < 200:
+                    return None
+                cache_fp.write_bytes(r_img.content)
+                return r_img.content, _detect_image_mime(r_img.content)
+        except Exception:
+            return None
+
+    m_unesp = re.match(r"^/api/question-images/unesp/([A-Za-z0-9._-]+)$", url)
+    if m_unesp:
+        fname = Path(m_unesp.group(1)).name
+        QUESTION_IMAGES_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        cache_fp = QUESTION_IMAGES_CACHE_DIR / f"unesp_{fname}"
+        if cache_fp.exists() and cache_fp.stat().st_size > 200:
+            raw = cache_fp.read_bytes()
+            return raw, _detect_image_mime(raw)
+        try:
+            remote = f"https://huggingface.co/datasets/lubashima/UNESP-University_Entrance_Exam-PTBR/resolve/main/images/{fname}"
+            with httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": "LegacyStudyApp/3.0"}) as client:
+                r_img = client.get(remote)
+                if r_img.status_code != 200 or len(r_img.content) < 200:
+                    return None
+                cache_fp.write_bytes(r_img.content)
+                return r_img.content, _detect_image_mime(r_img.content)
+        except Exception:
+            return None
+
+    return None
+
+
 def generate_questions_pdf_bytes(
     title: str,
     questions: list[dict[str, Any]],
@@ -1896,12 +2086,12 @@ def generate_questions_pdf_bytes(
 
     class _LegacyPDF(FPDF):
         def header(self) -> None:
-            # Subtle diagonal watermark on every page
+            # Subtle diagonal watermark on every page (sized so it NEVER clips at page borders)
             with self.rotation(32, self.w / 2, self.h / 2):
-                self.set_font(font_name, "B", 34)
-                self.set_text_color(232, 232, 236)
-                self.set_xy(0, self.h / 2 - 12)
-                self.cell(self.w, 16, "LEGACY  •  BANCO DE QUESTOES" if not unicode_ready else "LEGACY  •  BANCO DE QUESTÕES", align="C")
+                self.set_font(font_name, "B", 24)
+                self.set_text_color(238, 238, 242)
+                self.set_xy(0, self.h / 2 - 10)
+                self.cell(self.w, 14, "LEGACY  •  BANCO DE QUESTOES" if not unicode_ready else "LEGACY  •  BANCO DE QUESTÕES", align="C")
             self.set_text_color(20, 20, 24)
             self.set_xy(self.l_margin, 14)
 
@@ -1954,34 +2144,157 @@ def generate_questions_pdf_bytes(
     pdf.set_y(divider_y + 5.0)
 
     for idx, q in enumerate(questions, start=1):
+        raw_stmt = db.sanitize_question_text(q.get("statement", ""))
+        raw_opts = {k: db.sanitize_question_text(v) for k, v in (q.get("options") or {}).items()}
+        stmt_clean, opts_clean = db._extract_embedded_options(raw_stmt, raw_opts)
+        opts_clean = db.repair_merged_options(opts_clean)
+        placeholder_opts = db.is_placeholder_options(opts_clean)
+        q_img_url = str(q.get("image_url") or "").strip()
+        prefer_img = bool(q.get("prefer_image_render") or q_img_url.startswith("/api/question-images/bsvaz/"))
+
+        def _choice_letters() -> list[str]:
+            exam_up = str(q.get("exam_name") or "").strip().upper()
+            four_opt_exams = {"AFA", "UNICAMP", "EPCAR", "EEAR", "UECE", "UERJ", "UNB", "UFMG"}
+            if placeholder_opts and exam_up in four_opt_exams:
+                return ["A", "B", "C", "D"]
+            keys = sorted(opts_clean.keys()) if opts_clean else ["A", "B", "C", "D", "E"]
+            return keys
+
+        # Resolve image BEFORE drawing header so we know its exact height and NEVER orphan a header at page bottom!
+        resolved_img = resolve_question_image_bytes(q_img_url, timeout=8.0) if q_img_url else None
+        prepared_img: tuple[io.BytesIO, float, float] | None = None
+        if resolved_img:
+            try:
+                from PIL import Image as _PILImage
+
+                raw_img_bytes, _mime = resolved_img
+                with _PILImage.open(io.BytesIO(raw_img_bytes)) as pil_im:
+                    rgb_im = pil_im.convert("RGB")
+                    iw, ih = rgb_im.size
+                    png_buf = io.BytesIO()
+                    rgb_im.save(png_buf, format="PNG")
+                    png_buf.seek(0)
+                max_w_mm = min(170.0, pdf.epw - 2.0) if prefer_img else min(142.0, pdf.epw - 6.0)
+                max_h_mm = 152.0 if prefer_img else 96.0
+                aspect = (ih / iw) if iw > 0 else 0.6
+                draw_w = max_w_mm
+                draw_h = draw_w * aspect
+                if draw_h > max_h_mm:
+                    draw_h = max_h_mm
+                    draw_w = draw_h / aspect
+                prepared_img = (png_buf, draw_w, draw_h)
+            except Exception:
+                prepared_img = None
+
+        code_txt = str(q.get("code") or q.get("id") or "").strip()
+        header_h = 10.6 if code_txt else 7.2
+        needed_h = (header_h + 2.4 + prepared_img[2] + 12.0) if (prefer_img and prepared_img) else 46.0
+        if pdf.get_y() + needed_h > (pdf.h - 18.0):
+            pdf.add_page()
+
         diff_txt = diff_labels.get(str(q.get("difficulty", "")).lower(), str(q.get("difficulty", "")))
-        ed_txt = f" • {q['exam_edition']}" if q.get("exam_edition") else ""
-        meta = (
-            f"QUESTÃO {idx:02d} • {q.get('exam_name', 'ENEM')} ({q.get('exam_year', '')}){ed_txt} "
-            f"• {q.get('subject', '')} • Nível {diff_txt} • Cód. {q.get('code') or q.get('id')}"
-        )
-        pdf.set_x(pdf.l_margin)
-        pdf.set_font(font_name, "B", 9)
-        pdf.set_text_color(45, 45, 58)
-        pdf.multi_cell(pdf.epw, 5, _safe(meta), new_x="LMARGIN", new_y="NEXT")
-        pdf.ln(1)
+        ed_display = q.get("exam_edition_display")
+        if ed_display is None:
+            ed_display = db.format_exam_edition(q.get("exam_edition"))
+        ed_txt = f" • {ed_display}" if ed_display else ""
+        exam_label = f"{q.get('exam_name', 'ENEM')} ({q.get('exam_year', '')}){ed_txt}"
+        subj_label = str(q.get("subject") or "").strip()
+        meta_left = f"QUESTÃO {idx:02d}  •  {exam_label}"
+        if subj_label:
+            meta_left += f"  •  {subj_label}"
+        if diff_txt:
+            meta_left += f"  •  {diff_txt}"
 
-        stmt_clean = db.sanitize_question_text(q.get("statement", ""))
-        pdf.set_font(font_name, "", 10)
-        pdf.set_text_color(20, 20, 24)
-        pdf.multi_cell(pdf.epw, 5.2, _safe(stmt_clean), new_x="LMARGIN", new_y="NEXT")
-        pdf.ln(1.5)
-
-        for letter, opt_text in sorted((q.get("options") or {}).items()):
-            opt_clean = db.sanitize_question_text(opt_text)
-            pdf.set_font(font_name, "", 9.5)
-            pdf.multi_cell(pdf.epw, 4.9, _safe(f"  {letter.lower()}) {opt_clean}"), new_x="LMARGIN", new_y="NEXT")
-
-        pdf.ln(2.5)
-        pdf.set_draw_color(210, 210, 218)
+        # Clean editorial question header strip with subtle left accent bar
+        box_y = pdf.get_y()
+        pdf.set_fill_color(244, 245, 248)
+        pdf.set_draw_color(224, 226, 234)
         pdf.set_line_width(0.2)
-        pdf.line(16, pdf.get_y(), pdf.w - 16, pdf.get_y())
-        pdf.ln(3.5)
+        pdf.rect(pdf.l_margin, box_y, pdf.epw, header_h, style="DF")
+        pdf.set_fill_color(30, 32, 40)
+        pdf.rect(pdf.l_margin, box_y, 1.3, header_h, style="F")
+
+        pdf.set_xy(pdf.l_margin + 3.4, box_y + 1.3)
+        pdf.set_font(font_name, "B", 8.8)
+        pdf.set_text_color(24, 24, 30)
+        pdf.cell(pdf.epw - 5.0, 4.4, _safe(meta_left[:112]), new_x="LMARGIN", new_y="NEXT")
+        if code_txt:
+            pdf.set_x(pdf.l_margin + 3.4)
+            pdf.set_font(font_name, "", 7.3)
+            pdf.set_text_color(110, 112, 126)
+            pdf.cell(pdf.epw - 5.0, 3.6, _safe(f"Cód. {code_txt[:64]}"), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_y(box_y + header_h + 2.4)
+
+        def _draw_prepared_image() -> bool:
+            if not prepared_img:
+                return False
+            png_buf, draw_w, draw_h = prepared_img
+            if pdf.get_y() + draw_h + 4.0 > (pdf.h - 18.0):
+                pdf.add_page()
+            img_x = pdf.l_margin + (pdf.epw - draw_w) / 2.0
+            img_y = pdf.get_y()
+            pdf.image(png_buf, x=img_x, y=img_y, w=draw_w, h=draw_h)
+            pdf.set_draw_color(220, 222, 230)
+            pdf.set_line_width(0.2)
+            pdf.rect(img_x - 0.6, img_y - 0.6, draw_w + 1.2, draw_h + 1.2)
+            pdf.set_y(img_y + draw_h + 3.2)
+            return True
+
+        # When we have a complete official PDF crop (bsvaz), render the crisp image cleanly without duplicating OCR text!
+        if prefer_img and _draw_prepared_image():
+            letters = _choice_letters()
+            pdf.set_x(pdf.l_margin + 2.0)
+            pdf.set_font(font_name, "B", 8.8)
+            pdf.set_text_color(65, 68, 82)
+            strip_txt = "Marque:   " + "      ".join(f"(   ) {lt.upper()}" for lt in letters)
+            pdf.cell(pdf.epw - 2.0, 5.2, _safe(strip_txt), new_x="LMARGIN", new_y="NEXT")
+        else:
+            # Render statement paragraphs with clean editorial spacing
+            pdf.set_font(font_name, "", 9.7)
+            pdf.set_text_color(22, 22, 28)
+            paragraphs = [p.strip() for p in re.split(r"\n{2,}", stmt_clean) if p.strip()]
+            if not paragraphs and stmt_clean:
+                paragraphs = [stmt_clean]
+            for p_idx, para in enumerate(paragraphs):
+                pdf.set_x(pdf.l_margin)
+                pdf.multi_cell(pdf.epw, 5.0, _safe(para), new_x="LMARGIN", new_y="NEXT")
+                if p_idx < len(paragraphs) - 1:
+                    pdf.ln(1.4)
+            pdf.ln(1.6)
+
+            if prepared_img:
+                _draw_prepared_image()
+
+            # Render options with hanging indent (or compact choice strip if figure-only placeholders)
+            if placeholder_opts:
+                letters = _choice_letters()
+                pdf.set_x(pdf.l_margin + 2.0)
+                pdf.set_font(font_name, "B", 8.8)
+                pdf.set_text_color(65, 68, 82)
+                strip_txt = "Marque:   " + "      ".join(f"(   ) {lt.upper()}" for lt in letters)
+                pdf.cell(pdf.epw - 2.0, 5.2, _safe(strip_txt), new_x="LMARGIN", new_y="NEXT")
+            else:
+                opt_indent = 8.5
+                for letter, opt_text in sorted(opts_clean.items()):
+                    if pdf.get_y() > (pdf.h - 20):
+                        pdf.add_page()
+                    row_y = pdf.get_y()
+                    pdf.set_xy(pdf.l_margin + 1.5, row_y)
+                    pdf.set_font(font_name, "B", 9.2)
+                    pdf.set_text_color(32, 34, 44)
+                    pdf.cell(opt_indent - 1.5, 4.8, _safe(f"{letter.upper()})"))
+                    pdf.set_xy(pdf.l_margin + opt_indent, row_y)
+                    pdf.set_font(font_name, "", 9.3)
+                    pdf.set_text_color(26, 26, 32)
+                    pdf.multi_cell(pdf.epw - opt_indent, 4.8, _safe(opt_text), new_x="LMARGIN", new_y="NEXT")
+                    pdf.ln(0.8)
+
+        pdf.ln(2.8)
+        if idx < len(questions):
+            pdf.set_draw_color(222, 224, 232)
+            pdf.set_line_width(0.2)
+            pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
+            pdf.ln(3.8)
 
     if include_answers and questions:
         pdf.add_page()
@@ -1994,26 +2307,30 @@ def generate_questions_pdf_bytes(
         pdf.set_font(font_name, "B", 13)
         pdf.set_text_color(17, 17, 21)
         pdf.cell(pdf.epw - (10.0 if logo_bytes else 0.0), 8, _safe("Gabarito Oficial & Resolução"), new_x="LMARGIN", new_y="NEXT")
-        pdf.set_y(max(pdf.get_y(), gab_y + 9.0) + 1.5)
+        pdf.set_y(max(pdf.get_y(), gab_y + 9.0) + 2.0)
 
         # Compact answer-key grid (5 columns)
         col_w = pdf.epw / 5.0
-        pdf.set_font(font_name, "B", 9.5)
+        pdf.set_font(font_name, "B", 9.2)
         for i, q in enumerate(questions):
             label = f"Q{i + 1:02d}: {str(q.get('correct_option', 'A')).upper()}"
-            pdf.set_draw_color(195, 195, 205)
-            pdf.cell(col_w - 1.5, 7, _safe(label), border=1, align="C")
+            pdf.set_fill_color(246, 247, 250)
+            pdf.set_draw_color(205, 208, 218)
+            pdf.set_text_color(24, 24, 30)
+            pdf.cell(col_w - 1.5, 7, _safe(label), border=1, align="C", fill=True)
             if (i + 1) % 5 == 0:
-                pdf.ln(8)
+                pdf.ln(8.2)
             else:
                 pdf.cell(1.5, 7, "")
         if len(questions) % 5 != 0:
-            pdf.ln(9)
+            pdf.ln(9.2)
         else:
-            pdf.ln(3)
+            pdf.ln(3.5)
 
         # Detailed resolutions ONLY (NO Bizu!)
         for idx, q in enumerate(questions, start=1):
+            if pdf.get_y() > (pdf.h - 32):
+                pdf.add_page()
             corr = str(q.get("correct_option", "A")).upper()
             res_text = db.sanitize_question_text((q.get("detailed_solution") or "").strip())
             if not res_text:
@@ -2029,21 +2346,22 @@ def generate_questions_pdf_bytes(
                 )
                 res_text = db.sanitize_question_text(res_text)
             pdf.set_x(pdf.l_margin)
-            pdf.set_font(font_name, "B", 9.5)
-            pdf.set_text_color(28, 28, 36)
+            pdf.set_font(font_name, "B", 9.3)
+            pdf.set_text_color(24, 24, 32)
             pdf.multi_cell(
                 pdf.epw,
-                5,
+                5.0,
                 _safe(
-                    f"Questão {idx:02d} — Gabarito: {corr} ({q.get('exam_name', '')} {q.get('exam_year', '')})",
+                    f"Questão {idx:02d} — Gabarito: {corr}  •  {q.get('exam_name', '')} ({q.get('exam_year', '')})",
                 ),
                 new_x="LMARGIN",
                 new_y="NEXT",
             )
-            pdf.set_font(font_name, "", 9)
-            pdf.set_text_color(45, 45, 55)
-            pdf.multi_cell(pdf.epw, 4.7, _safe(res_text), new_x="LMARGIN", new_y="NEXT")
-            pdf.ln(2.5)
+            pdf.set_x(pdf.l_margin + 2.0)
+            pdf.set_font(font_name, "", 8.9)
+            pdf.set_text_color(48, 50, 62)
+            pdf.multi_cell(pdf.epw - 2.0, 4.7, _safe(res_text), new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(2.8)
 
     out = pdf.output()
     return bytes(out)

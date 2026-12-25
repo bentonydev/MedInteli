@@ -379,6 +379,20 @@ function scheduleQbLiveCount() {
             : `Filtro atual: <strong>${count.toLocaleString("pt-BR")} questão(ões)</strong> encontrada(s) de ${totalAll}`;
         qbState.liveCountText = summary.innerHTML;
       }
+      const quickFb = document.getElementById("qb-quick-search-feedback");
+      if (quickFb) {
+        const txt = (qbState.filters.search || "").trim();
+        if (!txt) {
+          quickFb.style.display = "none";
+          quickFb.innerHTML = "";
+        } else {
+          quickFb.style.display = "block";
+          quickFb.innerHTML =
+            count > 0
+              ? `<span style="color:var(--success,#4ade80);font-weight:600;">${count.toLocaleString("pt-BR")} questão(ões) encontrada(s)</span> com esse texto — clique em <strong>Buscar</strong> para abrir.`
+              : `<span style="color:var(--warning,#fbbf24);font-weight:600;">Nenhuma questão encontrada</span> com esse trecho no acervo atual. Tente menos palavras-chave ou verifique se essa prova/ano já foi importada.`;
+        }
+      }
     } catch {
       // Non-blocking
     }
@@ -509,6 +523,33 @@ async function fetchAndShowQbSolver(keepIndex = false) {
   const errBadge = document.getElementById("qb-err-count");
   if (errBadge) errBadge.textContent = String(qbState.facets.error_notebook_count || 0);
 
+  // Never open the empty solver/timer screen when 0 questions matched!
+  if (!qbState.items.length) {
+    stopQbTimer();
+    const quickFb = document.getElementById("qb-quick-search-feedback");
+    if (quickFb && (f.search || "").trim()) {
+      quickFb.style.display = "block";
+      quickFb.innerHTML = `<span style="color:var(--warning,#fbbf24);font-weight:600;">Nenhuma questão encontrada</span> com esse trecho no acervo atual. Tente menos palavras-chave ou verifique se essa prova/ano já foi importada.`;
+    }
+    const summary = document.getElementById("qb-filter-summary");
+    if (summary) {
+      const totalAll = Number(qbState.facets?.total || 0).toLocaleString("pt-BR");
+      summary.innerHTML = `Filtro atual: <strong>0 questões encontradas</strong> de ${totalAll}`;
+      qbState.liveCountText = summary.innerHTML;
+    }
+    if (f.only_errors) {
+      toast("Nenhuma questão no seu Caderno de Erros no momento.");
+    } else if (f.list_id) {
+      toast("Essa lista ainda não possui questões.", true);
+    } else {
+      toast("Nenhuma questão encontrada para esses filtros. Ajuste a busca para continuar.", true);
+    }
+    if (qbState.inSolver) {
+      showQbScreen("filters");
+    }
+    return;
+  }
+
   // Active filter tags summary
   const tagsEl = document.getElementById("qb-active-filter-tags");
   if (tagsEl) {
@@ -527,6 +568,7 @@ async function fetchAndShowQbSolver(keepIndex = false) {
     if (f.exam_year) tags.push(String(f.exam_year));
     if (f.difficulty) tags.push({ facil: "Fácil", medio: "Médio", dificil: "Difícil" }[f.difficulty] || f.difficulty);
     if (f.code) tags.push(`Cód: ${f.code}`);
+    if (f.search) tags.push(`Texto: "${f.search.length > 36 ? f.search.slice(0, 36) + "…" : f.search}"`);
     tags.push(`${Number(qbState.total).toLocaleString("pt-BR")} encontrada(s)`);
     tagsEl.innerHTML = tags.map((t) => `<span class="badge">${escapeHtml(t)}</span>`).join("");
   }
@@ -569,6 +611,13 @@ function clearQbFilters() {
   qbState.offset = 0;
   const codeInp = document.getElementById("qb-input-code");
   if (codeInp) codeInp.value = "";
+  const searchInp = document.getElementById("qb-filter-search");
+  if (searchInp) searchInp.value = "";
+  const quickFb = document.getElementById("qb-quick-search-feedback");
+  if (quickFb) {
+    quickFb.style.display = "none";
+    quickFb.innerHTML = "";
+  }
   renderQbFilterPanel();
 }
 
@@ -691,7 +740,7 @@ function renderCurrentQuestion() {
        </div>`
     : q.image_url
       ? `<div class="qb-image-wrap">
-           <img src="${escapeHtml(q.image_url)}" alt="Figura da questão" class="qb-img" />
+           <img src="${escapeHtml(q.image_url)}" alt="Figura / gráfico da questão" class="qb-img" id="qb-main-img" loading="eager" onerror="this.closest('.qb-image-wrap')?.remove();" />
            <button type="button" class="btn btn-xs btn-secondary qb-zoom-btn" id="btn-qb-zoom-img">Ampliar Imagem</button>
          </div>`
       : "";
@@ -715,8 +764,15 @@ function renderCurrentQuestion() {
       </div>
     </div>
 
-    <div class="qb-statement">${escapeHtml(q.statement)}</div>
-    ${imgBlock}
+    ${
+      q.prefer_image_render && q.image_url
+        ? `${imgBlock}
+           <details style="margin:6px 0 12px;">
+             <summary class="muted" style="cursor:pointer;font-size:0.8rem;">Ver texto extraído (OCR)</summary>
+             <div class="qb-statement" style="margin-top:8px;opacity:0.85;font-size:0.86rem;">${escapeHtml(q.statement)}</div>
+           </details>`
+        : `<div class="qb-statement">${escapeHtml(q.statement)}</div>${imgBlock}`
+    }
 
     <div class="qb-options-list" id="qb-options-list">
       ${optsEntries
@@ -769,12 +825,14 @@ function renderCurrentQuestion() {
     toast(`Código ${q.code || `MI-${q.id}`} copiado!`);
   });
 
-  document.getElementById("btn-qb-zoom-img")?.addEventListener("click", () => {
+  const openZoom = () => {
     const content = q.image_svg
       ? `<div style="background:#fff;padding:18px;border-radius:12px;">${q.image_svg}</div>`
-      : `<img src="${escapeHtml(q.image_url)}" style="width:100%;border-radius:10px;background:#fff;" />`;
+      : `<img src="${escapeHtml(q.image_url)}" style="width:100%;border-radius:10px;background:#fff;padding:8px;" />`;
     openModal(`Imagem Ampliada — ${q.exam_name} (${q.exam_year})`, content, true);
-  });
+  };
+  document.getElementById("btn-qb-zoom-img")?.addEventListener("click", openZoom);
+  document.getElementById("qb-main-img")?.addEventListener("click", openZoom);
 
   card.querySelectorAll("[data-opt-pick]").forEach((btn) =>
     btn.addEventListener("click", () => {
@@ -1092,15 +1150,93 @@ function openExportPdfModal(override = {}) {
         Incluir folha final com Gabarito Oficial &amp; Resolução detalhada
       </label>
 
+      <div id="exp-pdf-progress-box" class="card" style="display:none;padding:12px 14px;background:rgba(255,255,255,0.03);border:1px solid var(--border-strong);">
+        <div class="row between align-center gap-sm" style="margin-bottom:6px;">
+          <strong id="exp-pdf-status-text" style="font-size:0.86rem;">Preparando questões filtradas...</strong>
+          <span id="exp-pdf-timer" class="badge" style="font-variant-numeric:tabular-nums;">00:00</span>
+        </div>
+        <div style="height:6px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;margin-bottom:6px;">
+          <div id="exp-pdf-progress-bar" style="height:100%;width:12%;border-radius:999px;background:linear-gradient(90deg,#e4e4e7,#ffffff);transition:width 0.35s ease;"></div>
+        </div>
+        <div id="exp-pdf-eta-text" class="muted" style="font-size:0.78rem;">Aguarde alguns segundos — mantendo formatação limpa de prova.</div>
+      </div>
+
       <div class="form-actions wrap">
-        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="button" id="btn-exp-cancel" class="btn btn-ghost">Cancelar</button>
         <button type="button" id="btn-exp-print-browser" class="btn btn-secondary">Imprimir pelo Navegador</button>
-        <button type="button" id="btn-exp-download-pdf" class="btn btn-primary">Baixar Arquivo .PDF</button>
+        <button type="button" id="btn-exp-download-pdf" class="btn btn-primary">Baixar Arquivo .PDF (Recomendado)</button>
       </div>
     </div>
     `,
     true
   );
+
+  let activeAbortCtrl = null;
+  let activeTimerId = null;
+
+  const stopExportProgress = () => {
+    if (activeTimerId) {
+      clearInterval(activeTimerId);
+      activeTimerId = null;
+    }
+  };
+
+  const startExportProgress = (qty, modeLabel) => {
+    stopExportProgress();
+    const box = document.getElementById("exp-pdf-progress-box");
+    const statusEl = document.getElementById("exp-pdf-status-text");
+    const timerEl = document.getElementById("exp-pdf-timer");
+    const barEl = document.getElementById("exp-pdf-progress-bar");
+    const etaEl = document.getElementById("exp-pdf-eta-text");
+    if (box) box.style.display = "block";
+
+    const estLow = Math.max(1, Math.round(qty * 0.04));
+    const estHigh = Math.max(2, Math.round(qty * 0.14) + 2);
+    if (etaEl) {
+      etaEl.textContent = `Estimativa para ${qty} questão(ões): ~${estLow}s a ${estHigh}s • Você pode cancelar a qualquer momento.`;
+    }
+
+    const stages = modeLabel === "pdf"
+      ? [
+          { sec: 0, pct: 18, msg: `Selecionando e higienizando ${qty} questão(ões)...` },
+          { sec: 1, pct: 45, msg: "Organizando enunciados, alternativas e cabeçalhos..." },
+          { sec: 3, pct: 72, msg: "Renderizando páginas A4 e folha de gabarito oficial..." },
+          { sec: 7, pct: 88, msg: "Finalizando arquivo PDF (listas grandes levam alguns segundos)..." },
+        ]
+      : [
+          { sec: 0, pct: 25, msg: `Carregando ${qty} questão(ões) formatadas...` },
+          { sec: 1, pct: 68, msg: "Montando caderno de impressão limpo..." },
+        ];
+
+    const startedAt = Date.now();
+    const updateTick = () => {
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      const mm = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
+      const ss = String(elapsedSec % 60).padStart(2, "0");
+      if (timerEl) timerEl.textContent = `${mm}:${ss}`;
+      let curStage = stages[0];
+      for (const st of stages) {
+        if (elapsedSec >= st.sec) curStage = st;
+      }
+      if (statusEl) statusEl.textContent = curStage.msg;
+      if (barEl) {
+        const smoothPct = Math.min(94, curStage.pct + Math.min(10, elapsedSec));
+        barEl.style.width = `${smoothPct}%`;
+      }
+    };
+    updateTick();
+    activeTimerId = setInterval(updateTick, 500);
+    return startedAt;
+  };
+
+  document.getElementById("btn-exp-cancel")?.addEventListener("click", () => {
+    if (activeAbortCtrl) {
+      activeAbortCtrl.abort();
+      activeAbortCtrl = null;
+    }
+    stopExportProgress();
+    closeModal();
+  });
 
   document.querySelectorAll("[data-exp-qty]").forEach((b) =>
     b.addEventListener("click", () => {
@@ -1111,13 +1247,18 @@ function openExportPdfModal(override = {}) {
 
   document.getElementById("btn-exp-download-pdf")?.addEventListener("click", async () => {
     const btn = document.getElementById("btn-exp-download-pdf");
+    const printBtn = document.getElementById("btn-exp-print-browser");
     const qty = Math.max(1, Math.min(200, Number(document.getElementById("exp-pdf-qty")?.value) || 20));
     const title = (document.getElementById("exp-pdf-title")?.value || defaultTitle).trim();
     const random_order = document.getElementById("exp-pdf-order")?.value === "random";
     const include_answers = Boolean(document.getElementById("exp-pdf-answers")?.checked);
 
     btn.disabled = true;
+    if (printBtn) printBtn.disabled = true;
     btn.textContent = "Gerando PDF...";
+    activeAbortCtrl = new AbortController();
+    const startedAt = startExportProgress(qty, "pdf");
+
     try {
       const body = {
         ...buildQbExportPayload(override),
@@ -1130,6 +1271,7 @@ function openExportPdfModal(override = {}) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: activeAbortCtrl.signal,
       });
       if (!resp.ok) {
         let msg = `Erro HTTP ${resp.status}`;
@@ -1139,6 +1281,11 @@ function openExportPdfModal(override = {}) {
         } catch {}
         throw new Error(msg);
       }
+      const statusEl = document.getElementById("exp-pdf-status-text");
+      const barEl = document.getElementById("exp-pdf-progress-bar");
+      if (statusEl) statusEl.textContent = "Baixando PDF finalizado...";
+      if (barEl) barEl.style.width = "100%";
+
       const blob = await resp.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -1149,24 +1296,39 @@ function openExportPdfModal(override = {}) {
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
+      const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1).replace(".", ",");
+      stopExportProgress();
+      activeAbortCtrl = null;
       closeModal();
-      toast(`PDF salvo com até ${qty} questão(ões)!`);
+      toast(`PDF pronto em ${elapsedSec}s (até ${qty} questão(ões))!`);
     } catch (err) {
-      toast(err.message, true);
+      stopExportProgress();
+      activeAbortCtrl = null;
+      if (err?.name !== "AbortError") {
+        toast(err.message || "Falha ao gerar PDF.", true);
+      } else {
+        toast("Geração de PDF cancelada.");
+      }
       btn.disabled = false;
+      if (printBtn) printBtn.disabled = false;
       btn.textContent = "Baixar Arquivo .PDF";
+      const box = document.getElementById("exp-pdf-progress-box");
+      if (box) box.style.display = "none";
     }
   });
 
   document.getElementById("btn-exp-print-browser")?.addEventListener("click", async () => {
     const btn = document.getElementById("btn-exp-print-browser");
+    const pdfBtn = document.getElementById("btn-exp-download-pdf");
     const qty = Math.max(1, Math.min(200, Number(document.getElementById("exp-pdf-qty")?.value) || 20));
     const title = (document.getElementById("exp-pdf-title")?.value || defaultTitle).trim();
     const random_order = document.getElementById("exp-pdf-order")?.value === "random";
     const include_answers = Boolean(document.getElementById("exp-pdf-answers")?.checked);
 
     btn.disabled = true;
+    if (pdfBtn) pdfBtn.disabled = true;
     btn.textContent = "Preparando...";
+    const startedAt = startExportProgress(qty, "print");
     try {
       const p = buildQbExportPayload(override);
       const qs = new URLSearchParams();
@@ -1189,20 +1351,36 @@ function openExportPdfModal(override = {}) {
 
       const data = await api(`/api/profiles/${state.profile.id}/questions?${qs.toString()}`);
       const items = data.items || [];
+      stopExportProgress();
       if (!items.length) {
         toast("Nenhuma questão encontrada com os filtros escolhidos.", true);
         btn.disabled = false;
+        if (pdfBtn) pdfBtn.disabled = false;
         btn.textContent = "Imprimir pelo Navegador";
+        const box = document.getElementById("exp-pdf-progress-box");
+        if (box) box.style.display = "none";
         return;
       }
+      const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1).replace(".", ",");
       closeModal();
       openCleanPrintWindow(title, items, include_answers);
+      toast(`Caderno de impressão pronto em ${elapsedSec}s (${items.length} questões).`);
     } catch (err) {
+      stopExportProgress();
       toast(err.message, true);
       btn.disabled = false;
+      if (pdfBtn) pdfBtn.disabled = false;
       btn.textContent = "Imprimir pelo Navegador";
+      const box = document.getElementById("exp-pdf-progress-box");
+      if (box) box.style.display = "none";
     }
   });
+}
+
+function _isPlaceholderOptionsJs(opts) {
+  const vals = Object.values(opts || {}).map((v) => String(v || "").trim()).filter(Boolean);
+  if (!vals.length) return true;
+  return vals.every((v) => /^alternativa\s+[a-e]\.?$/i.test(v));
 }
 
 // Print current filtered list with Legacy Watermark (no author/date, Gabarito + Resolução only)
@@ -1212,40 +1390,126 @@ function openCleanPrintWindow(listTitle, items, includeAnswers = true) {
     return;
   }
   const diffLabel = { facil: "Fácil", medio: "Médio", dificil: "Difícil" };
+  const origin = window.location.origin;
+
+  const absImgUrl = (u) => {
+    const s = String(u || "").trim();
+    if (!s) return "";
+    if (/^https?:\/\//i.test(s) || s.startsWith("data:")) return s;
+    return `${origin}${s.startsWith("/") ? s : `/${s}`}`;
+  };
+
+  const renderChoiceStrip = (q) => {
+    const opts = q.options || {};
+    const isPh = q.options_are_placeholders ?? _isPlaceholderOptionsJs(opts);
+    const examUp = String(q.exam_name || "").trim().toUpperCase();
+    const fourOptExams = new Set(["AFA", "UNICAMP", "EPCAR", "EEAR", "UECE", "UERJ", "UNB", "UFMG"]);
+    const entries = Object.entries(opts).sort((a, b) => a[0].localeCompare(b[0]));
+    const letters =
+      isPh && fourOptExams.has(examUp)
+        ? ["A", "B", "C", "D"]
+        : entries.length
+          ? entries.map(([l]) => l.toUpperCase())
+          : ["A", "B", "C", "D", "E"];
+    return `<div class="q-opt-strip"><span class="q-strip-lbl">Marque:</span>${letters.map((l) => `<span class="q-bubble">( &nbsp; ) ${escapeHtml(l)}</span>`).join("")}</div>`;
+  };
+
+  const renderOptionsHtml = (q) => {
+    const opts = q.options || {};
+    const isPh = q.options_are_placeholders ?? _isPlaceholderOptionsJs(opts);
+    if (isPh) return renderChoiceStrip(q);
+    return Object.entries(opts)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(
+        ([l, t]) =>
+          `<div class="q-opt"><span class="q-opt-letter">${escapeHtml(l.toUpperCase())})</span><span class="q-opt-text">${escapeHtml(t)}</span></div>`
+      )
+      .join("");
+  };
+
+  const renderParagraphsHtml = (stmt) =>
+    String(stmt || "")
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => `<p class="q-para">${escapeHtml(p).replace(/\n/g, "<br/>")}</p>`)
+      .join("");
 
   const html = `<!DOCTYPE html>
   <html lang="pt-BR"><head><meta charset="UTF-8" /><title>Legacy — ${escapeHtml(listTitle)}</title>
   <style>
-    @page { margin: 18mm; }
-    body { font-family: Arial, sans-serif; color: #111115; line-height: 1.48; position: relative; }
+    @page { size: A4; margin: 14mm 14mm 15mm 14mm; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; color: #141418; line-height: 1.46; max-width: 790px; margin: 0 auto; padding: 12px 16px 36px; position: relative; font-size: 13.2px; }
+    .print-toolbar {
+      position: sticky; top: 0; z-index: 20; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+      background: #141418; color: #f4f4f6; padding: 10px 14px; border-radius: 10px; margin-bottom: 16px;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.16);
+    }
+    .print-toolbar button {
+      border: 1px solid rgba(255,255,255,0.22); background: #ffffff; color: #111115; font-weight: 700;
+      padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 12.5px;
+    }
+    .print-toolbar button.ghost { background: transparent; color: #e4e4e7; }
+    .print-img-status { font-size: 12px; color: #d4d4d8; }
+    @media print {
+      body { max-width: none; padding: 0; }
+      .print-toolbar { display: none !important; }
+    }
     .watermark {
-      position: fixed; top: 42%; left: 50%; transform: translate(-50%, -50%) rotate(-32deg);
-      font-size: 56px; font-weight: 900; color: rgba(24, 24, 27, 0.08);
+      position: fixed; top: 48%; left: 50%; transform: translate(-50%, -50%) rotate(-32deg);
+      font-size: 28px; font-weight: 800; color: rgba(24, 24, 27, 0.045);
       pointer-events: none; white-space: nowrap; z-index: 0; letter-spacing: 3px;
     }
-    .header { border-bottom: 1.5px solid #18181b; padding-bottom: 10px; margin-bottom: 18px; display:flex; justify-content:space-between; align-items:center; gap: 14px; }
-    .header-brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
-    .brand-mark { width: 34px; height: 34px; border-radius: 7px; object-fit: cover; flex-shrink: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .brand-eyebrow { font-size: 9px; font-weight: 700; letter-spacing: 0.14em; color: #71717a; text-transform: uppercase; margin-bottom: 2px; }
-    .header-title { margin: 0; font-size: 18px; font-weight: 700; color: #111115; line-height: 1.2; }
-    .header-count { font-size: 12px; color: #52525b; white-space: nowrap; }
-    .q-block { page-break-inside: avoid; margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px dashed #c5c5d2; position: relative; z-index: 1; }
-    .q-meta { font-size: 12px; font-weight: 700; color: #27272a; margin-bottom: 6px; }
-    .q-stmt { margin-bottom: 10px; white-space: pre-wrap; }
-    .q-img { max-width: 420px; margin: 10px 0; }
-    .q-opt { margin: 4px 0; font-size: 14px; }
-    .gab-section { page-break-before: always; margin-top: 24px; position: relative; z-index: 1; }
-    .gab-header { display: flex; align-items: center; gap: 9px; margin-bottom: 14px; }
+    .header { border-bottom: 1.6px solid #18181b; padding-bottom: 8px; margin-bottom: 16px; display:flex; justify-content:space-between; align-items:center; gap: 14px; position: relative; z-index: 1; }
+    .header-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand-mark { width: 30px; height: 30px; border-radius: 6px; object-fit: cover; flex-shrink: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .brand-eyebrow { font-size: 8.5px; font-weight: 700; letter-spacing: 0.14em; color: #71717a; text-transform: uppercase; margin-bottom: 1px; }
+    .header-title { margin: 0; font-size: 16.5px; font-weight: 700; color: #111115; line-height: 1.2; }
+    .header-count { font-size: 11.5px; color: #52525b; white-space: nowrap; font-weight: 600; }
+    .q-block { margin-bottom: 16px; padding-bottom: 13px; border-bottom: 1px solid #e4e5ec; position: relative; z-index: 1; }
+    .q-block:last-child { border-bottom: none; }
+    .q-head {
+      background: #f4f5f8; border: 1px solid #e2e4ec; border-left: 3.5px solid #1e2028;
+      border-radius: 4px; padding: 5px 9px; margin-bottom: 8px;
+      display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap;
+      break-after: avoid; page-break-after: avoid;
+      -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    }
+    .q-meta { font-size: 11.5px; font-weight: 700; color: #18181b; }
+    .q-code { font-size: 10px; color: #71717a; font-family: ui-monospace, monospace; }
+    .q-stmt { margin-bottom: 8px; font-size: 13px; color: #18181b; }
+    .q-para { margin: 0 0 6px 0; }
+    .q-para:last-child { margin-bottom: 0; }
+    .q-img { max-width: 100%; max-height: 430px; width: auto; object-fit: contain; margin: 8px auto; display: block; border: 1px solid #e4e5ec; border-radius: 6px; padding: 4px; background: #fff; break-inside: avoid; page-break-inside: avoid; }
+    .q-img-full { max-width: 100%; max-height: 540px; width: auto; object-fit: contain; margin: 4px auto 8px; display: block; border: 1px solid #e4e5ec; border-radius: 6px; padding: 4px; background: #fff; break-inside: avoid; page-break-inside: avoid; }
+    .q-opt { display: flex; align-items: flex-start; gap: 7px; margin: 4px 0; font-size: 12.8px; }
+    .q-opt-letter { font-weight: 700; min-width: 22px; color: #18181b; flex-shrink: 0; }
+    .q-opt-text { flex: 1; }
+    .q-opt-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 6px; font-size: 12.2px; font-weight: 700; color: #3f3f46; }
+    .q-strip-lbl { font-weight: 600; color: #71717a; margin-right: 4px; }
+    .gab-section { page-break-before: always; margin-top: 18px; position: relative; z-index: 1; }
+    .gab-header { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; border-bottom: 1.4px solid #18181b; padding-bottom: 6px; }
     .gab-mark { width: 22px; height: 22px; border-radius: 5px; object-fit: cover; flex-shrink: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .gab-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 18px; }
-    .gab-item { border: 1px solid #c5c5d2; padding: 6px; border-radius: 6px; font-size: 13px; text-align:center; }
-    .res-item { page-break-inside: avoid; border: 1px solid #e2e2e8; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; font-size: 13px; }
+    .gab-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 14px; }
+    .gab-item { background: #f6f7fa; border: 1px solid #d4d6e0; padding: 5px; border-radius: 5px; font-size: 12px; text-align:center; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .res-item { break-inside: avoid; page-break-inside: avoid; border: 1px solid #e2e2e8; border-left: 3px solid #27272a; border-radius: 5px; padding: 8px 10px; margin-bottom: 8px; font-size: 12.2px; }
     .res-item strong { color: #18181b; }
   </style></head><body>
+    <div class="print-toolbar">
+      <div>
+        <div style="font-size:13px;"><strong>Legacy</strong> • ${escapeHtml(listTitle)} (${items.length} questões)</div>
+        <div id="print-img-status" class="print-img-status">Carregando imagens oficiais...</div>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button type="button" onclick="window.print()">Imprimir / Salvar PDF</button>
+        <button type="button" class="ghost" onclick="window.close()">Fechar</button>
+      </div>
+    </div>
     <div class="watermark">LEGACY • BANCO DE QUESTÕES</div>
     <div class="header">
       <div class="header-brand">
-        <img class="brand-mark" src="${escapeHtml(window.location.origin)}/static/img/logo-legacy.png" alt="Legacy" />
+        <img class="brand-mark" src="${escapeHtml(origin)}/static/img/logo-legacy.png" alt="Legacy" />
         <div>
           <div class="brand-eyebrow">Legacy</div>
           <h2 class="header-title">${escapeHtml(listTitle)}</h2>
@@ -1254,26 +1518,34 @@ function openCleanPrintWindow(listTitle, items, includeAnswers = true) {
       <span class="header-count">${items.length} questão(ões)</span>
     </div>
     ${items
-      .map(
-        (q, i) => `
+      .map((q, i) => {
+        const ed = (q.exam_edition_display !== undefined ? q.exam_edition_display : q.exam_edition) || "";
+        const fullImg = absImgUrl(q.image_url);
+        const useImageOnly = Boolean(q.prefer_image_render && fullImg);
+        return `
         <div class="q-block">
-          <div class="q-meta">QUESTÃO ${String(i + 1).padStart(2, "0")} • ${escapeHtml(q.exam_name)} (${q.exam_year})${q.exam_edition ? ` • ${escapeHtml(q.exam_edition)}` : ""} • ${escapeHtml(q.subject)} • Nível ${diffLabel[q.difficulty] || q.difficulty} • Cód. ${escapeHtml(q.code || q.id)}</div>
-          <div class="q-stmt">${escapeHtml(q.statement)}</div>
-          ${q.image_svg ? `<div class="q-img">${q.image_svg}</div>` : q.image_url ? `<img class="q-img" src="${escapeHtml(q.image_url)}" />` : ""}
-          ${Object.entries(q.options || {})
-            .sort((a, b) => a[0].localeCompare(b[0]))
-            .map(([l, t]) => `<div class="q-opt"><strong>${l.toLowerCase()})</strong> ${escapeHtml(t)}</div>`)
-            .join("")}
-        </div>`
-      )
+          <div class="q-head">
+            <span class="q-meta">QUESTÃO ${String(i + 1).padStart(2, "0")} • ${escapeHtml(q.exam_name)} (${q.exam_year})${ed ? ` • ${escapeHtml(ed)}` : ""} • ${escapeHtml(q.subject)} • ${diffLabel[q.difficulty] || q.difficulty}</span>
+            <span class="q-code">Cód. ${escapeHtml(q.code || q.id)}</span>
+          </div>
+          ${
+            useImageOnly
+              ? `<img class="q-img-full js-q-img" src="${escapeHtml(fullImg)}" alt="Questão ${i + 1}" onerror="this.remove();" />
+                 ${renderChoiceStrip(q)}`
+              : `<div class="q-stmt">${renderParagraphsHtml(q.statement)}</div>
+                 ${q.image_svg ? `<div class="q-img">${q.image_svg}</div>` : fullImg ? `<img class="q-img js-q-img" src="${escapeHtml(fullImg)}" alt="Figura da questão ${i + 1}" onerror="this.remove();" />` : ""}
+                 ${renderOptionsHtml(q)}`
+          }
+        </div>`;
+      })
       .join("")}
     ${
       includeAnswers
         ? `
         <div class="gab-section">
           <div class="gab-header">
-            <img class="gab-mark" src="${escapeHtml(window.location.origin)}/static/img/logo-legacy.png" alt="Legacy" />
-            <h3 style="margin:0;">Gabarito Oficial &amp; Resolução</h3>
+            <img class="gab-mark" src="${escapeHtml(origin)}/static/img/logo-legacy.png" alt="Legacy" />
+            <h3 style="margin:0;font-size:15px;">Gabarito Oficial &amp; Resolução</h3>
           </div>
           <div class="gab-grid">
             ${items.map((q, i) => `<div class="gab-item"><strong>Q${String(i + 1).padStart(2, "0")}</strong>: ${escapeHtml(q.correct_option)}</div>`).join("")}
@@ -1283,8 +1555,8 @@ function openCleanPrintWindow(listTitle, items, includeAnswers = true) {
               .map(
                 (q, i) => `
                 <div class="res-item">
-                  <strong>Questão ${String(i + 1).padStart(2, "0")} — Gabarito: ${escapeHtml(q.correct_option)}</strong>
-                  <div style="margin-top:4px;white-space:pre-wrap;">${escapeHtml(q.detailed_solution || `Gabarito oficial: alternativa ${q.correct_option}.`)}</div>
+                  <strong>Questão ${String(i + 1).padStart(2, "0")} — Gabarito: ${escapeHtml(q.correct_option)} • ${escapeHtml(q.exam_name)} (${q.exam_year})</strong>
+                  <div style="margin-top:3px;white-space:pre-wrap;">${escapeHtml(q.detailed_solution || `Gabarito oficial: alternativa ${q.correct_option}.`)}</div>
                 </div>`
               )
               .join("")}
@@ -1292,10 +1564,42 @@ function openCleanPrintWindow(listTitle, items, includeAnswers = true) {
         </div>`
         : ""
     }
-    <script>window.onload = () => window.print();</script>
+    <script>
+      (function() {
+        const imgs = Array.from(document.querySelectorAll("img"));
+        const statusEl = document.getElementById("print-img-status");
+        if (!imgs.length) {
+          if (statusEl) statusEl.textContent = "Pronto para imprimir.";
+          setTimeout(() => window.print(), 200);
+          return;
+        }
+        let done = 0;
+        const total = imgs.length;
+        let printed = false;
+        const finish = () => {
+          if (printed) return;
+          printed = true;
+          if (statusEl) statusEl.textContent = "Tudo carregado — pronto para imprimir! (Dica: desmarque 'Cabeçalhos e rodapés' na janela de impressão para remover data/URL)";
+          setTimeout(() => window.print(), 260);
+        };
+        const tick = () => {
+          done += 1;
+          if (statusEl) statusEl.textContent = "Carregando imagens oficiais (" + done + "/" + total + ")...";
+          if (done >= total) finish();
+        };
+        imgs.forEach((im) => {
+          if (im.complete) tick();
+          else {
+            im.addEventListener("load", tick, { once: true });
+            im.addEventListener("error", tick, { once: true });
+          }
+        });
+        setTimeout(finish, 14000);
+      })();
+    </script>
   </body></html>`;
 
-  const w = window.open("", "_blank", "width=900,height=720");
+  const w = window.open("", "_blank", "width=960,height=760");
   if (!w) {
     toast("Permita pop-ups no navegador para abrir a tela de impressão.", true);
     return;
@@ -3323,7 +3627,21 @@ function bindHubEvents() {
     e.preventDefault();
     const val = (document.getElementById("qb-input-code")?.value || "").trim();
     if (!val) return;
-    qbState.filters.code = val;
+    // Search across statement, alternatives, AND code seamlessly via FTS5 (accent-insensitive)
+    qbState.filters.code = "";
+    qbState.filters.search = val;
+    qbState.filters.only_errors = false;
+    qbState.filters.list_id = "";
+    qbState.offset = 0;
+    const mainSearch = document.getElementById("qb-filter-search");
+    if (mainSearch) mainSearch.value = val;
+    await fetchAndShowQbSolver(false);
+  });
+
+  document.getElementById("btn-qb-quick-text-search")?.addEventListener("click", async () => {
+    const val = (document.getElementById("qb-filter-search")?.value || "").trim();
+    qbState.filters.search = val;
+    qbState.filters.code = "";
     qbState.filters.only_errors = false;
     qbState.filters.list_id = "";
     qbState.offset = 0;
@@ -3575,7 +3893,7 @@ function _renderTgQbProgressEverywhere(st) {
     const dupEl = document.getElementById("tgqb-stat-dup");
     const foundEl = document.getElementById("tgqb-stat-found");
     if (addedEl) addedEl.textContent = `${st.questions_added || 0} novas adicionadas`;
-    if (enrEl) enrEl.textContent = `${st.questions_enriched || 0} incrementadas`;
+    if (enrEl) enrEl.textContent = `${st.questions_enriched || 0} incrementadas${st.images_added ? ` • ${st.images_added} imagens` : ""}`;
     if (dupEl) dupEl.textContent = `${st.duplicates_skipped || 0} já completas`;
     if (foundEl) foundEl.textContent = `${st.questions_found || 0} analisadas`;
 
@@ -3637,7 +3955,7 @@ function _renderTgQbProgressEverywhere(st) {
         <div style="height:100%;width:${Math.max(4, pct)}%;background:var(--accent);transition:width 0.3s ease;"></div>
       </div>
       <div class="muted" style="font-size:0.75rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-        +${st.questions_added || 0} novas • ${st.questions_enriched || 0} incr. • ${escapeHtml(st.current_pdf || st.message || "")}
+        +${st.questions_added || 0} novas • ${st.questions_enriched || 0} incr.${st.images_added ? ` • ${st.images_added} imgs` : ""} • ${escapeHtml(st.current_pdf || st.message || "")}
       </div>
       <div class="row gap-xs" style="justify-content:flex-end;">
         <button type="button" class="btn btn-xs btn-secondary" id="tgqb-pill-open">Abrir</button>

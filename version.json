@@ -10,10 +10,10 @@
     "Atualização obrigatória integrada antes da entrada no app para manter todos os alunos sempre na versão mais recente",
     "Nova Biblioteca (PDF e EPUB) com leitor em página inteira sem scroll, escrita inline, marca-texto, caneta, borracha, atalho Ctrl+Z e acervo compartilhado via GitHub Releases",
     "Nova aba Métodos (Pomodoro integrado com dock flutuante + Técnica Feynman) e Ciclos de Estudo em blocos de 1h + Cronograma Geral com revisão pós-data",
-    "Revisão reformulada com 'Banco de questões - erros' contínuo estilo Anki (Errei/Difícil/Médio/Fácil com avanço automático) e flashcards a partir das lacunas pós-aula",
+    "Banco de Questões com 77.885 questões oficiais pré-carregadas na abertura, resoluções pedagógicas com cálculos passo a passo e exportação de listas em PDF",
     "Simulados organizados em 4 nichos (ENEM, Concurso, Vestibular, Militar) com gerenciamento e edição completa, além de Listas de Exercícios em PDF e inclusão de Editais de concursos",
     "Banco de Questões ampliado para 73.744 questões oficiais com limpeza completa de símbolos e logo minimalista nos PDFs gerados"
   ],
   "feedback_webhook_url": "https://script.google.com/macros/s/AKfycbzuH2KVeLcGRMrim51974doxbtcrluJtjtZcXcAsUJDUUKxx_yx3VN_88VL-x27Pu1U/exec",
-  "question_bank_total": 73744
+  "question_bank_total": 96950
 }

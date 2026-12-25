@@ -2397,12 +2397,16 @@ html[data-theme="dark"] .badge-warning { color: #fde047; }
   gap: 8px;
 }
 .qb-svg-frame, .qb-img {
-  width: 100%;
-  max-width: 560px;
+  width: auto;
+  max-width: min(100%, 620px);
+  max-height: 480px;
+  object-fit: contain;
   border-radius: 10px;
   border: 1px solid var(--border);
   overflow: hidden;
-  background: #f8fafc;
+  background: #ffffff;
+  padding: 8px;
+  cursor: zoom-in;
 }
 .qb-options-list {
   display: flex;

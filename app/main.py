@@ -2601,6 +2601,22 @@ async def api_export_questions_pdf(
     )
 
 
+@app.get("/api/question-images/{source_type}/{item_key:path}")
+async def api_serve_question_image(source_type: str, item_key: str) -> Response:
+    if source_type not in ("local", "bsvaz", "unesp"):
+        raise HTTPException(status_code=404, detail="Fonte de imagem inválida.")
+    img_url = f"/api/question-images/{source_type}/{item_key}"
+    resolved = await asyncio.to_thread(questions_bank.resolve_question_image_bytes, img_url)
+    if not resolved:
+        raise HTTPException(status_code=404, detail="Imagem da questão não disponível.")
+    raw_bytes, mime = resolved
+    return Response(
+        content=raw_bytes,
+        media_type=mime,
+        headers={"Cache-Control": "public, max-age=31536000"},
+    )
+
+
 @app.post("/api/profiles/{profile_id}/questions", status_code=201)
 async def api_create_question(
     profile_id: int, payload: schemas.QuestionCreateRequest

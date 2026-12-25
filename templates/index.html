@@ -970,23 +970,36 @@
           <div class="row space-between align-center wrap gap-sm">
             <div class="segmented" id="qb-mode-toggle">
               <button type="button" class="seg-btn active" data-qb-mode="filters">Filtros de Questões</button>
-              <button type="button" class="seg-btn" data-qb-mode="code">Código da Questão</button>
+              <button type="button" class="seg-btn" data-qb-mode="code">Buscar por Código ou Texto</button>
             </div>
             <button type="button" id="btn-qb-clear-filters" class="btn btn-ghost btn-sm">Limpar filtros</button>
           </div>
 
-          <!-- Code Lookup Panel -->
+          <!-- Code & Exact Text Lookup Panel -->
           <div id="qb-code-panel" class="card hidden">
-            <h3 style="margin:0 0 6px;">Buscar por Código da Questão</h3>
-            <p class="muted" style="margin:0 0 12px;font-size:0.86rem;">Informe o código oficial da questão (ex.: <code>ENEM-INEP-2024</code>, <code>FUVEST-2023</code>, <code>ITA-2019</code>, <code>EN2024-F01</code>).</p>
+            <h3 style="margin:0 0 6px;">Buscar Questão Específica por Texto ou Código</h3>
+            <p class="muted" style="margin:0 0 12px;font-size:0.86rem;">Cole qualquer trecho do enunciado, de uma alternativa ou informe o código (ex.: <code>Aristóteles cladística</code>, <code>paixões da alma</code>, <code>ENEM-INEP-2024</code>). Ignora acentos e maiúsculas.</p>
             <form id="form-qb-code-search" class="row gap-sm wrap">
-              <input type="search" id="qb-input-code" class="input" style="flex:1;min-width:240px;" placeholder="Digite o código ou trecho do enunciado..." />
+              <input type="search" id="qb-input-code" class="input" style="flex:1;min-width:260px;" placeholder="Cole um trecho do texto da questão, alternativa ou código..." />
               <button type="submit" class="btn btn-primary">Buscar questão</button>
             </form>
           </div>
 
           <!-- Visual Filter Cards Grid -->
           <div id="qb-filters-panel" class="stack gap-md">
+            <!-- Prominent Direct Text Search Bar -->
+            <div class="card" style="padding:12px 14px;">
+              <label for="qb-filter-search" style="display:block;font-size:0.85rem;font-weight:700;margin-bottom:6px;">Buscar questão específica por texto</label>
+              <div class="row gap-sm wrap align-center">
+                <div class="lib-search-box" style="flex:1;min-width:240px;">
+                  <svg class="lib-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input type="search" id="qb-filter-search" class="input lib-search-input" placeholder="Cole ou digite palavras do enunciado, alternativa ou código (ignora acentos)..." />
+                </div>
+                <button type="button" id="btn-qb-quick-text-search" class="btn btn-primary btn-sm">Buscar</button>
+              </div>
+              <div id="qb-quick-search-feedback" class="muted" style="font-size:0.82rem;margin-top:6px;display:none;"></div>
+            </div>
+
             <div class="qb-panel-grid">
               <!-- Left Card: Disciplina -->
               <div class="card qb-filter-box">
@@ -1030,10 +1043,6 @@
                     <button type="button" class="qb-radio-pill" data-qb-diff="medio">Médio</button>
                     <button type="button" class="qb-radio-pill" data-qb-diff="dificil">Difícil</button>
                   </div>
-                </div>
-
-                <div>
-                  <input type="search" id="qb-filter-search" class="input input-sm" placeholder="Palavra-chave no enunciado (opcional)..." />
                 </div>
               </div>
             </div>
@@ -1585,7 +1594,7 @@
 
   <script src="/static/js/app.js?v=20261224g"></script>
   <script src="/static/js/extras.js?v=20261224k"></script>
-  <script src="/static/js/hub.js?v=20261224e"></script>
+  <script src="/static/js/hub.js?v=20261225a"></script>
   <script src="/static/js/study_suite.js?v=20261224h"></script>
 </body>
 </html>

@@ -18,14 +18,15 @@ from run import find_available_port
 
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from app import jira_service
+    from app import jira_service, library_service
 
     db_file = tmp_path / "test_estudos.db"
     monkeypatch.setenv("DB_PATH", str(db_file))
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    # Isolate private owner Jira/Sheets config so pytest NEVER posts to live Google Sheets/Jira!
+    # Isolate private owner Jira/Sheets config & live shared library catalog during unit tests
     monkeypatch.setattr(jira_service, "LOCAL_CONFIG_FILE", tmp_path / "jira_config.local.json")
     monkeypatch.setattr(jira_service, "VERSION_FILE", tmp_path / "version.json")
+    monkeypatch.setattr(library_service, "SHARED_LIBRARY_CATALOG_PATH", tmp_path / "empty_acervo_biblioteca.json")
     db.init_db()
     with TestClient(app) as c:
         yield c
@@ -2610,7 +2611,7 @@ def test_study_cycles_routine_review_gaps_flashcards_methods_and_library(
     b1 = up1.json()
     assert b1["section"] == "estudos"
     assert b1["category"] == "Física"
-    assert b1["series_name"] == "Topicos de Fisica"
+    assert b1["series_name"] == "Tópicos de Física"
     assert b1["chapter_number"] == 1.0
     assert b1["total_pages"] == 3
 
@@ -2619,7 +2620,7 @@ def test_study_cycles_routine_review_gaps_flashcards_methods_and_library(
         json={"local_path": str(pdf2_path), "author": "Helou Gualter"},
     )
     assert loc2.status_code == 201
-    assert loc2.json()["series_name"] == "Topicos de Fisica"
+    assert loc2.json()["series_name"] == "Tópicos de Física"
     assert loc2.json()["chapter_number"] == 2.0
 
     # Build a valid EPUB book (Leisure -> Clássicos / Machado de Assis)
@@ -3128,6 +3129,344 @@ def test_shared_library_catalog_sync_on_demand_download_and_owner_release_guard(
     t4, a4 = library_service.parse_title_author_from_filename("Construções Geométricas - Célio Pinto de Almeida.pdf")
     assert t4 == "Construções Geométricas"
     assert a4 == "Célio Pinto de Almeida"
+
+
+def test_question_bank_accent_insensitive_fts_text_and_option_search(client: TestClient) -> None:
+    """Tests fast FTS5 question lookup by accent-insensitive statement snippet, alternative text, and pasted punctuation."""
+    prof = client.post(
+        "/api/profiles",
+        json={"name": "Buscador Texto", "daily_goal_minutes": 60, "target_exam": "FUVEST"},
+    ).json()
+    pid = prof["id"]
+
+    db.insert_questions_bulk(
+        [
+            {
+                "code": "FTS-DEMO-01",
+                "exam_name": "FUVEST",
+                "exam_year": 2026,
+                "exam_category": "vestibular",
+                "difficulty": "facil",
+                "subject": "Filosofia",
+                "topic": "História da Filosofia",
+                "statement": "Aristóteles produziu aquela que é considerada a primeira classificação dos organismos vivos. A Escola Filogenética (cladística) analisa características compartilhadas.",
+                "options": {
+                    "A": "Busca ancestrais comuns por cladística.",
+                    "B": "Desconsidera convergência adaptativa entre linhagens.",
+                    "C": "Abandona princípios biológicos.",
+                    "D": "Propõe evolução linear.",
+                    "E": "Exclui parentesco.",
+                },
+                "correct_option": "A",
+            }
+        ]
+    )
+
+    # 1) Search WITHOUT accents & with non-adjacent words
+    r1 = client.get(f"/api/profiles/{pid}/questions?search=aristoteles+cladistica").json()
+    assert r1["total"] == 1
+    assert r1["items"][0]["code"] == "FTS-DEMO-01"
+
+    # 2) Search text inside an ALTERNATIVE (options_json) without accents
+    r2 = client.get(f"/api/profiles/{pid}/questions?search=convergencia+adaptativa").json()
+    assert r2["total"] == 1
+    assert r2["items"][0]["code"] == "FTS-DEMO-01"
+
+    # 3) Search pasted snippet with parentheses/punctuation
+    r3 = client.get(f"/api/profiles/{pid}/questions", params={"search": "Escola Filogenética (cladística) analisa"}).json()
+    assert r3["total"] == 1
+    assert r3["items"][0]["code"] == "FTS-DEMO-01"
+
+
+def test_question_bank_unicode_accented_topic_filters_and_taxonomy_canonicalization(client: TestClient) -> None:
+    """Ensures uppercase-accented Portuguese topics/subtopics (e.g. Álgebra e Funções, Óptica Geométrica) never return 0."""
+    from app import questions_bank as qb
+
+    prof = client.post(
+        "/api/profiles",
+        json={"name": "Filtro Taxonomia", "daily_goal_minutes": 60, "target_exam": "ENEM"},
+    ).json()
+    pid = prof["id"]
+
+    db.insert_questions_bulk(
+        [
+            {
+                "code": "UNI-PAPG-01",
+                "exam_name": "ENEM",
+                "exam_year": 2025,
+                "exam_category": "enem",
+                "difficulty": "medio",
+                "subject": "Matemática",
+                "topic": "Álgebra e Funções",
+                "subtopic": "Progressões (PA e PG)",
+                "statement": "Em uma progressão aritmética (PA) de razão 3 e primeiro termo 2, qual é o décimo termo?",
+                "options": {"A": "26", "B": "29", "C": "30", "D": "32", "E": "35"},
+                "correct_option": "B",
+            },
+            {
+                "code": "UNI-OPT-01",
+                "exam_name": "FUVEST",
+                "exam_year": 2025,
+                "exam_category": "vestibular",
+                "difficulty": "facil",
+                "subject": "Física",
+                "topic": "Ondulatória e Óptica",
+                "subtopic": "Óptica Geométrica",
+                "statement": "Um raio luminoso incide sobre um espelho plano formando ângulo de 30 graus com a normal.",
+                "options": {"A": "15°", "B": "30°", "C": "45°", "D": "60°", "E": "90°"},
+                "correct_option": "B",
+            },
+        ]
+    )
+
+    # 1) Uppercase accented topic + subtopic via real HTTP query string (Álgebra -> 'Á')
+    r_papg = client.get(
+        f"/api/profiles/{pid}/questions",
+        params={"subject": "Matemática", "topics": "Álgebra e Funções::Progressões (PA e PG)"},
+    ).json()
+    assert r_papg["total"] >= 1
+    assert any(q["code"] == "UNI-PAPG-01" for q in r_papg["items"])
+
+    # 2) Topic-only uppercase accented filter (Álgebra e Funções)
+    r_alg = client.get(
+        f"/api/profiles/{pid}/questions",
+        params={"subject": "Matemática", "topics": "Álgebra e Funções"},
+    ).json()
+    assert r_alg["total"] >= 1
+    assert any(q["code"] == "UNI-PAPG-01" for q in r_alg["items"])
+
+    # 3) Uppercase accented subtopic (Óptica Geométrica -> 'Ó')
+    r_opt = client.get(
+        f"/api/profiles/{pid}/questions",
+        params={"subject": "Física", "topics": "Ondulatória e Óptica::Óptica Geométrica"},
+    ).json()
+    assert r_opt["total"] >= 1
+    assert any(q["code"] == "UNI-OPT-01" for q in r_opt["items"])
+
+    # 4) Canonical taxonomy normalizer prevents fragmented micro-topics
+    assert qb.canonicalize_topic_subtopic(
+        "Matemática", "Sequências", "Progressão Aritmética (PA)", "Calcule a soma dos 20 termos de uma PA"
+    ) == ("Álgebra e Funções", "Progressões (PA e PG)")
+    assert qb.canonicalize_topic_subtopic(
+        "Matemática", "Aritmética", "Conjuntos Numéricos", "Interseção de conjuntos A e B"
+    ) == ("Aritmética e Matemática Básica", "Divisibilidade e Conjuntos")
+    assert qb.canonicalize_topic_subtopic(
+        "Química", "Fisico-Química", "Estequiometria", "Massa molar e cálculo estequiométrico"
+    ) == ("Físico-Química", "Estequiometria e Mol")
+    assert qb.canonicalize_topic_subtopic(
+        "Química", "Átomo", "Modelos Atômicos", "Distribuição eletrônica no átomo de carbono"
+    ) == ("Química Geral e Inorgânica", "Atomística e Tabela Periódica")
+
+
+def test_pdf_formatting_embedded_options_extraction_edition_cleanup_and_placeholder_strip(client: TestClient) -> None:
+    """Verifies clean editorial PDF export: extracts embedded options, cleans slugs/headers, hides 'Alternativa A' placeholders."""
+    from app import questions_bank as qb
+
+    # 1) Embedded options (including 2-col scrambled a,c,b,d) + ordinal header + tall bracket orphan
+    raw_ime = "10ª QUESTÃO\nConsidere as matrizes reais.\n⎛\n⎞\nA = 1 0\n⎠,\nA soma é:\n(A) −4\n(B) −1\n(C) 1"
+    clean_stmt = db.sanitize_question_text(raw_ime)
+    assert "10ª QUESTÃO" not in clean_stmt
+    assert ")," not in clean_stmt
+    stmt_out, opts_out = db._extract_embedded_options(
+        clean_stmt,
+        {"A": "Alternativa A", "B": "Alternativa B", "C": "Alternativa C", "D": "Alternativa D", "E": "Alternativa E"},
+    )
+    assert "(A)" not in stmt_out
+    assert opts_out == {"A": "−4", "B": "−1", "C": "1"}
+
+    # 2) Scrambled 2-column AFA options get reordered A, B, C, D cleanly
+    afa_stmt = "Qual o rendimento da máquina térmica ideal abaixo?\na) 0,25\nc) 0,60\nb) 0,40\nd) 0,75"
+    afa_clean, afa_opts = db._extract_embedded_options(
+        afa_stmt,
+        {"A": "Alternativa A", "B": "Alternativa B", "C": "Alternativa C", "D": "Alternativa D", "E": "Alternativa E"},
+    )
+    assert afa_opts == {"A": "0,25", "B": "0,40", "C": "0,60", "D": "0,75"}
+    assert "0,25" not in afa_clean
+
+    # 3) Human-readable edition label cleanup
+    assert db.format_exam_edition("prova1fase2025objetiva") == "1ª Fase"
+    assert db.format_exam_edition("f2") == "2ª Fase"
+    assert db.format_exam_edition("banco de questoes") == ""
+
+    # 4) PDF generation with figure-only placeholder options never outputs "Alternativa A"
+    pdf_bytes = qb.generate_questions_pdf_bytes(
+        "Lista Editorial IME/AFA",
+        [
+            {
+                "id": 1,
+                "code": "IME-2025-Q010",
+                "exam_name": "IME",
+                "exam_year": 2025,
+                "exam_edition": "prova1fase2025objetiva",
+                "difficulty": "facil",
+                "subject": "Matemática",
+                "statement": raw_ime,
+                "options": {"A": "Alternativa A", "B": "Alternativa B", "C": "Alternativa C", "D": "Alternativa D", "E": "Alternativa E"},
+                "correct_option": "A",
+                "detailed_solution": "Calculando os determinantes em PA obtemos soma −4.",
+            },
+            {
+                "id": 2,
+                "code": "AFA-2026-Q051",
+                "exam_name": "AFA",
+                "exam_year": 2026,
+                "exam_edition": "prova",
+                "difficulty": "medio",
+                "subject": "Física",
+                "statement": "Dentre as figuras abaixo, assinale a correta para o equilíbrio da barra.",
+                "options": {"A": "Alternativa A", "B": "Alternativa B", "C": "Alternativa C", "D": "Alternativa D", "E": "Alternativa E"},
+                "correct_option": "B",
+                "detailed_solution": "Equilíbrio estático pela soma de torques.",
+            },
+        ],
+        include_answers=True,
+    )
+    assert pdf_bytes.startswith(b"%PDF")
+    assert len(pdf_bytes) > 2000
+
+
+def test_question_image_serving_and_pdf_image_embedding(client: TestClient, tmp_path: Path, monkeypatch) -> None:
+    """Verifies local question image serving (/api/question-images/local/...) and embedding images inside exported PDFs."""
+    from PIL import Image as _PILImage
+    from app import questions_bank as qb
+
+    img_dir = tmp_path / "q_imgs"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    demo_img = img_dir / "DEMO-GRAPH-01.webp"
+    _PILImage.new("RGB", (240, 120), color=(240, 245, 255)).save(demo_img, format="WEBP")
+    monkeypatch.setattr(qb, "QUESTION_IMAGES_ASSETS_DIR", img_dir)
+
+    resp = client.get("/api/question-images/local/DEMO-GRAPH-01.webp")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/webp"
+    assert len(resp.content) > 40
+
+    # Path traversal / invalid source rejected
+    assert client.get("/api/question-images/local/../../etc/passwd").status_code == 404
+    assert client.get("/api/question-images/invalid/foo.png").status_code == 404
+
+    # Exported PDF cleanly embeds the question image without error
+    pdf_bytes = qb.generate_questions_pdf_bytes(
+        "Lista com Gráfico",
+        [
+            {
+                "id": 99,
+                "code": "DEMO-GRAPH-01",
+                "exam_name": "ENEM",
+                "exam_year": 2026,
+                "difficulty": "facil",
+                "subject": "Linguagens e Interpretação",
+                "statement": "Analise o infográfico abaixo sobre a Lei Rouanet.",
+                "image_url": "/api/question-images/local/DEMO-GRAPH-01.webp",
+                "options": {"A": "Opção A", "B": "Opção B", "C": "Opção C", "D": "Opção D", "E": "Opção E"},
+                "correct_option": "E",
+                "detailed_solution": "O infográfico evidencia o impacto positivo.",
+            }
+        ],
+        include_answers=True,
+    )
+    assert pdf_bytes.startswith(b"%PDF")
+    assert len(pdf_bytes) > 3000
+
+
+def test_library_brand_collection_grouping_and_junk_pdfinfo_rejection() -> None:
+    """Ensures Poliedro, Lições (Universo Narrado), RevisaVest group into unified collections and junk pdfinfo titles are rejected."""
+    from app import library_service as ls
+
+    # 1) Reject software/field-leak titles from pdfinfo
+    assert ls._is_junk_pdf_meta("Author: Adobe InDesign 15.0 (Macintosh)") is True
+    assert ls._is_junk_pdf_meta("Creator: wkhtmltopdf 0.12.6") is True
+    assert ls._is_junk_pdf_meta("Subject:") is True
+
+    # 2) Green helmet Universo Narrado — Lições de Física
+    ov_lf = ls.detect_brand_collection(
+        title="10. Geradores e Receptores",
+        filename="730_10. Geradores e Receptores.pdf",
+        cover_text="COD: LF-23EL10-3  Geradores e Receptores",
+    )
+    assert ov_lf["series_name"] == "Lições de Física — Universo Narrado"
+    assert ov_lf["category"] == "Física"
+    assert ov_lf["author"] == "Universo Narrado"
+    assert ov_lf["chapter_number"] == 10.0
+
+    # 3) Universo Narrado — Lições de Matemática
+    ov_lm = ls.detect_brand_collection(
+        title="Teoria de Conjuntos",
+        filename="640_Teoria de Conjuntos.pdf",
+        cover_text="COD: LM-23CNJ01-3  Teoria de Conjuntos",
+    )
+    assert ov_lm["series_name"] == "Lições de Matemática — Universo Narrado"
+    assert ov_lm["category"] == "Matemática"
+
+    # 4) Coleção Poliedro (both classic Nelson D'Ávila address AND Octa/PV InDesign volumes)
+    ov_p1 = ls.detect_brand_collection(
+        title="Matemática - Livro 1",
+        filename="356_Matemática - Livro 1.pdf",
+        cover_text="MAT PRÉ-VESTIBULAR MATEMÁTICA 1 Avenida Dr Nelson D'Ávila, 811 Jardim São Dimas",
+        category="Matemática",
+    )
+    ov_p2 = ls.detect_brand_collection(
+        title="Física III",
+        filename="374_Física III.pdf",
+        cover_text="stockphoto mania/Shutterstock.com FRENTE 1 CAPÍTULO 9 Força de atrito",
+        category="Física",
+    )
+    assert ov_p1["series_name"] == "Coleção Poliedro"
+    assert ov_p2["series_name"] == "Coleção Poliedro"
+    assert ov_p2["author"] == "Sistema Poliedro"
+
+    # 5) RevisaVest
+    ov_rv = ls.detect_brand_collection(
+        title="Revisavest - Resumos - Biologia",
+        filename="87_Revisavest - Resumos - Biologia.pdf",
+        cover_text="RevisaVest Resumos Biologia",
+        category="Biologia",
+    )
+    assert ov_rv["series_name"] == "RevisaVest"
+    assert ov_rv["author"] == "RevisaVest"
+
+
+def test_repair_merged_option_e_inside_d_preserves_four_option_exams_and_symbols() -> None:
+    """Splits option E accidentally glued onto D without corrupting A-D exams or physics/math symbols like (e) = ..."""
+    # 1) Glued (E), ( E), and compact e)7 are cleanly separated into D and E
+    r1 = db.repair_merged_options({"A": "I", "B": "II", "C": "III", "D": "I e II (E) I e III"})
+    assert r1 == {"A": "I", "B": "II", "C": "III", "D": "I e II", "E": "I e III"}
+
+    r2 = db.repair_merged_options({"A": "1", "B": "2", "C": "3", "D": "5 e)7"})
+    assert r2 == {"A": "1", "B": "2", "C": "3", "D": "5", "E": "7"}
+
+    r3 = db.repair_merged_options(
+        {"A": "Old", "B": "Cheap", "C": "Slow", "D": "Fashionable and new. ( E) Clever but possibly dishonest."}
+    )
+    assert r3["D"] == "Fashionable and new."
+    assert r3["E"] == "Clever but possibly dishonest."
+
+    # 2) Embedded line "d) 42°  e) 72°" inside statement extracts both D and E cleanly
+    stmt_glued = "Qual o ângulo formado pelos ponteiros?\na) 21°\nb) 30°\nc) 36°\nd) 42°  e) 72°"
+    s_out, o_out = db._extract_embedded_options(
+        stmt_glued,
+        {"A": "Alternativa A", "B": "Alternativa B", "C": "Alternativa C", "D": "Alternativa D", "E": "Alternativa E"},
+    )
+    assert o_out == {"A": "21°", "B": "30°", "C": "36°", "D": "42°", "E": "72°"}
+    assert "42°" not in s_out
+
+    # 3) Genuine 4-option (A-D) question stays A-D (no fake E created)
+    r4 = db.repair_merged_options({"A": "0,25", "B": "0,40", "C": "0,60", "D": "0,75"})
+    assert list(r4.keys()) == ["A", "B", "C", "D"]
+
+    # 4) Scientific symbols "(e) = ..." and "energia elétrica (E) é ..." are NOT falsely split
+    r5 = db.repair_merged_options({"A": "1", "B": "2", "C": "3", "D": "carga elementar (e) = 1,6 x 10^-19 C"})
+    assert list(r5.keys()) == ["A", "B", "C", "D"]
+    r6 = db.repair_merged_options(
+        {"A": "a", "B": "b", "C": "c", "D": "O consumo de energia elétrica (E) é inversamente proporcional à corrente."}
+    )
+    assert list(r6.keys()) == ["A", "B", "C", "D"]
+
+
+
+
+
+
 
 
 

@@ -33,6 +33,7 @@ def get_conn() -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(str(get_db_path()), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.create_function("ULOWER", 1, lambda s: str(s).lower() if s is not None else "")
     try:
         yield conn
         conn.commit()
@@ -41,6 +42,75 @@ def get_conn() -> Iterator[sqlite3.Connection]:
         raise
     finally:
         conn.close()
+
+
+def _ensure_questions_fts(conn: sqlite3.Connection) -> None:
+    """Creates and keeps an accent-insensitive SQLite FTS5 index synced with `questions` for instant text search."""
+    try:
+        conn.executescript(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS questions_fts USING fts5(
+                code,
+                exam_name,
+                subject,
+                topic,
+                subtopic,
+                statement,
+                options_json,
+                content='questions',
+                content_rowid='id',
+                tokenize='unicode61 remove_diacritics 2'
+            );
+            CREATE TRIGGER IF NOT EXISTS questions_fts_ai AFTER INSERT ON questions BEGIN
+                INSERT INTO questions_fts(rowid, code, exam_name, subject, topic, subtopic, statement, options_json)
+                VALUES (new.id, new.code, new.exam_name, new.subject, new.topic, new.subtopic, new.statement, new.options_json);
+            END;
+            CREATE TRIGGER IF NOT EXISTS questions_fts_ad AFTER DELETE ON questions BEGIN
+                INSERT INTO questions_fts(questions_fts, rowid, code, exam_name, subject, topic, subtopic, statement, options_json)
+                VALUES ('delete', old.id, old.code, old.exam_name, old.subject, old.topic, old.subtopic, old.statement, old.options_json);
+            END;
+            CREATE TRIGGER IF NOT EXISTS questions_fts_au AFTER UPDATE ON questions BEGIN
+                INSERT INTO questions_fts(questions_fts, rowid, code, exam_name, subject, topic, subtopic, statement, options_json)
+                VALUES ('delete', old.id, old.code, old.exam_name, old.subject, old.topic, old.subtopic, old.statement, old.options_json);
+                INSERT INTO questions_fts(rowid, code, exam_name, subject, topic, subtopic, statement, options_json)
+                VALUES (new.id, new.code, new.exam_name, new.subject, new.topic, new.subtopic, new.statement, new.options_json);
+            END;
+            """
+        )
+        q_cnt = int(conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0])
+        if q_cnt > 0:
+            fts_cnt = int(conn.execute("SELECT COUNT(*) FROM questions_fts_docsize").fetchone()[0])
+            if fts_cnt != q_cnt:
+                conn.execute("INSERT INTO questions_fts(questions_fts) VALUES('rebuild')")
+    except Exception:
+        pass
+
+
+_FTS_PT_STOPWORDS = {
+    "de", "da", "do", "das", "dos", "em", "na", "no", "nas", "nos",
+    "ao", "aos", "as", "os", "um", "uma", "uns", "umas", "que", "com",
+    "por", "para", "se", "ou", "como", "mais", "sobre", "esse", "essa",
+    "esses", "essas", "este", "esta", "estes", "estas", "isso", "isto",
+    "pelo", "pela", "pelos", "pelas", "entre", "qual", "quais", "sua",
+    "seu", "suas", "seus", "nosso", "nossa", "ser", "foi", "sao", "são",
+}
+
+
+def _build_fts5_match_query(raw_search: str) -> str:
+    """Converts any user text or pasted question snippet into a safe, accent-insensitive FTS5 prefix query."""
+    tokens = re.findall(r"[0-9A-Za-zÀ-ÿ]+", str(raw_search or ""))
+    if not tokens:
+        return ""
+    meaningful = [t for t in tokens if len(t) >= 2]
+    chosen = meaningful if meaningful else tokens
+    # For longer pasted phrases, drop tiny Portuguese stopwords so minor preposition/OCR variations still match
+    if len(chosen) >= 4:
+        content_words = [t for t in chosen if t.lower() not in _FTS_PT_STOPWORDS]
+        if len(content_words) >= 2:
+            chosen = content_words
+    # Deduplicate preserving order and cap to 14 tokens so even a full pasted paragraph is blazing fast
+    dedup = list(dict.fromkeys(t.lower() for t in chosen))[:14]
+    return " ".join(f'"{t}"*' for t in dedup)
 
 
 def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
@@ -624,12 +694,13 @@ def init_db() -> None:
         _ensure_column(conn, "app_feedback", "jira_status", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "app_feedback", "jira_error", "TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_questions_subject_subtopic ON questions(subject, topic, subtopic)")
+        _ensure_questions_fts(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_questions_exam_cat ON questions(exam_category, exam_name)")
 
         # Always remove 'Redação' from Question Bank on startup so it never reappears
-        conn.execute("DELETE FROM questions WHERE LOWER(subject) IN ('redação', 'redacao')")
+        conn.execute("DELETE FROM questions WHERE ULOWER(subject) IN ('redação', 'redacao')")
         conn.execute(
-            "UPDATE questions SET subject = 'Linguagens e Interpretação' WHERE LOWER(subject) IN ('português', 'portugues', 'língua portuguesa', 'lingua portuguesa')"
+            "UPDATE questions SET subject = 'Linguagens e Interpretação' WHERE ULOWER(subject) IN ('português', 'portugues', 'língua portuguesa', 'lingua portuguesa')"
         )
 
         # Automatic one-time migration on app update (e.g. after git pull from GitHub):
@@ -2949,7 +3020,7 @@ def list_simulados(
         query += f" AND s.exam_category IN ({placeholders})"
         params.extend(categories)
     if subject:
-        query += " AND LOWER(COALESCE(s.subject, '')) = LOWER(?)"
+        query += " AND ULOWER(COALESCE(s.subject, '')) = ULOWER(?)"
         params.append(subject.strip())
     query += " ORDER BY s.id DESC"
     with get_conn() as conn:
@@ -4196,9 +4267,10 @@ def sanitize_question_text(text: str) -> str:
     s = re.sub(r"¬(?=\s|$)", "", s)
     s = s.replace("¬", "")
 
-    # Strip duplicated leading question numbers/headers at start of statement ("{56}\n...", "QUESTÃO 04\n...", "05\n...", "11.\n...")
+    # Strip duplicated leading question numbers/headers at start of statement ("{56}\n...", "10ª QUESTÃO\n...", "QUESTÃO 04\n...", "05\n...", "11.\n...")
     s = re.sub(r"^\s*\{\s*\d{1,3}\s*\}\s*\n+", "", s)
-    s = re.sub(r"^\s*(?:QUEST[ÃA]O|Quest[ãa]o|Q\.)\s*\d{1,3}\s*[-–.)]?\s*\n+", "", s)
+    s = re.sub(r"^\s*\d{1,3}\s*[ªº°a]\s*(?:QUEST[ÃA]O|Quest[ãa]o)\s*[-–.:)]?\s*\n+", "", s)
+    s = re.sub(r"^\s*(?:QUEST[ÃA]O|Quest[ãa]o|Q\.)\s*\d{1,3}\s*[-–.:)]?\s*\n+", "", s)
     s = re.sub(r"^\s*\d{1,3}\.?\s*\n+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ\"'“‘(])", "", s)
 
     # Vector arrow sitting on its own line above a single letter (\uf072\nF -> F⃗)
@@ -4260,15 +4332,258 @@ def sanitize_question_text(text: str) -> str:
     s = re.sub(r"[⎤⎥⎦]+", "]", s)
     s = re.sub(r"[⎧⎨⎩]+", "{", s)
     s = s.replace("⎪", "|")
-    # Remove isolated redundant delimiter-only lines caused by tall multi-line PDF glyphs
-    s = re.sub(r"(?m)^[\t ]*[()\[\]{}|]{1,2}[\t ]*$", "", s)
+    # Remove isolated redundant delimiter-only lines caused by tall multi-line PDF glyphs (e.g. "(", ")", "),", "].")
+    s = re.sub(r"(?m)^[\t ]*[()\[\]{}|]{1,2}[\t ]*[,;:.]?[\t ]*$", "", s)
 
     # Clean broken whitespace & excessive blank lines
     s = re.sub(r"[ \t]+\n", "\n", s)
     s = re.sub(r"\n[ \t]+", "\n", s)
     s = re.sub(r"[ \t]{2,}", " ", s)
     s = re.sub(r"\n{3,}", "\n\n", s)
+
+    # Reflow broken mid-sentence soft PDF line wraps into clean prose while preserving lists/poems/math
+    lines = s.strip().split("\n")
+    if len(lines) > 1:
+        merged: list[str] = [lines[0]]
+        for cur in lines[1:]:
+            prev = merged[-1]
+            cur_s = cur.strip()
+            prev_s = prev.strip()
+            if (
+                prev_s
+                and cur_s
+                and len(prev_s) >= 42
+                and prev_s[-1] not in ".:?!;="
+                and re.match(r"^[a-záéíóúâêôãõç,;]", cur_s)
+                and not re.match(r"^[a-e]\)\s+", cur_s)
+            ):
+                merged[-1] = f"{prev_s} {cur_s}"
+            else:
+                merged.append(cur)
+        s = "\n".join(merged)
     return s.strip()
+
+
+_PLACEHOLDER_OPT_RE = re.compile(r"^alternativa\s+[a-e]\.?$", re.IGNORECASE)
+_LINE_OPT_RE = re.compile(r"^[\t ]*(?:\(([A-Ea-e])\)|([A-Ea-e])\))[\t ]+(.+)$")
+_INLINE_OPT_SPLIT_RE = re.compile(r"(?:^|\s)(?:\(([A-Ea-e])\)|([a-e])\))\s+")
+
+
+def is_placeholder_options(options: dict[str, str] | None) -> bool:
+    if not options or not isinstance(options, dict):
+        return True
+    vals = [str(v or "").strip() for v in options.values() if str(v or "").strip()]
+    if not vals:
+        return True
+    return all(bool(_PLACEHOLDER_OPT_RE.match(v)) for v in vals)
+
+
+_PHYSICS_CHEM_SYM_BEFORE_E_RE = re.compile(
+    r"\b(?:carga|elementar|energia|el[ée]trica|el[ée]trico|campo|potencial|m[óo]dulo|"
+    r"for[çc]a|el[ée]tron|vitamina|grupo|classe|classes|ponto|v[ée]rtice|plano|reta|"
+    r"elemento|subst[âa]ncia|constante|n[úu]mero|base|logaritmo)\s*$",
+    re.IGNORECASE,
+)
+
+
+def repair_merged_options(options: dict[str, str] | None) -> dict[str, str]:
+    """
+    Splits an option that was accidentally glued onto the end of the previous option
+    (most commonly E glued onto D, e.g. 'I e II (E) I e III' or '5 e)7' or 'text. ( E) other')
+    while preserving genuine 4-option (A-D) questions and avoiding physics/math false positives
+    such as 'carga elementar (e) = ...' or 'energia elétrica (E) é ...'.
+    """
+    if not options or not isinstance(options, dict):
+        return {}
+    out: dict[str, str] = {str(k).strip().upper()[:1]: str(v or "").strip() for k, v in options.items() if str(k).strip()}
+
+    for cur_l, nxt_l in (("A", "B"), ("B", "C"), ("C", "D"), ("D", "E")):
+        cur_val = out.get(cur_l, "").strip()
+        nxt_val = out.get(nxt_l, "").strip()
+        nxt_missing = (not nxt_val) or bool(_PLACEHOLDER_OPT_RE.match(nxt_val))
+        if not cur_val or not nxt_missing:
+            continue
+
+        # Match explicit option markers: "(E) text", "( E) text", "e) text", "E) text", or compact "5 e)7"
+        # Deliberately avoid bare "E -" or "E." in prose (too many chemistry/social-class false positives).
+        pat = re.compile(
+            rf"(?P<sep>\s+|(?<=[.;,!?]))(?P<marker>\(\s*{nxt_l}\s*\)|{nxt_l}\)|{nxt_l.lower()}\))\s*(?P<rest>.+)$",
+            re.DOTALL,
+        )
+        m = pat.search(cur_val)
+        if not m:
+            continue
+
+        left = cur_val[: m.start()].strip(" ,;-–—\t\n")
+        marker = m.group("marker").strip()
+        right = m.group("rest").strip()
+        if not left or not right:
+            continue
+
+        # False-positive guard for parenthesized scientific symbols like "(e) = 1,6..." or "energia elétrica (E) é..."
+        if marker.startswith("("):
+            if re.match(r"^[=<>≈≅±+\-×·/]", right):
+                continue
+            if _PHYSICS_CHEM_SYM_BEFORE_E_RE.search(left):
+                continue
+            if re.match(r"^(?:é|são|foi|eram|está|estão|tem|têm|pode|podem|representa|indica|corresponde|vale)\b", right, re.I):
+                if len(left) < 40 and not re.search(r"[.!?]$", cur_val[: m.start()].strip()):
+                    continue
+
+        out[cur_l] = left
+        out[nxt_l] = right
+
+    return {k: out[k] for k in sorted(out.keys()) if out[k]}
+
+
+def _extract_embedded_options(
+    statement: str, options: dict[str, str]
+) -> tuple[str, dict[str, str]]:
+    """Recovers real options accidentally embedded in the tail of `statement` when `options` only has placeholders."""
+    if not statement or not is_placeholder_options(options):
+        return statement, repair_merged_options(options)
+
+    lines = statement.split("\n")
+    # Strategy A: Line-based option block near the end of statement (handles 1-col & 2-col scrambled order like a,c,b,d)
+    first_a_idx = -1
+    min_start = max(0, int(len(lines) * 0.25))
+    for i in range(len(lines) - 1, min_start - 1, -1):
+        m = _LINE_OPT_RE.match(lines[i].strip())
+        if m and (m.group(1) or m.group(2)).upper() == "A":
+            first_a_idx = i
+            break
+
+    if first_a_idx >= 0:
+        extracted: dict[str, str] = {}
+        cur_letter: str | None = None
+        valid_block = True
+        for ln in lines[first_a_idx:]:
+            s_ln = ln.strip()
+            if not s_ln:
+                continue
+            m = _LINE_OPT_RE.match(s_ln)
+            if m:
+                letter = (m.group(1) or m.group(2)).upper()
+                val = m.group(3).strip()
+                if letter in extracted:
+                    valid_block = False
+                    break
+                extracted[letter] = val
+                cur_letter = letter
+            elif cur_letter:
+                # Continuation line of previous option (skip garbage footer banners)
+                if len(s_ln) > 12 and s_ln.isupper() and not any(ch.isdigit() for ch in s_ln):
+                    continue
+                extracted[cur_letter] = f"{extracted[cur_letter]} {s_ln}".strip()
+            else:
+                valid_block = False
+                break
+
+        if valid_block and len(extracted) >= 3 and "A" in extracted and "B" in extracted:
+            ordered = repair_merged_options({k: extracted[k] for k in sorted(extracted.keys())})
+            new_stmt = "\n".join(lines[:first_a_idx]).strip()
+            if len(new_stmt) >= 20:
+                return new_stmt, ordered
+
+    # Strategy B: Single-line inline options on the last line (e.g. "a) -7 b) -1 c) 1 d) 2 e) 7")
+    last_line = lines[-1].strip()
+    matches = list(_INLINE_OPT_SPLIT_RE.finditer(last_line))
+    if len(matches) >= 4:
+        extracted_inline: dict[str, str] = {}
+        for idx_m, m in enumerate(matches):
+            letter = (m.group(1) or m.group(2)).upper()
+            start_v = m.end()
+            end_v = matches[idx_m + 1].start() if idx_m + 1 < len(matches) else len(last_line)
+            val = last_line[start_v:end_v].strip()
+            if val and letter not in extracted_inline:
+                extracted_inline[letter] = val
+        if len(extracted_inline) >= 4 and "A" in extracted_inline and "B" in extracted_inline:
+            prefix = last_line[: matches[0].start()].strip()
+            head_lines = lines[:-1]
+            if prefix:
+                head_lines.append(prefix)
+            new_stmt = "\n".join(head_lines).strip()
+            if len(new_stmt) >= 20:
+                return new_stmt, repair_merged_options({k: extracted_inline[k] for k in sorted(extracted_inline.keys())})
+
+    return statement, repair_merged_options(options)
+
+
+def format_exam_edition(edition: str | None) -> str:
+    """Converts raw scraped edition slugs (e.g. 'prova1fase2025objetiva', 'f1') into clean Brazilian labels."""
+    raw = str(edition or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    # Keep already-clean official labels
+    clean_known = {
+        "regular": "",
+        "tradicional": "Tradicional",
+        "2ª aplicação / ppl": "2ª Aplicação (PPL)",
+        "ppl": "PPL",
+        "digital": "Digital",
+        "libras": "Libras",
+        "ledor / acessível": "Acessível",
+        "reaplicação": "Reaplicação",
+        "primeira fase": "1ª Fase",
+        "segunda fase": "2ª Fase",
+        "1ª fase": "1ª Fase",
+        "2ª fase": "2ª Fase",
+        "f1": "1ª Fase",
+        "f2": "2ª Fase",
+        "dia1": "1º Dia",
+        "dia2": "2º Dia",
+        "1º dia": "1º Dia",
+        "2º dia": "2º Dia",
+    }
+    if low in clean_known:
+        return clean_known[low]
+    if low in {"prova", "banco de questoes", "banco de questões", "questoes", "questões", "1s", "2s", "geral"}:
+        return ""
+    if re.search(r"(?:1\s*fase|fase\s*1|primeira\s*fase)", low):
+        return "Simulado 1ª Fase" if "simulado" in low else "1ª Fase"
+    if re.search(r"(?:2\s*fase|fase\s*2|segunda\s*fase)", low):
+        return "Simulado 2ª Fase" if "simulado" in low else "2ª Fase"
+    if re.search(r"\bdia\s*1\b", low):
+        return "1º Dia"
+    if re.search(r"\bdia\s*2\b", low):
+        return "2º Dia"
+    # Hide ugly unspaced filename slugs (e.g. "conhecimentos3", "provaobj2024v2")
+    if " " not in raw and (len(raw) >= 12 or re.search(r"[a-z]\d", low)):
+        return ""
+    return raw
+
+
+_OCR_GARBAGE_RE = re.compile(
+    r"(?:"
+    r"\(\s*\)\s*(?:e|ou|por|de|,|\.|é|\(\s*\))"
+    r"|\b[A-E]\s*\(\s*\)\s*"
+    r"|^(?:Il|IH|HI|l-|I-|\|-)\.\s*"
+    r"|\b(?:çom|istó|mzn|ms<n|Ceilx|nj%|Bjtw|Ovalorde|Apenasle|mn=3'|a«)\b"
+    r"|Processo\s+Seletivo\s+EFOMM|PROVA\s+DE\s+F[ÍI]SICA"
+    r"|^RESPOSTA\s*\n\s*Rascunho\b"
+    r"|[a-z]{22,}"
+    r"|\bF\s*\(x\)\s*=\s*J\b"
+    r"|f\(k\)\s*=\s*k\?"
+    r")",
+    re.MULTILINE,
+)
+
+
+def is_ocr_garbled_question(statement: str, options: dict[str, str] | None = None) -> bool:
+    """Detects scanned-PDF OCR corruption or stripped math equations where the official PDF crop image is far cleaner."""
+    blob = f"{statement or ''}\n" + "\n".join(str(v or "") for v in (options or {}).values())
+    if _OCR_GARBAGE_RE.search(blob):
+        return True
+    # Multiple empty parenthesized math slots e.g. "então ( ) ." + "forma ( ) ,"
+    if len(re.findall(r"\(\s*\)", statement or "")) >= 2:
+        return True
+    # Garbled symbol noise in options (e.g. "nj% a] |", "+ o dB] o)")
+    for v in (options or {}).values():
+        vs = str(v or "").strip()
+        if vs and re.search(r"[\[\]|%]{2,}|\b[A-Z]{2,}\s+[A-Z]{2,}\s+[A-Z]{2,}\b", vs):
+            return True
+    return False
 
 
 def _decode_question_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -4282,6 +4597,13 @@ def _decode_question_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             d["options"] = {}
     except json.JSONDecodeError:
         d["options"] = {}
+    d["statement"], d["options"] = _extract_embedded_options(d["statement"], d["options"])
+    d["options_are_placeholders"] = is_placeholder_options(d["options"])
+    d["exam_edition_display"] = format_exam_edition(d.get("exam_edition"))
+    img_u = str(d.get("image_url") or "").strip()
+    # Every /api/question-images/bsvaz/ image is a complete official PDF crop (statement + equations + figures + options),
+    # so rendering it directly avoids BOTH OCR corruption AND duplicated text+image blocks!
+    d["prefer_image_render"] = bool(img_u.startswith("/api/question-images/bsvaz/"))
     if d.get("bizu_solution"):
         d["bizu_solution"] = sanitize_question_text(d["bizu_solution"])
     if d.get("detailed_solution"):
@@ -4322,10 +4644,10 @@ def insert_questions_bulk(items: list[dict[str, Any]], profile_id: int | None = 
             conn.execute(
                 """
                 INSERT INTO questions (
-                    profile_id, code, exam_name, exam_year, exam_category, difficulty,
-                    subject, topic, statement, image_url, image_svg, options_json,
+                    profile_id, code, exam_name, exam_year, exam_category, exam_edition, difficulty,
+                    subject, topic, subtopic, statement, image_url, image_svg, options_json,
                     correct_option, bizu_solution, detailed_solution, source, lesson_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     profile_id,
@@ -4333,9 +4655,11 @@ def insert_questions_bulk(items: list[dict[str, Any]], profile_id: int | None = 
                     str(q.get("exam_name") or "ENEM").strip(),
                     int(q.get("exam_year") or 2024),
                     str(q.get("exam_category") or "enem").strip().lower(),
+                    str(q.get("exam_edition") or "").strip(),
                     str(q.get("difficulty") or "facil").strip().lower(),
                     str(q.get("subject") or "Geral").strip(),
                     str(q.get("topic") or "").strip(),
+                    str(q.get("subtopic") or "").strip(),
                     stmt,
                     str(q.get("image_url") or "").strip(),
                     str(q.get("image_svg") or "").strip(),
@@ -4474,7 +4798,7 @@ def list_questions(
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
-    where = ["(q.profile_id IS NULL OR q.profile_id = ?)", "LOWER(q.subject) NOT IN ('redação', 'redacao')"]
+    where = ["(q.profile_id IS NULL OR q.profile_id = ?)", "ULOWER(q.subject) NOT IN ('redação', 'redacao')"]
     params: list[Any] = [profile_id]
 
     if difficulty:
@@ -4484,19 +4808,19 @@ def list_questions(
         where.append("q.exam_category = ?")
         params.append(exam_category.strip().lower())
     if exam_name:
-        where.append("LOWER(q.exam_name) = ?")
+        where.append("ULOWER(q.exam_name) = ?")
         params.append(exam_name.strip().lower())
     if exam_edition:
-        where.append("LOWER(q.exam_edition) LIKE ?")
+        where.append("ULOWER(q.exam_edition) LIKE ?")
         params.append(f"%{exam_edition.strip().lower()}%")
     if exam_year is not None:
         where.append("q.exam_year = ?")
         params.append(int(exam_year))
     if subject:
-        where.append("LOWER(q.subject) = ?")
+        where.append("ULOWER(q.subject) = ?")
         params.append(subject.strip().lower())
     if topic:
-        where.append("LOWER(q.topic) LIKE ?")
+        where.append("ULOWER(q.topic) LIKE ?")
         params.append(f"%{topic.strip().lower()}%")
 
     raw_topics = [t.strip() for t in (topics or []) if t and t.strip()]
@@ -4507,10 +4831,10 @@ def list_questions(
         if "::" in entry:
             t_part, s_part = [p.strip().lower() for p in entry.split("::", 1)]
             if t_part and s_part:
-                paired_clauses.append("(LOWER(q.topic) = ? AND LOWER(q.subtopic) = ?)")
+                paired_clauses.append("(ULOWER(q.topic) = ? AND ULOWER(q.subtopic) = ?)")
                 paired_params.extend([t_part, s_part])
             elif t_part:
-                paired_clauses.append("(LOWER(q.topic) = ?)")
+                paired_clauses.append("(ULOWER(q.topic) = ?)")
                 paired_params.append(t_part)
         else:
             plain_topics.append(entry.lower())
@@ -4518,42 +4842,50 @@ def list_questions(
     clean_subtopics = [s.strip().lower() for s in (subtopics or []) if s and s.strip()]
     if paired_clauses:
         for pt in plain_topics:
-            paired_clauses.append("(LOWER(q.topic) = ?)")
+            paired_clauses.append("(ULOWER(q.topic) = ?)")
             paired_params.append(pt)
         where.append("(" + " OR ".join(paired_clauses) + ")")
         params.extend(paired_params)
     elif plain_topics and clean_subtopics:
-        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in plain_topics)
-        s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
+        t_conds = " OR ".join("ULOWER(q.topic) = ?" for _ in plain_topics)
+        s_conds = " OR ".join("ULOWER(q.subtopic) = ?" for _ in clean_subtopics)
         where.append(f"(({t_conds}) AND ({s_conds}))")
         params.extend(plain_topics + clean_subtopics)
     elif plain_topics:
-        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in plain_topics)
+        t_conds = " OR ".join("ULOWER(q.topic) = ?" for _ in plain_topics)
         where.append(f"({t_conds})")
         params.extend(plain_topics)
     elif clean_subtopics:
-        s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
+        s_conds = " OR ".join("ULOWER(q.subtopic) = ?" for _ in clean_subtopics)
         where.append(f"({s_conds})")
         params.extend(clean_subtopics)
-
-    if code:
-        c_like = f"%{code.strip().lower()}%"
-        where.append("LOWER(q.code) LIKE ?")
-        params.append(c_like)
-    if search:
-        s_like = f"%{search.strip().lower()}%"
-        where.append(
-            "(LOWER(q.statement) LIKE ? OR LOWER(q.code) LIKE ? OR LOWER(q.subject) LIKE ? OR LOWER(q.topic) LIKE ? OR LOWER(q.subtopic) LIKE ? OR LOWER(q.exam_name) LIKE ?)"
-        )
-        params.extend([s_like, s_like, s_like, s_like, s_like, s_like])
-    if lesson_id is not None:
-        where.append("q.lesson_id = ?")
-        params.append(int(lesson_id))
 
     join_extra = ""
     if list_id is not None:
         join_extra = "JOIN question_list_items qli ON qli.question_id = q.id AND qli.list_id = ?"
         params = [int(list_id)] + params
+
+    fts_active = False
+    if code:
+        c_like = f"%{code.strip().lower()}%"
+        where.append("ULOWER(q.code) LIKE ?")
+        params.append(c_like)
+    if search and search.strip():
+        fts_query = _build_fts5_match_query(search)
+        if fts_query:
+            join_extra = f"{join_extra} JOIN questions_fts ON questions_fts.rowid = q.id".strip()
+            where.append("questions_fts MATCH ?")
+            params.append(fts_query)
+            fts_active = True
+        else:
+            s_like = f"%{search.strip().lower()}%"
+            where.append(
+                "(ULOWER(q.statement) LIKE ? OR ULOWER(q.options_json) LIKE ? OR ULOWER(q.code) LIKE ? OR ULOWER(q.subject) LIKE ? OR ULOWER(q.topic) LIKE ? OR ULOWER(q.subtopic) LIKE ? OR ULOWER(q.exam_name) LIKE ?)"
+            )
+            params.extend([s_like, s_like, s_like, s_like, s_like, s_like, s_like])
+    if lesson_id is not None:
+        where.append("q.lesson_id = ?")
+        params.append(int(lesson_id))
 
     eff_status = (status or "").strip().lower()
     if only_errors:
@@ -4603,7 +4935,11 @@ def list_questions(
                 params,
             ).fetchone()[0]
         )
-        order_sql = "RANDOM()" if random_order else "q.exam_year DESC, q.id ASC"
+        order_sql = (
+            "RANDOM()"
+            if random_order
+            else ("bm25(questions_fts) ASC, q.exam_year DESC, q.id ASC" if fts_active else "q.exam_year DESC, q.id ASC")
+        )
         rows = conn.execute(
             f"""
             SELECT q.*
@@ -4669,7 +5005,7 @@ def get_question_bank_facets(profile_id: int) -> dict[str, Any]:
             FROM questions
             WHERE (profile_id IS NULL OR profile_id = ?)
               AND subject != ''
-              AND LOWER(subject) NOT IN ('redação', 'redacao')
+              AND ULOWER(subject) NOT IN ('redação', 'redacao')
             GROUP BY subject
             ORDER BY cnt DESC, subject ASC
             """,
@@ -7584,9 +7920,10 @@ def sanitize_question_text(text: str) -> str:
     s = re.sub(r"¬(?=\s|$)", "", s)
     s = s.replace("¬", "")
 
-    # Strip duplicated leading question numbers/headers at start of statement ("{56}\n...", "QUESTÃO 04\n...", "05\n...", "11.\n...")
+    # Strip duplicated leading question numbers/headers at start of statement ("{56}\n...", "10ª QUESTÃO\n...", "QUESTÃO 04\n...", "05\n...", "11.\n...")
     s = re.sub(r"^\s*\{\s*\d{1,3}\s*\}\s*\n+", "", s)
-    s = re.sub(r"^\s*(?:QUEST[ÃA]O|Quest[ãa]o|Q\.)\s*\d{1,3}\s*[-–.)]?\s*\n+", "", s)
+    s = re.sub(r"^\s*\d{1,3}\s*[ªº°a]\s*(?:QUEST[ÃA]O|Quest[ãa]o)\s*[-–.:)]?\s*\n+", "", s)
+    s = re.sub(r"^\s*(?:QUEST[ÃA]O|Quest[ãa]o|Q\.)\s*\d{1,3}\s*[-–.:)]?\s*\n+", "", s)
     s = re.sub(r"^\s*\d{1,3}\.?\s*\n+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ\"'“‘(])", "", s)
 
     # Vector arrow sitting on its own line above a single letter (\uf072\nF -> F⃗)
@@ -7648,15 +7985,258 @@ def sanitize_question_text(text: str) -> str:
     s = re.sub(r"[⎤⎥⎦]+", "]", s)
     s = re.sub(r"[⎧⎨⎩]+", "{", s)
     s = s.replace("⎪", "|")
-    # Remove isolated redundant delimiter-only lines caused by tall multi-line PDF glyphs
-    s = re.sub(r"(?m)^[\t ]*[()\[\]{}|]{1,2}[\t ]*$", "", s)
+    # Remove isolated redundant delimiter-only lines caused by tall multi-line PDF glyphs (e.g. "(", ")", "),", "].")
+    s = re.sub(r"(?m)^[\t ]*[()\[\]{}|]{1,2}[\t ]*[,;:.]?[\t ]*$", "", s)
 
     # Clean broken whitespace & excessive blank lines
     s = re.sub(r"[ \t]+\n", "\n", s)
     s = re.sub(r"\n[ \t]+", "\n", s)
     s = re.sub(r"[ \t]{2,}", " ", s)
     s = re.sub(r"\n{3,}", "\n\n", s)
+
+    # Reflow broken mid-sentence soft PDF line wraps into clean prose while preserving lists/poems/math
+    lines = s.strip().split("\n")
+    if len(lines) > 1:
+        merged: list[str] = [lines[0]]
+        for cur in lines[1:]:
+            prev = merged[-1]
+            cur_s = cur.strip()
+            prev_s = prev.strip()
+            if (
+                prev_s
+                and cur_s
+                and len(prev_s) >= 42
+                and prev_s[-1] not in ".:?!;="
+                and re.match(r"^[a-záéíóúâêôãõç,;]", cur_s)
+                and not re.match(r"^[a-e]\)\s+", cur_s)
+            ):
+                merged[-1] = f"{prev_s} {cur_s}"
+            else:
+                merged.append(cur)
+        s = "\n".join(merged)
     return s.strip()
+
+
+_PLACEHOLDER_OPT_RE = re.compile(r"^alternativa\s+[a-e]\.?$", re.IGNORECASE)
+_LINE_OPT_RE = re.compile(r"^[\t ]*(?:\(([A-Ea-e])\)|([A-Ea-e])\))[\t ]+(.+)$")
+_INLINE_OPT_SPLIT_RE = re.compile(r"(?:^|\s)(?:\(([A-Ea-e])\)|([a-e])\))\s+")
+
+
+def is_placeholder_options(options: dict[str, str] | None) -> bool:
+    if not options or not isinstance(options, dict):
+        return True
+    vals = [str(v or "").strip() for v in options.values() if str(v or "").strip()]
+    if not vals:
+        return True
+    return all(bool(_PLACEHOLDER_OPT_RE.match(v)) for v in vals)
+
+
+_PHYSICS_CHEM_SYM_BEFORE_E_RE = re.compile(
+    r"\b(?:carga|elementar|energia|el[ée]trica|el[ée]trico|campo|potencial|m[óo]dulo|"
+    r"for[çc]a|el[ée]tron|vitamina|grupo|classe|classes|ponto|v[ée]rtice|plano|reta|"
+    r"elemento|subst[âa]ncia|constante|n[úu]mero|base|logaritmo)\s*$",
+    re.IGNORECASE,
+)
+
+
+def repair_merged_options(options: dict[str, str] | None) -> dict[str, str]:
+    """
+    Splits an option that was accidentally glued onto the end of the previous option
+    (most commonly E glued onto D, e.g. 'I e II (E) I e III' or '5 e)7' or 'text. ( E) other')
+    while preserving genuine 4-option (A-D) questions and avoiding physics/math false positives
+    such as 'carga elementar (e) = ...' or 'energia elétrica (E) é ...'.
+    """
+    if not options or not isinstance(options, dict):
+        return {}
+    out: dict[str, str] = {str(k).strip().upper()[:1]: str(v or "").strip() for k, v in options.items() if str(k).strip()}
+
+    for cur_l, nxt_l in (("A", "B"), ("B", "C"), ("C", "D"), ("D", "E")):
+        cur_val = out.get(cur_l, "").strip()
+        nxt_val = out.get(nxt_l, "").strip()
+        nxt_missing = (not nxt_val) or bool(_PLACEHOLDER_OPT_RE.match(nxt_val))
+        if not cur_val or not nxt_missing:
+            continue
+
+        # Match explicit option markers: "(E) text", "( E) text", "e) text", "E) text", or compact "5 e)7"
+        # Deliberately avoid bare "E -" or "E." in prose (too many chemistry/social-class false positives).
+        pat = re.compile(
+            rf"(?P<sep>\s+|(?<=[.;,!?]))(?P<marker>\(\s*{nxt_l}\s*\)|{nxt_l}\)|{nxt_l.lower()}\))\s*(?P<rest>.+)$",
+            re.DOTALL,
+        )
+        m = pat.search(cur_val)
+        if not m:
+            continue
+
+        left = cur_val[: m.start()].strip(" ,;-–—\t\n")
+        marker = m.group("marker").strip()
+        right = m.group("rest").strip()
+        if not left or not right:
+            continue
+
+        # False-positive guard for parenthesized scientific symbols like "(e) = 1,6..." or "energia elétrica (E) é..."
+        if marker.startswith("("):
+            if re.match(r"^[=<>≈≅±+\-×·/]", right):
+                continue
+            if _PHYSICS_CHEM_SYM_BEFORE_E_RE.search(left):
+                continue
+            if re.match(r"^(?:é|são|foi|eram|está|estão|tem|têm|pode|podem|representa|indica|corresponde|vale)\b", right, re.I):
+                if len(left) < 40 and not re.search(r"[.!?]$", cur_val[: m.start()].strip()):
+                    continue
+
+        out[cur_l] = left
+        out[nxt_l] = right
+
+    return {k: out[k] for k in sorted(out.keys()) if out[k]}
+
+
+def _extract_embedded_options(
+    statement: str, options: dict[str, str]
+) -> tuple[str, dict[str, str]]:
+    """Recovers real options accidentally embedded in the tail of `statement` when `options` only has placeholders."""
+    if not statement or not is_placeholder_options(options):
+        return statement, repair_merged_options(options)
+
+    lines = statement.split("\n")
+    # Strategy A: Line-based option block near the end of statement (handles 1-col & 2-col scrambled order like a,c,b,d)
+    first_a_idx = -1
+    min_start = max(0, int(len(lines) * 0.25))
+    for i in range(len(lines) - 1, min_start - 1, -1):
+        m = _LINE_OPT_RE.match(lines[i].strip())
+        if m and (m.group(1) or m.group(2)).upper() == "A":
+            first_a_idx = i
+            break
+
+    if first_a_idx >= 0:
+        extracted: dict[str, str] = {}
+        cur_letter: str | None = None
+        valid_block = True
+        for ln in lines[first_a_idx:]:
+            s_ln = ln.strip()
+            if not s_ln:
+                continue
+            m = _LINE_OPT_RE.match(s_ln)
+            if m:
+                letter = (m.group(1) or m.group(2)).upper()
+                val = m.group(3).strip()
+                if letter in extracted:
+                    valid_block = False
+                    break
+                extracted[letter] = val
+                cur_letter = letter
+            elif cur_letter:
+                # Continuation line of previous option (skip garbage footer banners)
+                if len(s_ln) > 12 and s_ln.isupper() and not any(ch.isdigit() for ch in s_ln):
+                    continue
+                extracted[cur_letter] = f"{extracted[cur_letter]} {s_ln}".strip()
+            else:
+                valid_block = False
+                break
+
+        if valid_block and len(extracted) >= 3 and "A" in extracted and "B" in extracted:
+            ordered = repair_merged_options({k: extracted[k] for k in sorted(extracted.keys())})
+            new_stmt = "\n".join(lines[:first_a_idx]).strip()
+            if len(new_stmt) >= 20:
+                return new_stmt, ordered
+
+    # Strategy B: Single-line inline options on the last line (e.g. "a) -7 b) -1 c) 1 d) 2 e) 7")
+    last_line = lines[-1].strip()
+    matches = list(_INLINE_OPT_SPLIT_RE.finditer(last_line))
+    if len(matches) >= 4:
+        extracted_inline: dict[str, str] = {}
+        for idx_m, m in enumerate(matches):
+            letter = (m.group(1) or m.group(2)).upper()
+            start_v = m.end()
+            end_v = matches[idx_m + 1].start() if idx_m + 1 < len(matches) else len(last_line)
+            val = last_line[start_v:end_v].strip()
+            if val and letter not in extracted_inline:
+                extracted_inline[letter] = val
+        if len(extracted_inline) >= 4 and "A" in extracted_inline and "B" in extracted_inline:
+            prefix = last_line[: matches[0].start()].strip()
+            head_lines = lines[:-1]
+            if prefix:
+                head_lines.append(prefix)
+            new_stmt = "\n".join(head_lines).strip()
+            if len(new_stmt) >= 20:
+                return new_stmt, repair_merged_options({k: extracted_inline[k] for k in sorted(extracted_inline.keys())})
+
+    return statement, repair_merged_options(options)
+
+
+def format_exam_edition(edition: str | None) -> str:
+    """Converts raw scraped edition slugs (e.g. 'prova1fase2025objetiva', 'f1') into clean Brazilian labels."""
+    raw = str(edition or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    # Keep already-clean official labels
+    clean_known = {
+        "regular": "",
+        "tradicional": "Tradicional",
+        "2ª aplicação / ppl": "2ª Aplicação (PPL)",
+        "ppl": "PPL",
+        "digital": "Digital",
+        "libras": "Libras",
+        "ledor / acessível": "Acessível",
+        "reaplicação": "Reaplicação",
+        "primeira fase": "1ª Fase",
+        "segunda fase": "2ª Fase",
+        "1ª fase": "1ª Fase",
+        "2ª fase": "2ª Fase",
+        "f1": "1ª Fase",
+        "f2": "2ª Fase",
+        "dia1": "1º Dia",
+        "dia2": "2º Dia",
+        "1º dia": "1º Dia",
+        "2º dia": "2º Dia",
+    }
+    if low in clean_known:
+        return clean_known[low]
+    if low in {"prova", "banco de questoes", "banco de questões", "questoes", "questões", "1s", "2s", "geral"}:
+        return ""
+    if re.search(r"(?:1\s*fase|fase\s*1|primeira\s*fase)", low):
+        return "Simulado 1ª Fase" if "simulado" in low else "1ª Fase"
+    if re.search(r"(?:2\s*fase|fase\s*2|segunda\s*fase)", low):
+        return "Simulado 2ª Fase" if "simulado" in low else "2ª Fase"
+    if re.search(r"\bdia\s*1\b", low):
+        return "1º Dia"
+    if re.search(r"\bdia\s*2\b", low):
+        return "2º Dia"
+    # Hide ugly unspaced filename slugs (e.g. "conhecimentos3", "provaobj2024v2")
+    if " " not in raw and (len(raw) >= 12 or re.search(r"[a-z]\d", low)):
+        return ""
+    return raw
+
+
+_OCR_GARBAGE_RE = re.compile(
+    r"(?:"
+    r"\(\s*\)\s*(?:e|ou|por|de|,|\.|é|\(\s*\))"
+    r"|\b[A-E]\s*\(\s*\)\s*"
+    r"|^(?:Il|IH|HI|l-|I-|\|-)\.\s*"
+    r"|\b(?:çom|istó|mzn|ms<n|Ceilx|nj%|Bjtw|Ovalorde|Apenasle|mn=3'|a«)\b"
+    r"|Processo\s+Seletivo\s+EFOMM|PROVA\s+DE\s+F[ÍI]SICA"
+    r"|^RESPOSTA\s*\n\s*Rascunho\b"
+    r"|[a-z]{22,}"
+    r"|\bF\s*\(x\)\s*=\s*J\b"
+    r"|f\(k\)\s*=\s*k\?"
+    r")",
+    re.MULTILINE,
+)
+
+
+def is_ocr_garbled_question(statement: str, options: dict[str, str] | None = None) -> bool:
+    """Detects scanned-PDF OCR corruption or stripped math equations where the official PDF crop image is far cleaner."""
+    blob = f"{statement or ''}\n" + "\n".join(str(v or "") for v in (options or {}).values())
+    if _OCR_GARBAGE_RE.search(blob):
+        return True
+    # Multiple empty parenthesized math slots e.g. "então ( ) ." + "forma ( ) ,"
+    if len(re.findall(r"\(\s*\)", statement or "")) >= 2:
+        return True
+    # Garbled symbol noise in options (e.g. "nj% a] |", "+ o dB] o)")
+    for v in (options or {}).values():
+        vs = str(v or "").strip()
+        if vs and re.search(r"[\[\]|%]{2,}|\b[A-Z]{2,}\s+[A-Z]{2,}\s+[A-Z]{2,}\b", vs):
+            return True
+    return False
 
 
 def _decode_question_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -7670,6 +8250,13 @@ def _decode_question_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
             d["options"] = {}
     except json.JSONDecodeError:
         d["options"] = {}
+    d["statement"], d["options"] = _extract_embedded_options(d["statement"], d["options"])
+    d["options_are_placeholders"] = is_placeholder_options(d["options"])
+    d["exam_edition_display"] = format_exam_edition(d.get("exam_edition"))
+    img_u = str(d.get("image_url") or "").strip()
+    # Every /api/question-images/bsvaz/ image is a complete official PDF crop (statement + equations + figures + options),
+    # so rendering it directly avoids BOTH OCR corruption AND duplicated text+image blocks!
+    d["prefer_image_render"] = bool(img_u.startswith("/api/question-images/bsvaz/"))
     if d.get("bizu_solution"):
         d["bizu_solution"] = sanitize_question_text(d["bizu_solution"])
     if d.get("detailed_solution"):
@@ -7710,10 +8297,10 @@ def insert_questions_bulk(items: list[dict[str, Any]], profile_id: int | None = 
             conn.execute(
                 """
                 INSERT INTO questions (
-                    profile_id, code, exam_name, exam_year, exam_category, difficulty,
-                    subject, topic, statement, image_url, image_svg, options_json,
+                    profile_id, code, exam_name, exam_year, exam_category, exam_edition, difficulty,
+                    subject, topic, subtopic, statement, image_url, image_svg, options_json,
                     correct_option, bizu_solution, detailed_solution, source, lesson_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     profile_id,
@@ -7721,9 +8308,11 @@ def insert_questions_bulk(items: list[dict[str, Any]], profile_id: int | None = 
                     str(q.get("exam_name") or "ENEM").strip(),
                     int(q.get("exam_year") or 2024),
                     str(q.get("exam_category") or "enem").strip().lower(),
+                    str(q.get("exam_edition") or "").strip(),
                     str(q.get("difficulty") or "facil").strip().lower(),
                     str(q.get("subject") or "Geral").strip(),
                     str(q.get("topic") or "").strip(),
+                    str(q.get("subtopic") or "").strip(),
                     stmt,
                     str(q.get("image_url") or "").strip(),
                     str(q.get("image_svg") or "").strip(),
@@ -7862,7 +8451,7 @@ def list_questions(
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
-    where = ["(q.profile_id IS NULL OR q.profile_id = ?)", "LOWER(q.subject) NOT IN ('redação', 'redacao')"]
+    where = ["(q.profile_id IS NULL OR q.profile_id = ?)", "ULOWER(q.subject) NOT IN ('redação', 'redacao')"]
     params: list[Any] = [profile_id]
 
     if difficulty:
@@ -7872,19 +8461,19 @@ def list_questions(
         where.append("q.exam_category = ?")
         params.append(exam_category.strip().lower())
     if exam_name:
-        where.append("LOWER(q.exam_name) = ?")
+        where.append("ULOWER(q.exam_name) = ?")
         params.append(exam_name.strip().lower())
     if exam_edition:
-        where.append("LOWER(q.exam_edition) LIKE ?")
+        where.append("ULOWER(q.exam_edition) LIKE ?")
         params.append(f"%{exam_edition.strip().lower()}%")
     if exam_year is not None:
         where.append("q.exam_year = ?")
         params.append(int(exam_year))
     if subject:
-        where.append("LOWER(q.subject) = ?")
+        where.append("ULOWER(q.subject) = ?")
         params.append(subject.strip().lower())
     if topic:
-        where.append("LOWER(q.topic) LIKE ?")
+        where.append("ULOWER(q.topic) LIKE ?")
         params.append(f"%{topic.strip().lower()}%")
 
     raw_topics = [t.strip() for t in (topics or []) if t and t.strip()]
@@ -7895,10 +8484,10 @@ def list_questions(
         if "::" in entry:
             t_part, s_part = [p.strip().lower() for p in entry.split("::", 1)]
             if t_part and s_part:
-                paired_clauses.append("(LOWER(q.topic) = ? AND LOWER(q.subtopic) = ?)")
+                paired_clauses.append("(ULOWER(q.topic) = ? AND ULOWER(q.subtopic) = ?)")
                 paired_params.extend([t_part, s_part])
             elif t_part:
-                paired_clauses.append("(LOWER(q.topic) = ?)")
+                paired_clauses.append("(ULOWER(q.topic) = ?)")
                 paired_params.append(t_part)
         else:
             plain_topics.append(entry.lower())
@@ -7906,42 +8495,50 @@ def list_questions(
     clean_subtopics = [s.strip().lower() for s in (subtopics or []) if s and s.strip()]
     if paired_clauses:
         for pt in plain_topics:
-            paired_clauses.append("(LOWER(q.topic) = ?)")
+            paired_clauses.append("(ULOWER(q.topic) = ?)")
             paired_params.append(pt)
         where.append("(" + " OR ".join(paired_clauses) + ")")
         params.extend(paired_params)
     elif plain_topics and clean_subtopics:
-        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in plain_topics)
-        s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
+        t_conds = " OR ".join("ULOWER(q.topic) = ?" for _ in plain_topics)
+        s_conds = " OR ".join("ULOWER(q.subtopic) = ?" for _ in clean_subtopics)
         where.append(f"(({t_conds}) AND ({s_conds}))")
         params.extend(plain_topics + clean_subtopics)
     elif plain_topics:
-        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in plain_topics)
+        t_conds = " OR ".join("ULOWER(q.topic) = ?" for _ in plain_topics)
         where.append(f"({t_conds})")
         params.extend(plain_topics)
     elif clean_subtopics:
-        s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
+        s_conds = " OR ".join("ULOWER(q.subtopic) = ?" for _ in clean_subtopics)
         where.append(f"({s_conds})")
         params.extend(clean_subtopics)
-
-    if code:
-        c_like = f"%{code.strip().lower()}%"
-        where.append("LOWER(q.code) LIKE ?")
-        params.append(c_like)
-    if search:
-        s_like = f"%{search.strip().lower()}%"
-        where.append(
-            "(LOWER(q.statement) LIKE ? OR LOWER(q.code) LIKE ? OR LOWER(q.subject) LIKE ? OR LOWER(q.topic) LIKE ? OR LOWER(q.subtopic) LIKE ? OR LOWER(q.exam_name) LIKE ?)"
-        )
-        params.extend([s_like, s_like, s_like, s_like, s_like, s_like])
-    if lesson_id is not None:
-        where.append("q.lesson_id = ?")
-        params.append(int(lesson_id))
 
     join_extra = ""
     if list_id is not None:
         join_extra = "JOIN question_list_items qli ON qli.question_id = q.id AND qli.list_id = ?"
         params = [int(list_id)] + params
+
+    fts_active = False
+    if code:
+        c_like = f"%{code.strip().lower()}%"
+        where.append("ULOWER(q.code) LIKE ?")
+        params.append(c_like)
+    if search and search.strip():
+        fts_query = _build_fts5_match_query(search)
+        if fts_query:
+            join_extra = f"{join_extra} JOIN questions_fts ON questions_fts.rowid = q.id".strip()
+            where.append("questions_fts MATCH ?")
+            params.append(fts_query)
+            fts_active = True
+        else:
+            s_like = f"%{search.strip().lower()}%"
+            where.append(
+                "(ULOWER(q.statement) LIKE ? OR ULOWER(q.options_json) LIKE ? OR ULOWER(q.code) LIKE ? OR ULOWER(q.subject) LIKE ? OR ULOWER(q.topic) LIKE ? OR ULOWER(q.subtopic) LIKE ? OR ULOWER(q.exam_name) LIKE ?)"
+            )
+            params.extend([s_like, s_like, s_like, s_like, s_like, s_like, s_like])
+    if lesson_id is not None:
+        where.append("q.lesson_id = ?")
+        params.append(int(lesson_id))
 
     eff_status = (status or "").strip().lower()
     if only_errors:
@@ -7991,7 +8588,11 @@ def list_questions(
                 params,
             ).fetchone()[0]
         )
-        order_sql = "RANDOM()" if random_order else "q.exam_year DESC, q.id ASC"
+        order_sql = (
+            "RANDOM()"
+            if random_order
+            else ("bm25(questions_fts) ASC, q.exam_year DESC, q.id ASC" if fts_active else "q.exam_year DESC, q.id ASC")
+        )
         rows = conn.execute(
             f"""
             SELECT q.*
@@ -8057,7 +8658,7 @@ def get_question_bank_facets(profile_id: int) -> dict[str, Any]:
             FROM questions
             WHERE (profile_id IS NULL OR profile_id = ?)
               AND subject != ''
-              AND LOWER(subject) NOT IN ('redação', 'redacao')
+              AND ULOWER(subject) NOT IN ('redação', 'redacao')
             GROUP BY subject
             ORDER BY cnt DESC, subject ASC
             """,

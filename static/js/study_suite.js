@@ -1009,15 +1009,23 @@
         standalone.push(groupBooks[0]);
         continue;
       }
-      groupBooks.sort((a, b) => Number(a.chapter_number || 0) - Number(b.chapter_number || 0));
+      groupBooks.sort((a, b) => {
+        const d = Number(a.chapter_number || 0) - Number(b.chapter_number || 0);
+        if (d !== 0) return d;
+        return String(a.title || "").localeCompare(String(b.title || ""), "pt-BR", { numeric: true });
+      });
+      const distinctCats = [...new Set(groupBooks.map((b) => (b.category || "").trim()).filter((c) => c && c !== "Geral"))];
+      const badgeTxt = distinctCats.length > 1
+        ? distinctCats.slice(0, 4).join(" • ") + (distinctCats.length > 4 ? " +" : "")
+        : (distinctCats[0] || groupBooks[0].category || "Coleção");
       htmlParts.push(`
         <div class="lib-series-group">
           <div class="row space-between align-center wrap gap-xs" style="margin-bottom:10px;">
             <div>
               <strong>${escapeHtml(seriesName)}</strong>
-              <small class="muted" style="margin-left:8px;">${groupBooks.length} capítulos / volumes lado a lado</small>
+              <small class="muted" style="margin-left:8px;">${groupBooks.length} livros / capítulos nesta coleção</small>
             </div>
-            <span class="badge">${escapeHtml(groupBooks[0].category || "Série")}</span>
+            <span class="badge">${escapeHtml(badgeTxt)}</span>
           </div>
           <div class="lib-series-row">
             ${groupBooks.map((b) => renderLibraryBookCard(b)).join("")}

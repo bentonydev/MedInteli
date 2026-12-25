@@ -90,11 +90,273 @@ _LEISURE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 
-def detect_series_and_chapter(title: str, filename: str = "") -> tuple[str, float, str]:
+_ROMAN_VOL_MAP = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
+
+
+def _roman_or_int_to_float(val: str) -> float:
+    s = str(val or "").strip().lower()
+    if s in _ROMAN_VOL_MAP:
+        return float(_ROMAN_VOL_MAP[s])
+    try:
+        return float(s.replace(",", "."))
+    except ValueError:
+        return 0.0
+
+
+def detect_brand_collection(
+    title: str,
+    filename: str = "",
+    cover_text: str = "",
+    author: str = "",
+    section: str = "estudos",
+    category: str = "Geral",
+) -> dict[str, Any]:
     """
-    Detects whether a book is part of a chapter/volume series so chapters render side-by-side.
+    Detects well-known Brazilian study collections from cover/front-matter text & filename
+    (Poliedro, Lições de Física/Matemática - Universo Narrado, RevisaVest, Lista Oficialato,
+    Física Clássica, Tópicos de Física, Rufino, Halliday, Nussenzveig, FME, etc.) so all
+    volumes/chapters of the same collection stay cleanly grouped side-by-side.
+    """
+    stem = _clean_filename_stem(filename) if filename else ""
+    t_low = (title or "").lower()
+    f_low = (filename or "").lower().replace("_", " ")
+    c_low = (cover_text or "").lower()
+    blob = f"{t_low} {f_low} {c_low[:3500]}"
+
+    # Extract leading numeric prefix (e.g. "1. MRU", "10. Geradores") or trailing Roman/int volume ("Física III", "Livro 2")
+    lead_num = 0.0
+    m_lead = re.match(r"^\s*0*(\d{1,3})\s*[.)\-–]", (title or stem).strip())
+    if m_lead:
+        lead_num = float(m_lead.group(1))
+    vol_num = 0.0
+    m_vol = re.search(
+        r"\b(?:vol(?:ume)?\.?|cap(?:[íi]tulo)?\.?|livro|caderno|parte|v\.?|m[oó]dulo|desafio)\s*0*(\d{1,3}|[ivx]{1,4})\b|\b(i{1,3}|iv|v|vi{0,3})\s*$",
+        f"{title} {stem}",
+        flags=re.IGNORECASE,
+    )
+    if m_vol:
+        vol_num = _roman_or_int_to_float(m_vol.group(1) or m_vol.group(2) or "0")
+
+    # 1) Lições de Física — Universo Narrado (green military helmet cover, COD: LF-...)
+    if re.search(r"\bcod:\s*lf[-_]", c_low) or ("lições de física" in blob and "universo narrado" in blob):
+        return {
+            "series_name": "Lições de Física — Universo Narrado",
+            "chapter_number": lead_num or vol_num,
+            "chapter_label": f"Lição {int(lead_num)}" if lead_num else "Lição",
+            "author": "Universo Narrado",
+            "section": "apostilas",
+            "category": "Física",
+        }
+
+    # 2) Lições de Matemática — Universo Narrado (COD: LM-... or Lições de Matemática / Cálculo)
+    if (
+        re.search(r"\bcod:\s*lm[-_]", c_low)
+        or ("lições de matemática" in blob and "universo narrado" in blob)
+        or "lições de cálculo" in blob
+        or "licoes de calculo" in blob
+    ):
+        return {
+            "series_name": "Lições de Matemática — Universo Narrado",
+            "chapter_number": lead_num or vol_num,
+            "chapter_label": f"Lição {int(lead_num)}" if lead_num else "Lição",
+            "author": author if (author and author != "Autor desconhecido") else "Universo Narrado",
+            "section": "apostilas",
+            "category": "Matemática",
+        }
+
+    # 3) Desafios — Universo Narrado
+    if "questão de desafio" in c_low or re.search(r"\bdesafio\s+0*\d{1,2}\b", f"{t_low} {f_low}"):
+        return {
+            "series_name": "Desafios — Universo Narrado",
+            "chapter_number": vol_num or lead_num,
+            "chapter_label": f"Desafio {int(vol_num or lead_num)}" if (vol_num or lead_num) else "Desafio",
+            "author": "Universo Narrado",
+            "section": "apostilas",
+            "category": category if category != "Geral" else "Física",
+        }
+
+    # 4) Coleção Poliedro (Sistema de Ensino Poliedro — Pré-Vestibular & Ensino Médio Octa/PV volumes)
+    is_poliedro_addr = "nelson d’ávila, 811" in c_low or "nelson d'ávila, 811" in c_low or "nelson d'avila, 811" in c_low
+    is_poliedro_brand = any(
+        k in blob
+        for k in ("sistema de ensino poliedro", "editora poliedro", "poliedro educação", "coleção poliedro", "sistema poliedro")
+    ) or ("poliedro" in blob and "poliedros" not in f_low and "poliedros" not in t_low)
+    is_poliedro_pv_vol = bool(
+        re.match(r"^(?:f[ií]sica|qu[ií]mica|matem[aá]tica|biologia|hist[oó]ria|geografia|portugu[eê]s|gram[aá]tica|literatura|ingl[eê]s)\s+(?:i{1,3}|iv|[1-4])$", stem.strip(), re.I)
+        and ("frente 1" in c_low or "shutterstock.com" in c_low or "istockphoto.com" in c_low or "_pv_p" in c_low)
+    )
+    if is_poliedro_addr or is_poliedro_brand or is_poliedro_pv_vol:
+        # Order Poliedro volumes cleanly by subject group + volume number
+        subj_offset = {"Matemática": 10, "Física": 20, "Química": 30, "Biologia": 40, "História": 50, "Geografia": 60}.get(category, 80)
+        return {
+            "series_name": "Coleção Poliedro",
+            "chapter_number": float(subj_offset) + (vol_num or 0.0),
+            "chapter_label": f"Vol. {int(vol_num)}" if vol_num else "Livro",
+            "author": "Sistema Poliedro",
+            "section": "apostilas",
+            "category": category,
+        }
+
+    # 5) RevisaVest
+    if "revisavest" in blob:
+        return {
+            "series_name": "RevisaVest",
+            "chapter_number": vol_num or lead_num,
+            "chapter_label": category if category != "Geral" else "Resumo",
+            "author": "RevisaVest",
+            "section": "apostilas",
+            "category": category,
+        }
+
+    # 6) Revisaço ENEM
+    if "revisaço enem" in blob or "revisaco enem" in blob:
+        return {
+            "series_name": "Revisaço ENEM",
+            "chapter_number": vol_num or lead_num,
+            "chapter_label": "Guia",
+            "author": author,
+            "section": "apostilas",
+            "category": category,
+        }
+
+    # 7) Lista Oficialato
+    if "lista oficialato" in blob or "lista_oficialato" in f_low:
+        return {
+            "series_name": "Lista Oficialato",
+            "chapter_number": vol_num or lead_num,
+            "chapter_label": "Lista",
+            "author": "Lista Oficialato",
+            "section": "apostilas",
+            "category": "Matemática" if category == "Geral" else category,
+        }
+
+    # 8) Resumos à Mão
+    if "resumo de matemática a mão" in blob or "resumo de física a mão" in blob or "resumo de fisica a mao" in blob:
+        subj_cat = "Física" if "física" in blob or "fisica" in blob else "Matemática"
+        subj_off = 10.0 if subj_cat == "Matemática" else 20.0
+        return {
+            "series_name": "Resumos à Mão",
+            "chapter_number": subj_off + (vol_num or lead_num),
+            "chapter_label": f"{subj_cat} {int(vol_num)}" if vol_num else subj_cat,
+            "author": author,
+            "section": "apostilas",
+            "category": subj_cat,
+        }
+
+    # 9) Mapas da Lulu 3.0
+    if "mapas da lulu" in blob:
+        return {
+            "series_name": "Mapas da Lulu 3.0",
+            "chapter_number": vol_num or lead_num,
+            "chapter_label": "Mapa Mental",
+            "author": "Mapas da Lulu",
+            "section": "apostilas",
+            "category": category,
+        }
+
+    # 10) Curso de Física Básica — Nussenzveig (before Física Clássica so Vol 4 stays with Vols 1-3!)
+    if "nussenzveig" in blob or "curso de física básica" in blob or "curso de fisica basica" in blob:
+        return {
+            "series_name": "Curso de Física Básica — Nussenzveig",
+            "chapter_number": vol_num or lead_num,
+            "chapter_label": f"Vol. {int(vol_num)}" if vol_num else "Vol.",
+            "author": "H. Moysés Nussenzveig",
+            "section": "estudos",
+            "category": "Física",
+        }
+
+    # 11) Um Curso de Cálculo — Guidorizzi (unify casing "cálculo" vs "Cálculo")
+    if "um curso de cálculo" in blob or "um curso de calculo" in blob or "guidorizzi" in blob:
+        return {
+            "series_name": "Um Curso de Cálculo — Guidorizzi",
+            "chapter_number": vol_num or lead_num,
+            "chapter_label": f"Vol. {int(vol_num)}" if vol_num else "Vol.",
+            "author": author if author != "Autor desconhecido" else "Hamilton Luiz Guidorizzi",
+            "section": "estudos",
+            "category": "Matemática",
+        }
+
+    # 12) Física Clássica (unify Volumes + Resoluções + Manual do Professor)
+    if "física clássica" in f_low or "fisica classica" in f_low or "física clássica" in t_low or "fisica classica" in t_low:
+        return {
+            "series_name": "Física Clássica",
+            "chapter_number": vol_num or lead_num,
+            "chapter_label": f"Vol. {int(vol_num)}" if vol_num else "Vol.",
+            "author": author if author != "Autor desconhecido" else "Caio Sérgio Calçada e José Luiz Sampaio",
+            "section": "estudos",
+            "category": "Física",
+        }
+
+    # 11) Coleção Rufino (Elementos da Matemática)
+    if "rufino" in f_low or "rufino" in t_low:
+        return {
+            "series_name": "Coleção Rufino — Elementos da Matemática",
+            "chapter_number": vol_num,
+            "chapter_label": f"Vol. {int(vol_num)}" if vol_num or "0" in f_low else "Vol.",
+            "author": "Marcelo Rufino de Oliveira",
+            "section": "estudos",
+            "category": "Matemática",
+        }
+
+    # 12) POR ASSUNTO — ITA / IME
+    if "por assunto" in f_low or "por_assunto" in f_low or "por assunto" in t_low:
+        return {
+            "series_name": "POR ASSUNTO — ITA / IME",
+            "chapter_number": {"Matemática": 1.0, "Física": 2.0, "Química": 3.0}.get(category, 4.0),
+            "chapter_label": category,
+            "author": author,
+            "section": "apostilas",
+            "category": category,
+        }
+
+    # 13) Tópicos de Física
+    if "tópicos de física" in f_low or "topicos de fisica" in f_low or "tópicos de física" in t_low:
+        return {
+            "series_name": "Tópicos de Física",
+            "chapter_number": vol_num,
+            "chapter_label": f"Vol. {int(vol_num)}" if vol_num else "Vol.",
+            "author": author if author != "Autor desconhecido" else "Gualter, Newton e Helou",
+            "section": "estudos",
+            "category": "Física",
+        }
+
+    # 14) Fundamentos da Matemática Elementar (Iezzi)
+    if "fundamentos da matemática elementar" in blob or "fundamentos de matemática elementar" in blob:
+        return {
+            "series_name": "Fundamentos da Matemática Elementar",
+            "chapter_number": vol_num,
+            "chapter_label": f"Vol. {int(vol_num)}" if vol_num else "Vol.",
+            "author": "Gelson Iezzi",
+            "section": "estudos",
+            "category": "Matemática",
+        }
+
+    # 15) Fundamentos de Física — Halliday & Resnick
+    if "halliday" in blob or ("fundamentos de física" in blob and "resnick" in blob):
+        return {
+            "series_name": "Fundamentos de Física — Halliday & Resnick",
+            "chapter_number": vol_num,
+            "chapter_label": f"Vol. {int(vol_num)}" if vol_num else "Vol.",
+            "author": "Halliday, Resnick e Walker",
+            "section": "estudos",
+            "category": "Física",
+        }
+
+    return {}
+
+
+def detect_series_and_chapter(title: str, filename: str = "", cover_text: str = "") -> tuple[str, float, str]:
+    """
+    Detects whether a book is part of a chapter/volume/brand collection so volumes render side-by-side.
     Returns (series_name, chapter_number, chapter_label).
     """
+    brand = detect_brand_collection(title=title, filename=filename, cover_text=cover_text)
+    if brand.get("series_name"):
+        return (
+            str(brand["series_name"])[:180],
+            float(brand.get("chapter_number") or 0.0),
+            str(brand.get("chapter_label") or "")[:60],
+        )
     base = Path(filename).stem if filename else title
     candidate = (title or base).strip()
     patterns = [
@@ -322,6 +584,10 @@ def _is_junk_pdf_meta(value: str) -> bool:
     v = str(value or "").strip()
     if not v or len(v) < 2 or len(v) > 180:
         return True
+    if re.match(r"^(?:author|creator|producer|title|subject|keywords|moddate|creationdate)\s*:", v, re.I):
+        return True
+    if re.search(r"\b(?:adobe\s+indesign|wkhtmltopdf|canon\s+ir|acrobat|pdfcreator|ghostscript|calibre|cs[456]\.indd)\b", v, re.I):
+        return True
     if v.lower().endswith((".pdf", ".epub", ".doc", ".docx", ".indd", ".ai", ".cdr", ".psd", ".tex", ".odt", ".rtf")):
         return True
     return bool(_JUNK_META_RX.search(v))
@@ -487,6 +753,7 @@ def extract_pdf_cip_metadata(file_path: Path) -> dict[str, str]:
                     "title": raw_title,
                     "author": raw_author,
                     "cip_text": block[:500],
+                    "cover_text": txt[:3500],
                 }
 
     # 2) Fallback: copyright line "© 2014 H. Moysés Nussenzveig" can supply accurate full author name
@@ -495,9 +762,9 @@ def extract_pdf_cip_metadata(file_path: Path) -> dict[str, str]:
         cand_a = re.sub(r"\s+", " ", m_copy.group(1)).strip(" .,-")
         cand_a = re.sub(r"\b([A-Z]),\s+([A-ZÀ-Ÿ])", r"\1. \2", cand_a)
         if _segment_author_score(cand_a) >= 2 and not _is_junk_pdf_meta(cand_a):
-            return {"author": cand_a}
+            return {"author": cand_a, "cover_text": txt[:3500]}
 
-    return {}
+    return {"cover_text": txt[:3500]}
 
 
 def extract_pdf_book_metadata(file_path: Path, original_name: str = "") -> dict[str, Any]:
@@ -521,13 +788,13 @@ def extract_pdf_book_metadata(file_path: Path, original_name: str = "") -> dict[
             )
             if proc.returncode == 0 and proc.stdout:
                 txt = proc.stdout.decode("utf-8", errors="ignore")
-                m_pages = re.search(r"^Pages:\s*(\d+)", txt, flags=re.M | re.I)
+                m_pages = re.search(r"^Pages:[ \t]*(\d+)", txt, flags=re.M | re.I)
                 if m_pages:
                     total_pages = max(1, int(m_pages.group(1)))
-                m_title = re.search(r"^Title:\s*(.+)$", txt, flags=re.M | re.I)
+                m_title = re.search(r"^Title:[ \t]*(.+)$", txt, flags=re.M | re.I)
                 if m_title:
                     info_title = m_title.group(1).strip()
-                m_author = re.search(r"^Author:\s*(.+)$", txt, flags=re.M | re.I)
+                m_author = re.search(r"^Author:[ \t]*(.+)$", txt, flags=re.M | re.I)
                 if m_author:
                     info_author = m_author.group(1).strip()
         except Exception:
@@ -572,6 +839,7 @@ def extract_pdf_book_metadata(file_path: Path, original_name: str = "") -> dict[
         "author": author,
         "total_pages": max(1, total_pages),
         "extra_hint": extra_hint,
+        "cover_text": str(cip.get("cover_text") or ""),
         "file_format": "pdf",
         "file_size": file_path.stat().st_size if file_path.exists() else 0,
     }
@@ -781,13 +1049,26 @@ def reanalyze_profile_library_books(profile_id: int) -> dict[str, Any]:
         )
         title = str(meta.get("title") or b.get("title") or "Livro").strip()
         author = str(meta.get("author") or "Autor desconhecido").strip()
+        cover_txt = str(meta.get("cover_text") or "")
         sec, cat = classify_book_section_and_category(
             title=title,
             author=author,
-            topic_hint=str(meta.get("extra_hint") or ""),
+            topic_hint=f"{meta.get('extra_hint') or ''} {cover_txt[:800]}".strip(),
             filename=lp.name,
         )
-        series_name, ch_num, ch_label = detect_series_and_chapter(title, lp.name)
+        brand_ov = detect_brand_collection(title=title, filename=lp.name, cover_text=cover_txt, author=author, section=sec, category=cat)
+        if brand_ov:
+            series_name = str(brand_ov.get("series_name") or "")
+            ch_num = float(brand_ov.get("chapter_number") or 0.0)
+            ch_label = str(brand_ov.get("chapter_label") or "")
+            if brand_ov.get("author"):
+                author = str(brand_ov["author"])
+            if brand_ov.get("section"):
+                sec = str(brand_ov["section"])
+            if brand_ov.get("category"):
+                cat = str(brand_ov["category"])
+        else:
+            series_name, ch_num, ch_label = detect_series_and_chapter(title, lp.name, cover_txt)
         with db.get_conn() as conn:
             conn.execute(
                 """
@@ -844,17 +1125,34 @@ def register_local_book(
     title = (title_override or meta["title"] or "Livro").strip()
     author = (author_override or meta["author"] or "Autor desconhecido").strip()
 
+    cover_txt = str(meta.get("cover_text") or "")
     auto_section, auto_category = classify_book_section_and_category(
         title=title,
         author=author,
-        topic_hint=f"{topic_hint} {meta.get('extra_hint') or ''}".strip(),
+        topic_hint=f"{topic_hint} {meta.get('extra_hint') or ''} {cover_txt[:800]}".strip(),
         filename=original_name or file_path.name,
     )
+    brand_ov = detect_brand_collection(
+        title=title,
+        filename=original_name or file_path.name,
+        cover_text=cover_txt,
+        author=author,
+        section=auto_section,
+        category=auto_category,
+    )
+    if brand_ov:
+        if not author_override and brand_ov.get("author"):
+            author = str(brand_ov["author"])
+        if brand_ov.get("section"):
+            auto_section = str(brand_ov["section"])
+        if brand_ov.get("category"):
+            auto_category = str(brand_ov["category"])
+
     sec_ov = section_override.strip().lower()
     section = sec_ov if sec_ov in ("estudos", "apostilas", "leitura") else auto_section
     category = category_override.strip() or auto_category
 
-    auto_series, ch_num, ch_label = detect_series_and_chapter(title, original_name or file_path.name)
+    auto_series, ch_num, ch_label = detect_series_and_chapter(title, original_name or file_path.name, cover_txt)
     series_name = series_override.strip() or auto_series
 
     saved = db.create_or_update_library_book(
