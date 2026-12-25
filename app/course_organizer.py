@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 from app import database as db
@@ -21,7 +22,7 @@ SUBJECT_TAXONOMIES: list[dict[str, Any]] = [
     {"module": "Eletromagnetismo — Eletrostática", "subject": "fisica", "keywords": ["eletrostatica", "carga eletrica", "coulomb", "campo eletrico", "potencial eletrico", "capacitor"]},
     {"module": "Eletromagnetismo — Eletrodinâmica e Circuitos", "subject": "fisica", "keywords": ["eletrodinamica", "circuito", "circuitos", "resistor", "resistores", "ohm", "corrente", "gerador", "receptor", "kirchhoff", "potencia eletrica"]},
     {"module": "Eletromagnetismo — Magnetismo e Indução", "subject": "fisica", "keywords": ["eletromag", "magnetismo", "campo magnetico", "lorentz", "faraday", "lenz", "inducao", "transformador"]},
-    {"module": "Física Moderna e Fundamentos", "subject": "fisica", "keywords": ["fisica moderna", "relatividade", "quantica", "fotoeletrico", "fisica basica", "ordem de grandeza", "analise dimensional"]},
+    {"module": "Física Moderna e Fundamentos", "subject": "fisica", "keywords": ["fisica moderna", "relatividade", "quantica", "fotoeletrico", "fisica basica", "ordem de grandeza", "analise dimensional", "operacoes basicas", "potenciacao", "radiciacao", "notacao cientifica", "unidades de medida", "sistema internacional", "algarismos significativos"]},
 
     # MATEMÁTICA
     {"module": "Matemática Básica e Aritmética", "subject": "matematica", "keywords": ["aritmetica", "fracao", "porcentagem", "razao", "proporcao", "regra de tres", "potenciacao", "radiciacao", "mmc", "mdc"]},
@@ -68,8 +69,12 @@ def _extract_parenthetical_tag(title: str) -> str | None:
     m = re.search(r"\(([^()]{3,36})\)", title or "")
     if not m:
         return None
-    raw = m.group(1).strip()
-    if re.match(r"^(20\d\d|parte\s*\d+|hd|full|live|aula\s*\d+)$", raw, flags=re.I):
+    raw = unicodedata.normalize("NFC", m.group(1)).strip()
+    if re.match(
+        r"^(20\d\d|\d{1,2}/\d{1,2}(?:/\d{2,4})?|parte\s*[0-9ivx]+|hd|full|live|aula\s*\d+|amarelo|azul|rosa|branco|cinza|verde|objetivas?|discursivas?|tipo\s*[a-z0-9]+|caderno\s*[a-z0-9]+|dia\s*\d+|ppl|libras|digital|simulado\s*\d*|\d+[ªº°]?\s*(?:fase|resolu[çc][ãa]o|aplica[çc][ãa]o|etapa|chamada|edi[çc][ãa]o))$",
+        raw,
+        flags=re.I,
+    ):
         return None
     return raw
 
@@ -147,7 +152,7 @@ def _classify_lesson_division(
         for entry in candidates:
             if any(_word_match(kw, tag_norm) or tag_norm == kw for kw in entry["keywords"]):
                 return entry["module"]
-        return tag.strip().title()
+        return unicodedata.normalize("NFC", tag).strip().title()
 
     return None
 
@@ -277,4 +282,331 @@ def organize_course_into_divisions(
         "modules_created": created_count,
         "divisions_count": len(division_order),
         "divisions": summary_divisions,
+    }
+
+
+def _split_frente_subtopic(division_label: str) -> tuple[str, str]:
+    """Splits a division label like 'Mecânica — Cinemática' into ('Mecânica', 'Cinemática')."""
+    lbl = (division_label or "").strip()
+    for sep in (" — ", " - ", ": "):
+        if sep in lbl:
+            left, right = lbl.split(sep, 1)
+            return left.strip(), right.strip()
+    # Map broad single-level labels into logical (Frente, Subtópico)
+    frente_map = {
+        "Geometria Plana": ("Geometria", "Geometria Plana"),
+        "Geometria Espacial": ("Geometria", "Geometria Espacial"),
+        "Geometria Analítica": ("Geometria", "Geometria Analítica"),
+        "Termologia e Termodinâmica": ("Termologia", "Termologia e Termodinâmica"),
+        "Óptica Geométrica e Física": ("Óptica", "Óptica Geométrica e Física"),
+        "Ondulatória e Acústica": ("Ondulatória", "Ondulatória e Acústica"),
+        "Física Moderna e Fundamentos": ("Física Moderna & Base", "Física Moderna e Fundamentos"),
+        "Matemática Básica e Aritmética": ("Matemática Básica", "Aritmética e Operações"),
+        "Álgebra e Funções": ("Álgebra", "Funções e Equações"),
+        "Trigonometria": ("Trigonometria", "Trigonometria"),
+        "Combinatória, Probabilidade e Estatística": ("Combinatória & Estatística", "Combinatória, Probabilidade e Estatística"),
+        "Matrizes, Sistemas e Números Complexos": ("Álgebra Linear & Complexos", "Matrizes, Sistemas e Complexos"),
+        "Química Geral e Atomística": ("Química Geral", "Atomística, Ligações e Inorgânica"),
+        "Estequiometria e Soluções": ("Química Geral", "Estequiometria e Soluções"),
+        "Físico-Química (Termo, Cinética e Equilíbrio)": ("Físico-Química", "Termoquímica, Cinética e Equilíbrio"),
+        "Eletroquímica e Radioatividade": ("Físico-Química", "Eletroquímica e Radioatividade"),
+        "Química Orgânica": ("Química Orgânica", "Funções, Isomeria e Reações Orgânicas"),
+        "Citologia e Bioquímica": ("Biologia Celular", "Citologia e Bioquímica"),
+        "Genética e Biotecnologia": ("Genética", "Genética e Biotecnologia"),
+        "Ecologia e Meio Ambiente": ("Ecologia", "Ecologia e Meio Ambiente"),
+        "Fisiologia Humana e Saúde": ("Fisiologia", "Fisiologia Humana e Saúde"),
+        "Evolução, Botânica e Zoologia": ("Biodiversidade", "Evolução, Botânica e Zoologia"),
+        "Comunicação, Funções e Gêneros Textuais": ("Interpretação & Linguagens", "Comunicação, Funções e Gêneros"),
+        "Literatura e Escolas Literárias": ("Literatura", "Escolas e Obras Literárias"),
+        "Gramática, Variação e Semântica": ("Gramática", "Variação, Sintaxe e Semântica"),
+        "Fundamentos e Proposta de Redação": ("Redação", "Fundamentos e Proposta"),
+        "Estrutura Dissertativa (Introdução, Desenvolvimento e Conclusão)": ("Redação", "Estrutura Dissertativa"),
+        "Repertório e Estilo": ("Redação", "Repertório e Competências"),
+        "Módulo Inicial / Introdução": ("Introdução & Base", "Boas-vindas e Fundamentos"),
+    }
+    if lbl in frente_map:
+        return frente_map[lbl]
+    return lbl or "Geral", "Geral"
+
+
+def _detect_module_header_name(lesson: dict[str, Any]) -> str | None:
+    """Detects explicit Telegram module/aula boundary titles like 'Guia - Aula 1 (Ondulatória).pdf' or 'Módulo 02 - ...'."""
+    title = unicodedata.normalize("NFC", str(lesson.get("title") or "").strip())
+    m_mod = re.match(r"^(?:m[óo]dulo|frente|unidade|cap[íi]tulo|bloco)\s*0*(\d+)[\s:\-–—.]*(.*)$", title, flags=re.I)
+    if m_mod:
+        num = int(m_mod.group(1))
+        rest = re.sub(r"\.[a-z0-9]{2,4}$", "", m_mod.group(2).strip(), flags=re.I)
+        return f"Módulo {num:02d}" + (f" — {rest[:48]}" if rest else "")
+
+    m_guide = re.match(r"^(?:\[[^\]]+\]\s*)?guia\s*[-–—:]\s*aula\s*0*(\d+)\s*(?:\(([^)]{2,45})\))?", title, flags=re.I)
+    if m_guide:
+        num = int(m_guide.group(1))
+        topic_tag = (m_guide.group(2) or "").strip()
+        return f"Aula {num:02d}" + (f" — {topic_tag}" if topic_tag else "")
+
+    m_aula = re.match(r"^aula\s*0*(\d+)\s*[-–—:]\s*(.+)$", title, flags=re.I)
+    if m_aula:
+        num = int(m_aula.group(1))
+        rest = re.sub(r"\.[a-z0-9]{2,4}$", "", m_aula.group(2).strip(), flags=re.I)
+        if len(rest) >= 4:
+            return f"Aula {num:02d} — {rest[:48]}"
+    return None
+
+
+def _is_explicit_topic_anchor(lesson: dict[str, Any]) -> bool:
+    """True when a lesson is a real Telegram structural header (Guia/Resumo/Lista/Módulo/Capítulo/Frente/Live) rather than an inner video."""
+    title = unicodedata.normalize("NFC", str(lesson.get("title") or "").strip())
+    if re.match(
+        r"^(?:\[[^\]]+\]\s*)?(?:guia|resumo|lista|resolu[çc][ãa]o|exerc[íi]cios?\s+complementares|m[óo]dulo|frente|cap[íi]tulo|unidade|bloco|slides?)\b",
+        title,
+        flags=re.I,
+    ):
+        return True
+    if re.match(r"^(?:\[[^\]]+\]\s*)?aula\s*0*\d+\s*[-–—:(]", title, flags=re.I):
+        return True
+    return False
+
+
+def _normalize_telegram_frente_label(raw_tag: str, course_subject: str | None) -> str:
+    """Maps raw Telegram tags like '(Eletromag)', '(Operações Básicas)', '(Ondulatória)' into clean, non-redundant top-level names."""
+    tag = unicodedata.normalize("NFC", (raw_tag or "").strip())
+    tn = db._normalize_text(tag)
+    if not tn:
+        return ""
+    if course_subject == "fisica":
+        if any(k in tn for k in ("operacoes basicas", "potenciacao", "radiciacao", "fisica basica", "unidades", "grandezas", "matematica basica")):
+            return "Física Básica"
+        if any(k in tn for k in ("termolog", "calorimet", "termodin", "gases", "dilatacao")):
+            return "Termologia"
+        if any(k in tn for k in ("cinematic", "mru", "mruv", "lancamento", "movimento circular", "mcu", "funcao horaria")):
+            return "Cinemática"
+        if any(k in tn for k in ("eletrodinamic", "circuito")):
+            return "Eletrodinâmica"
+        if any(k in tn for k in ("eletrostatic",)):
+            return "Eletrostática"
+        if any(k in tn for k in ("eletromag", "magnetismo", "inducao")):
+            return "Eletromagnetismo"
+        if any(k in tn for k in ("dinamica impulsiva", "impulso", "colis")):
+            return "Impulso e Quantidade de Movimento"
+        if any(k in tn for k in ("trabalho", "energia")):
+            return "Trabalho e Energia"
+        if "dinamic" in tn:
+            return "Dinâmica"
+        if "estatic" in tn:
+            return "Estática"
+        if "hidrostatic" in tn:
+            return "Hidrostática"
+        if "gravitac" in tn:
+            return "Gravitação"
+        if any(k in tn for k in ("optic", "espelho", "lente", "reflexao", "refracao", "eclipse")):
+            return "Óptica"
+        if any(k in tn for k in ("ondulat", "acustic", "mhs")):
+            return "Ondulatória"
+        if any(k in tn for k in ("moderna", "quantica", "relatividade")):
+            return "Física Moderna"
+    # Keep clean original tag (e.g. from any other subject/course)
+    return tag[:48]
+
+
+def _lesson_safe_classification_text(lesson: dict[str, Any]) -> str:
+    """Uses lesson title and only pairs pdf_title when it actually belongs to the same Telegram neighborhood."""
+    title = str(lesson.get("title") or "")
+    pdf_title = str(lesson.get("pdf_title") or "")
+    v_mid = lesson.get("video_message_id")
+    p_mid = lesson.get("pdf_message_id")
+    if pdf_title and v_mid and p_mid and abs(int(v_mid) - int(p_mid)) > 25:
+        pdf_title = ""
+    return f"{title} {pdf_title}".strip()
+
+
+def _infer_block_frente_lookahead(
+    lessons: list[dict[str, Any]],
+    start_idx: int,
+    course_name: str,
+    course_subject: str | None,
+) -> str | None:
+    """When a 'Guia - Aula 1.pdf' has no parenthetical tag, scans the next ~35 lesson titles to identify the block's real topic."""
+    window = lessons[start_idx : start_idx + 35]
+    combined = " ".join(
+        unicodedata.normalize("NFC", str(x.get("title") or ""))
+        for x in window
+    )
+    norm = db._normalize_text(combined)
+    if course_subject == "fisica":
+        # Direct strong signals for untagged Replay blocks (Cinemática, Óptica, etc.)
+        if any(k in norm for k in ("espelhos planos", "espelho", "feixes", "luz monocromatica", "eclipses", "leis da reflexao", "lentes", "refracao")):
+            return "Óptica"
+        if any(k in norm for k in ("funcao horaria", "velocidade media", "mru", "mruv", "queda livre", "lancamento horizontal", "lancamento obliquo", "movimento uniforme")):
+            return "Cinemática"
+    det = _classify_lesson_division({"title": combined, "pdf_title": "", "description": ""}, course_name, course_subject=course_subject)
+    if det:
+        f_name, sub_name = _split_frente_subtopic(det)
+        # Prefer specific subtopic name (e.g. Cinemática, Dinâmica, Óptica) over broad Mecânica
+        cand = sub_name if sub_name and sub_name.lower() != "geral" else f_name
+        return _normalize_telegram_frente_label(cand, course_subject) or cand
+    return None
+
+
+def build_course_hierarchy(profile_id: int, course_id: int) -> dict[str, Any]:
+    """
+    Builds a clean, Telegram-faithful navigation tree for Meus Cursos:
+      Assunto / Frente (in exact Telegram chronological order) -> Módulos / Aulas
+    Eliminates redundant mini-subtopics (e.g. Ondulatória / Ondulatória e Acústica) and NEVER pulls
+    inner videos/exercises out of their contiguous Telegram sequence.
+    """
+    course = db.get_course(profile_id, course_id)
+    if not course:
+        raise ValueError("Curso não encontrado.")
+    lessons = db.list_lessons(profile_id, area_id=course_id)
+    db_modules = {int(m["id"]): m["title"] for m in db.list_modules(profile_id, area_id=course_id)}
+
+    if not lessons:
+        return {"course_id": course_id, "course_subject": None, "total_lessons": 0, "frentes": []}
+
+    # Strict Telegram top-to-bottom chronological order
+    lessons.sort(key=db._telegram_lesson_sort_key)
+    course_subject = _infer_course_subject(course["name"], lessons)
+
+    # True only when the course actually uses Telegram "Guia - Aula X (Tema)" / "Módulo X" structural headers
+    tagged_anchors = sum(
+        1
+        for l in lessons
+        if _is_explicit_topic_anchor(l)
+        and (
+            _extract_parenthetical_tag(str(l.get("title") or ""))
+            or re.match(r"^(?:\[[^\]]+\]\s*)?(?:guia|m[óo]dulo|cap[íi]tulo|frente)\b", str(l.get("title") or ""), flags=re.I)
+        )
+    )
+    has_explicit_anchors = tagged_anchors >= 3
+
+    # Step 1: Assign every lesson to a clean top-level Frente strictly respecting contiguous Telegram blocks
+    frente_order: list[str] = []
+    frente_lessons: dict[str, list[dict[str, Any]]] = {}
+    active_frente = "Introdução & Início"
+
+    for idx, l in enumerate(lessons):
+        mod_id = l.get("module_id")
+        if mod_id and int(mod_id) in db_modules:
+            raw_mod = db_modules[int(mod_id)]
+            f_name, _ = _split_frente_subtopic(raw_mod)
+            active_frente = f_name or raw_mod
+        elif has_explicit_anchors:
+            # Only explicit Telegram block headers can change the active topic!
+            if _is_explicit_topic_anchor(l):
+                title_clean = unicodedata.normalize("NFC", str(l.get("title") or ""))
+                tag = _extract_parenthetical_tag(title_clean)
+                if tag:
+                    mapped = _normalize_telegram_frente_label(tag, course_subject)
+                    if mapped:
+                        active_frente = mapped
+                elif re.match(r"^(?:\[[^\]]+\]\s*)?guia\s*[-–—:]\s*aula\s*0*1\b", title_clean, flags=re.I):
+                    # Untagged "Guia - Aula 1.pdf" starts a new topic block (e.g. Cinemática or Óptica Replay)
+                    inferred = _infer_block_frente_lookahead(lessons, idx, course["name"], course_subject)
+                    if inferred:
+                        active_frente = inferred
+                else:
+                    safe_l = dict(l, pdf_title="")
+                    det = _classify_lesson_division(safe_l, course["name"], course_subject=course_subject)
+                    if det:
+                        f_name, sub_name = _split_frente_subtopic(det)
+                        cand = sub_name if sub_name and sub_name.lower() != "geral" else f_name
+                        active_frente = _normalize_telegram_frente_label(cand, course_subject) or cand
+        else:
+            # Flat course without "Guia -" headers: classify smoothly using safe text
+            safe_txt = _lesson_safe_classification_text(l)
+            safe_l = dict(l, title=safe_txt, pdf_title="", description="")
+            det = _classify_lesson_division(safe_l, course["name"], course_subject=course_subject)
+            if det:
+                f_name, sub_name = _split_frente_subtopic(det)
+                cand = f_name or sub_name
+                active_frente = _normalize_telegram_frente_label(cand, course_subject) or cand
+
+        if active_frente not in frente_lessons:
+            frente_order.append(active_frente)
+            frente_lessons[active_frente] = []
+        frente_lessons[active_frente].append(l)
+
+    # Step 2: Inside each Frente, group strictly in Telegram order into clean Módulos (NO redundant subtopic layer!)
+    frentes_out: list[dict[str, Any]] = []
+    for f_idx, frente_name in enumerate(frente_order):
+        flist = frente_lessons[frente_name]
+        mod_groups: list[tuple[str, list[dict[str, Any]]]] = []
+        cur_mod_name = ""
+        cur_mod_lessons: list[dict[str, Any]] = []
+
+        for l in flist:
+            hdr = _detect_module_header_name(l)
+            if hdr and hdr != cur_mod_name:
+                if cur_mod_lessons:
+                    mod_groups.append((cur_mod_name or f"Introdução — {frente_name}", cur_mod_lessons))
+                cur_mod_name = hdr
+                cur_mod_lessons = [l]
+            else:
+                cur_mod_lessons.append(l)
+        if cur_mod_lessons:
+            mod_groups.append((cur_mod_name or frente_name, cur_mod_lessons))
+
+        # Avoid pointless 1-lesson mini-modules (e.g. a 17-lesson course where each video is "Aula 1 - ...", "Aula 2 - ...")
+        if len(mod_groups) > 1 and (len(flist) / len(mod_groups)) < 2.0:
+            mod_groups = [(frente_name, flist)]
+
+        # If a frente has 1 huge flat block (> 24 lessons) with zero headers, split cleanly into sequential parts of 20.
+        if len(mod_groups) == 1 and len(mod_groups[0][1]) > 24:
+            chunk_size = 20
+            all_l = mod_groups[0][1]
+            mod_groups = []
+            for bi in range(0, len(all_l), chunk_size):
+                chunk = all_l[bi : bi + chunk_size]
+                part_num = (bi // chunk_size) + 1
+                mod_groups.append((f"{frente_name} — Parte {part_num:02d}", chunk))
+
+        modules_out: list[dict[str, Any]] = []
+        f_done = 0
+        f_min = 0
+        for m_idx, (m_name, m_lessons) in enumerate(mod_groups):
+            m_done = sum(1 for x in m_lessons if x.get("completed"))
+            m_min = sum(int(x.get("estimated_minutes") or 0) for x in m_lessons)
+            f_done += m_done
+            f_min += m_min
+            modules_out.append(
+                {
+                    "id": f"f{f_idx}_s0_m{m_idx}",
+                    "name": m_name,
+                    "lessons_count": len(m_lessons),
+                    "completed_count": m_done,
+                    "duration_minutes": m_min,
+                    "lesson_ids": [int(x["id"]) for x in m_lessons],
+                }
+            )
+
+        subtopics_out = [
+            {
+                "id": f"f{f_idx}_s0",
+                "name": frente_name,
+                "lessons_count": len(flist),
+                "completed_count": f_done,
+                "duration_minutes": f_min,
+                "modules_count": len(modules_out),
+                "modules": modules_out,
+            }
+        ]
+
+        frentes_out.append(
+            {
+                "id": f"f{f_idx}",
+                "name": frente_name,
+                "lessons_count": len(flist),
+                "completed_count": f_done,
+                "duration_minutes": f_min,
+                "subtopics_count": len(subtopics_out),
+                "modules_count": len(modules_out),
+                "subtopics": subtopics_out,
+            }
+        )
+
+    return {
+        "course_id": course_id,
+        "course_subject": course_subject,
+        "total_lessons": len(lessons),
+        "frentes": frentes_out,
     }

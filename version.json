@@ -8,7 +8,8 @@
     "Gráfico de Streak responsivo na tela inicial (14 dias em barras + grade de 28 dias) ao lado da frase diária de filósofos e sociólogos com mini retrato offline",
     "Novo formulário nativo de Experiência & Melhorias integrado ao visual do Legacy",
     "Topo do dashboard mais limpo com botões de Avaliar, Modo Claro/Noturno e botão Atualizar exibido apenas quando houver nova versão disponível",
-    "Banco de Questões com 49.800+ questões oficiais pré-carregadas na abertura, resoluções pedagógicas detalhadas e exportação de listas em PDF"
+    "Banco de Questões com 71.369 questões oficiais pré-carregadas na abertura, resoluções pedagógicas com cálculos passo a passo e exportação de listas em PDF"
   ],
-  "feedback_webhook_url": "https://script.google.com/macros/s/AKfycbzuH2KVeLcGRMrim51974doxbtcrluJtjtZcXcAsUJDUUKxx_yx3VN_88VL-x27Pu1U/exec"
+  "feedback_webhook_url": "https://script.google.com/macros/s/AKfycbzuH2KVeLcGRMrim51974doxbtcrluJtjtZcXcAsUJDUUKxx_yx3VN_88VL-x27Pu1U/exec",
+  "question_bank_total": 71369
 }

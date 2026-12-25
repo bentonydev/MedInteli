@@ -382,6 +382,7 @@ async def generate_flashcards_for_lesson(
             "front": c["front"],
             "back": c["back"],
             "hint": c.get("hint", ""),
+            "card_type": c.get("card_type", "qa"),
             "source_type": source_type,
             "source_label": source_label,
         }
@@ -398,3 +399,253 @@ async def generate_flashcards_for_lesson(
         "ai_warning": ai_warning,
         "flashcards": saved,
     }
+
+
+def _build_offline_gap_flashcards(
+    gaps_comment: str,
+    topic_label: str,
+    count: int = 8,
+) -> list[dict[str, str]]:
+    """
+    Creates high-retention atomic flashcards directly from the student's post-lesson gap comment
+    WITHOUT needing AI (active recall, 1 idea per card, Cloze {{...}} support, confusion/error cards).
+    """
+    cards: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def _push(front: str, back: str, hint: str = "", card_type: str = "qa") -> None:
+        f = re.sub(r"\s+", " ", front).strip()
+        b = re.sub(r"\s+", " ", back).strip()
+        if not f or not b:
+            return
+        k = db._normalize_text(f)[:90]
+        if k in seen:
+            return
+        seen.add(k)
+        cards.append({"front": f[:360], "back": b[:480], "hint": hint[:180], "card_type": card_type})
+
+    raw_lines = [ln.strip() for ln in re.split(r"[\n;]+", gaps_comment or "") if ln.strip()]
+    for ln in raw_lines:
+        if len(cards) >= count:
+            break
+        cleaned = re.sub(r"^[\-\*•\d.)]+\s*", "", ln).strip()
+        if len(cleaned) < 6:
+            continue
+
+        # 1) Explicit Cloze syntax: "A força resultante é {{F = m · a}}"
+        cloze_matches = re.findall(r"\{\{(.+?)\}\}", cleaned)
+        if cloze_matches:
+            masked = re.sub(r"\{\{(.+?)\}\}", "[...]", cleaned)
+            answer_str = " / ".join(m.strip() for m in cloze_matches)
+            _push(
+                f"Complete a lacuna: {masked}",
+                f"{answer_str}\n\nFrase completa: {re.sub(r'\{\{(.+?)\}\}', r'\1', cleaned)}",
+                f"Lacuna pós-aula • {topic_label}",
+                card_type="cloze",
+            )
+            continue
+
+        # 2) Explicit "Termo: definição" or "Pergunta? Resposta"
+        m_q = re.match(r"^(.{6,160}\?)\s+(.{4,360})$", cleaned)
+        if m_q:
+            _push(m_q.group(1), m_q.group(2), f"Dúvida pós-aula • {topic_label}", card_type="qa")
+            continue
+
+        m_colon = re.match(r"^([^:–—=]{3,70})\s*(?::|—|–|->|=>)\s*(.{4,360})$", cleaned)
+        if m_colon:
+            lhs, rhs = m_colon.group(1).strip(), m_colon.group(2).strip()
+            _push(
+                f"Explique com objetividade ({topic_label}): {lhs}?",
+                rhs,
+                "1 ideia por cartão • Recall ativo",
+                card_type="qa",
+            )
+            continue
+
+        # 3) Confusion / comparison pattern: "confundo X com Y" / "diferença entre X e Y"
+        m_conf = re.search(
+            r"(?:confund[oi]|mistur[oi]|diferen[cç]a entre|troco)\s+(.{2,60}?)\s+(?:com|e|vs\.?|versus)\s+(.{2,60}?)(?:[.!?]|$)",
+            cleaned,
+            flags=re.I,
+        )
+        if m_conf:
+            x_term = m_conf.group(1).strip(" ,.")
+            y_term = m_conf.group(2).strip(" ,.")
+            _push(
+                f"Qual é a diferença essencial entre \"{x_term}\" e \"{y_term}\" ({topic_label})?",
+                f"Diferencie critério por critério: o que define {x_term} e o que separa de {y_term}. (Lacuna anotada: {cleaned})",
+                "Armadilha comum • Compare lado a lado",
+                card_type="error",
+            )
+            continue
+
+        # 4) Formula pattern: "F = m * a" or "esqueci a fórmula de ..."
+        m_form = re.search(r"(?:f[oó]rmula|equa[cç][aã]o)\s+(?:de|da|do|para)\s+(.{3,80})", cleaned, flags=re.I)
+        if m_form:
+            subj = m_form.group(1).strip(" .?!")
+            _push(
+                f"Qual é a fórmula de {subj} e o significado de cada grandeza?",
+                f"Escreva a equação de {subj}, suas unidades no SI e em qual condição ela se aplica. (Sua nota: {cleaned})",
+                f"Fórmula-chave • {topic_label}",
+                card_type="cloze",
+            )
+            continue
+
+        # 5) Explicit difficulty / gap statement: "não entendi ...", "travei em ...", "esqueci ...", "tenho dificuldade em ..."
+        m_gap = re.match(
+            r"^(?:n[aã]o\s+entendi|travei\s+em|esqueci|tenho\s+dificuldade\s+(?:em|com|na|no)|d[uú]vida\s+(?:em|sobre|na|no)|preciso\s+revisar)\s+(.{4,200})$",
+            cleaned,
+            flags=re.I,
+        )
+        if m_gap:
+            gap_core = m_gap.group(1).strip(" .?!")
+            _push(
+                f"Lacuna pós-aula ({topic_label}): como funciona \"{gap_core}\" sem olhar o material?",
+                f"Explique \"{gap_core}\" em 2 frases simples com um exemplo prático. Dica: revise o trecho da aula e atualize este verso com sua síntese definitiva.",
+                "Tente responder em voz alta antes de virar",
+                card_type="error",
+            )
+            continue
+
+        # 6) General gap sentence -> convert to direct active-recall question or Cloze
+        if cleaned.endswith("?"):
+            _push(
+                cleaned,
+                f"Responda em suas próprias palavras com base na aula \"{topic_label}\" e confirme no material.",
+                "Pergunta ativa criada por você",
+                card_type="qa",
+            )
+        else:
+            words = cleaned.split()
+            if len(words) >= 6:
+                # Hide the most informative tail segment as a Cloze gap
+                cut = max(3, int(len(words) * 0.58))
+                hidden = " ".join(words[cut:])
+                masked = " ".join(words[:cut]) + " [...]"
+                _push(
+                    f"Complete ({topic_label}): {masked}",
+                    f"{hidden}\n\nCompleto: {cleaned}",
+                    "Complete mentalmente antes de revelar",
+                    card_type="cloze",
+                )
+            else:
+                _push(
+                    f"O que você precisa lembrar sobre \"{cleaned}\" ({topic_label})?",
+                    f"Sintetize o ponto central de \"{cleaned}\" em 1 ideia clara e objetiva.",
+                    "Atomicidade • 1 conceito por cartão",
+                    card_type="qa",
+                )
+
+    return cards[:count]
+
+
+async def generate_flashcards_from_gaps(
+    profile_id: int,
+    gaps_comment: str,
+    lesson_id: int | None = None,
+    topic_title: str = "",
+    use_ai: bool = False,
+    count: int = 8,
+) -> dict[str, Any]:
+    """
+    Generates targeted flashcards from a student's post-lesson gap comment or Feynman gaps.
+    Works 100% locally without AI by default, with optional Gemini AI enhancement.
+    """
+    gaps_clean = str(gaps_comment or "").strip()
+    if len(gaps_clean) < 6:
+        raise ValueError("Escreva ao menos uma lacuna ou comentário pós-aula para gerar flashcards.")
+
+    profile = db.get_profile(profile_id, include_secrets=True)
+    if not profile:
+        raise ValueError("Perfil não encontrado.")
+
+    lesson = db.get_lesson(profile_id, int(lesson_id)) if lesson_id else None
+    if lesson:
+        db.save_lesson_post_gaps(profile_id, int(lesson["id"]), gaps_clean)
+
+    label = (lesson.get("title") if lesson else "") or topic_title or "Estudo Ativo"
+    course_id = lesson["area_id"] if lesson else None
+    count = max(1, min(15, int(count or 8)))
+
+    generated: list[dict[str, str]] = []
+    used_ai = False
+    ai_warning = ""
+
+    api_key = (profile.get("gemini_api_key") or os.getenv("GEMINI_API_KEY") or "").strip()
+    model = profile.get("gemini_model") or os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+
+    if use_ai and GENAI_AVAILABLE and api_key:
+        try:
+            prompt = (
+                f"Você é especialista em aprendizado acelerado e flashcards de alta retenção (Active Recall + Atomicidade).\n"
+                f"Tema/Aula: {label}\n"
+                f"Lacunas e dúvidas declaradas pelo estudante após estudar:\n{gaps_clean}\n\n"
+                f"Crie até {count} flashcards em português do Brasil focados EXCLUSIVAMENTE nas lacunas acima.\n"
+                "Regras obrigatórias de qualidade:\n"
+                "1) Uma única ideia por cartão (atomicidade — respostas objetivas de 1 a 3 linhas).\n"
+                "2) Perguntas diretas e específicas (evite perguntas vagas).\n"
+                "3) Varie entre card_type='qa' (pergunta direta), 'cloze' (complete a lacuna [...]) e 'error' (armadilha/diferença que o aluno confunde).\n"
+                "Responda APENAS JSON válido: "
+                "[{\"front\": \"...\", \"back\": \"...\", \"hint\": \"...\", \"card_type\": \"qa|cloze|error\"}]"
+            )
+
+            def _call_ai() -> list[dict[str, str]]:
+                client = genai.Client(api_key=api_key)
+                resp = client.interactions.create(model=model, input=prompt)
+                raw_txt = ""
+                for out in getattr(resp, "outputs", None) or []:
+                    if getattr(out, "type", None) == "text" and getattr(out, "text", None):
+                        raw_txt += out.text
+                if not raw_txt:
+                    raw_txt = str(resp)
+                m = re.search(r"\[[\s\S]*\]", raw_txt)
+                if not m:
+                    return []
+                arr = json.loads(m.group(0), strict=False)
+                out_list: list[dict[str, str]] = []
+                for item in arr:
+                    if isinstance(item, dict) and item.get("front") and item.get("back"):
+                        ct = str(item.get("card_type") or "qa").lower()
+                        if ct not in ("qa", "cloze", "error"):
+                            ct = "qa"
+                        out_list.append(
+                            {
+                                "front": str(item["front"]).strip()[:360],
+                                "back": str(item["back"]).strip()[:480],
+                                "hint": str(item.get("hint") or "").strip()[:180],
+                                "card_type": ct,
+                            }
+                        )
+                return out_list[:count]
+
+            generated = await asyncio.to_thread(_call_ai)
+            if generated:
+                used_ai = True
+        except Exception as exc:
+            ai_warning = str(exc)
+
+    if not generated:
+        generated = _build_offline_gap_flashcards(gaps_clean, topic_label=label, count=count)
+
+    payload_items = [
+        {
+            "course_id": course_id,
+            "lesson_id": int(lesson["id"]) if lesson else None,
+            "front": c["front"],
+            "back": c["back"],
+            "hint": c.get("hint", ""),
+            "card_type": c.get("card_type", "qa"),
+            "source_type": "post_lesson_gaps",
+            "source_label": f"Lacunas: {label}",
+        }
+        for c in generated
+    ]
+    saved = db.create_flashcards_bulk(profile_id, payload_items)
+    return {
+        "created_count": len(saved),
+        "used_ai": used_ai,
+        "ai_warning": ai_warning,
+        "source_label": f"Lacunas: {label}",
+        "flashcards": saved,
+    }
+

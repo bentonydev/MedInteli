@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 from typing import Any
 
 import httpx
@@ -1342,7 +1344,7 @@ def _classify_subject_topic_subtopic(
     """
     subject = ""
     for m in (raw_materias or []):
-        m_low = str(m).strip().lower()
+        m_low = db._normalize_text(str(m))
         if m_low in ("redacao", "redação"):
             continue
         mapped = _RAW_MATERIA_MAP.get(m_low)
@@ -1537,6 +1539,31 @@ _TOPIC_CONCEPT_GUIDE: dict[str, str] = {
 }
 
 
+_CALC_SUBJECTS = {"Física", "Química", "Matemática"}
+
+_QUANTITY_RE = re.compile(
+    r"(?<!\w)(?:R\$\s*)?\d+(?:[.,]\d+)?(?:\s*[×x]\s*10\^?[-−+]?\d+)?\s*"
+    r"(?:km/h|m/s²|m/s2|m/s|cm/s|kg/m³|g/cm³|g/mol|mol/L|mol|mL|cm³|m³|cm²|m²|km²|"
+    r"kWh|kW|MW|mW|W|kJ|J|kcal|cal|kPa|Pa|atm|mmHg|MHz|kHz|Hz|mA|A|kV|V|kΩ|Ω|"
+    r"kN|N|kg|mg|g|km|cm|mm|nm|m|h|min|ms|s|°C|K|%|L|rad|°)(?![A-Za-zÀ-ÿ])",
+    flags=re.IGNORECASE,
+)
+
+
+def _extract_statement_quantities(statement: str, limit: int = 8) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for m in _QUANTITY_RE.finditer(statement or ""):
+        token = re.sub(r"\s+", " ", m.group(0)).strip()
+        key = token.lower()
+        if key not in seen:
+            seen.add(key)
+            found.append(token)
+            if len(found) >= limit:
+                break
+    return found
+
+
 def build_pedagogical_resolution(
     subject: str,
     topic: str,
@@ -1550,6 +1577,7 @@ def build_pedagogical_resolution(
     """
     Generates an informative, content-explaining (bizu_solution, detailed_solution) pair
     grounded in the actual concepts present in the statement and alternatives.
+    Includes structured step-by-step calculation blocks for Física, Química, and Matemática.
     """
     corr = str(correct_option or "A").strip().upper()[:1]
     corr_text = (options or {}).get(corr, "").strip()
@@ -1578,20 +1606,36 @@ def build_pedagogical_resolution(
         + ", relacione diretamente os conceitos centrais do tema às evidências apresentadas no enunciado.",
     )
 
+    is_calc_subject = subject in _CALC_SUBJECTS
+    quantities = _extract_statement_quantities(statement) if is_calc_subject else []
+
     lines: list[str] = []
     lines.append(f"Conteúdo cobrado: {subject} — {topic}" + (f" ({subtopic})" if subtopic else "") + ".")
 
     if corr_concepts:
         c_title, c_desc = corr_concepts[0]
-        lines.append(f"Explicação do conceito ({c_title}): {c_desc}")
+        lines.append(f"Explicação do conteúdo ({c_title}): {c_desc}")
         bizu = f"Bizu ({c_title}): {c_desc} Gabarito oficial: {corr}."
     elif other_concepts:
         c_title, c_desc = other_concepts[0]
-        lines.append(f"Base conceitual ({c_title}): {c_desc}")
+        lines.append(f"Explicação do conteúdo ({c_title}): {c_desc}")
         bizu = f"Bizu ({c_title}): {c_desc}"
     else:
         lines.append(f"Explicação do conteúdo: {topic_guide}")
         bizu = f"Bizu ({subtopic or topic}): {topic_guide}"
+
+    if is_calc_subject and quantities:
+        calc_block = [
+            "Roteiro organizado do cálculo:",
+            f"1. Dados identificados no enunciado: {', '.join(quantities)}.",
+            f"2. Relação / Princípio aplicado: {topic_guide}",
+            (
+                f"3. Substituição e verificação: padronize as unidades de medida, substitua os dados na relação de {subtopic or topic} "
+                f"e confira o resultado correspondente à alternativa {corr}"
+                + (f' ("{corr_text}").' if corr_text else ".")
+            ),
+        ]
+        lines.append("\n".join(calc_block))
 
     if corr_text:
         lines.append(f"Análise da alternativa correta ({corr}): \"{corr_text}\" atende diretamente ao comando da questão segundo o gabarito oficial ({exam_name} {exam_year}).")
@@ -1611,37 +1655,65 @@ def build_pedagogical_resolution(
                 break
     if distractor_notes:
         lines.append("Por que as demais alternativas não se aplicam:\n" + "\n".join(distractor_notes[:4]))
-    elif corr_concepts:
+    elif corr_concepts and not (is_calc_subject and quantities):
         lines.append(f"Dica de revisão: {topic_guide}")
 
-    return bizu[:600], "\n\n".join(lines)[:2800]
+    return bizu[:600], "\n\n".join(lines)[:3200]
 
 
 def _explain_question_gemini_sync(api_key: str, model: str, q: dict[str, Any]) -> tuple[str, str]:
     client = genai.Client(api_key=api_key)
     opts_str = "\n".join(f"{k}) {v}" for k, v in sorted((q.get("options") or {}).items()))
+    subj = str(q.get("subject") or "").strip()
+    is_calc = subj in _CALC_SUBJECTS
+
+    if is_calc:
+        detailed_instructions = (
+            '- "detailed_solution": explicação didática completa e organizada em blocos claros, usando texto limpo (sem LaTeX quebrado; use símbolos legíveis como ·, ², ³, √, Δ, °, →, ÷):\n'
+            "  Conteúdo cobrado: <Disciplina> — <Assunto> (<Subassunto>)\n\n"
+            "  Explicação do conteúdo: <resumo teórico objetivo do princípio físico, químico ou matemático>\n\n"
+            "  1. Dados fornecidos:\n"
+            "  - Liste cada grandeza/valor dado com sua unidade e eventuais conversões (ex.: km/h → m/s, g → mol).\n\n"
+            "  2. Fórmula / Princípio aplicado:\n"
+            "  - Apresente claramente a fórmula ou relação utilizada.\n\n"
+            "  3. Cálculos passo a passo:\n"
+            "  - Desenvolva cada substituição e operação linha por linha, de maneira muito organizada e sem pular etapas, mantendo as unidades.\n\n"
+            "  4. Análise da alternativa correta (<Letra>):\n"
+            "  - Relacione o resultado final à alternativa correta e comente brevemente os erros mais comuns nos distratores.\n"
+        )
+    else:
+        detailed_instructions = (
+            '- "detailed_solution": explicação didática completa estruturada assim:\n'
+            "  Conteúdo cobrado: <Disciplina> — <Assunto> (<Subassunto>)\n\n"
+            "  Explicação do conteúdo: <explicação teórica clara do conceito cobrado na questão>\n\n"
+            "  Análise da alternativa correta (<Letra>): <por que ela responde exatamente ao comando>\n\n"
+            "  Por que as demais alternativas não se aplicam: <análise breve dos principais distratores>.\n"
+        )
+
     prompt = (
-        f"Você é um professor especialista em vestibulares brasileiros ({q.get('exam_name')} {q.get('exam_year')}).\n"
-        f"Disciplina: {q.get('subject')} | Assunto: {q.get('topic')} / {q.get('subtopic', '')}\n"
+        f"Você é um professor especialista em vestibulares brasileiros e concursos ({q.get('exam_name')} {q.get('exam_year')}).\n"
+        f"Disciplina: {subj} | Assunto: {q.get('topic')} / {q.get('subtopic', '')}\n"
         f"Enunciado:\n{q.get('statement')}\n\n"
         f"Alternativas:\n{opts_str}\n\n"
         f"Gabarito oficial: {q.get('correct_option')}\n\n"
         "Responda em JSON válido com exatamente duas chaves:\n"
-        '- "bizu_solution": resumo curto e direto (2 a 3 linhas) explicando o conceito-chave para acertar rápido.\n'
-        '- "detailed_solution": explicação didática completa do conteúdo teórico cobrado na questão, por que a alternativa correta responde ao enunciado e por que os principais distratores estão incorretos.\n'
+        '- "bizu_solution": resumo curto e direto (2 a 3 linhas) explicando o conceito-chave ou atalho de cálculo para acertar rápido.\n'
+        f"{detailed_instructions}"
         "Responda SOMENTE com o objeto JSON."
     )
     inter = client.interactions.create(
         model=model,
         input=prompt,
-        generation_config={"temperature": 0.3, "max_output_tokens": 1400},
+        generation_config={"temperature": 0.25, "max_output_tokens": 1800},
     )
-    texts = [
-        getattr(o, "text", "")
-        for o in (getattr(inter, "outputs", None) or [])
-        if getattr(o, "type", None) == "text" and getattr(o, "text", "")
-    ]
-    raw = "\n".join(texts).strip()
+    raw = str(getattr(inter, "output_text", "") or "").strip()
+    if not raw:
+        texts = [
+            getattr(o, "text", "")
+            for o in (getattr(inter, "outputs", None) or [])
+            if getattr(o, "type", None) == "text" and getattr(o, "text", "")
+        ]
+        raw = "\n".join(texts).strip()
     m = re.search(r"\{[\s\S]*\}", raw)
     if not m:
         raise ValueError("A IA não retornou JSON válido.")
@@ -1713,9 +1785,85 @@ def _find_unicode_fonts() -> tuple[str | None, str | None]:
     return None, None
 
 
-def _pdf_safe_text(text: str, unicode_ready: bool) -> str:
+_MINIMAL_LOGO_PNG_CACHE: bytes | None = None
+_PDF_FONT_CMAP_CACHE: dict[str, set[int]] = {}
+
+
+def _get_font_cmap(font_path: str | None) -> set[int] | None:
+    if not font_path:
+        return None
+    if font_path in _PDF_FONT_CMAP_CACHE:
+        return _PDF_FONT_CMAP_CACHE[font_path]
+    try:
+        from fontTools.ttLib import TTFont
+
+        with TTFont(font_path, lazy=True) as tt:
+            cmap = set(tt.getBestCmap().keys())
+        _PDF_FONT_CMAP_CACHE[font_path] = cmap
+        return cmap
+    except Exception:
+        return None
+
+
+def _get_minimal_logo_png_bytes() -> bytes | None:
+    """Returns a compact, softly rounded PNG of the Legacy logo for crisp minimalist PDF headers."""
+    global _MINIMAL_LOGO_PNG_CACHE
+    if _MINIMAL_LOGO_PNG_CACHE is not None:
+        return _MINIMAL_LOGO_PNG_CACHE or None
+
+    logo_path = db.BASE_DIR / "static" / "img" / "logo-legacy.png"
+    if not logo_path.exists():
+        _MINIMAL_LOGO_PNG_CACHE = b""
+        return None
+    try:
+        from PIL import Image, ImageDraw
+
+        with Image.open(logo_path) as img:
+            im = img.convert("RGBA").resize((160, 160), Image.Resampling.LANCZOS)
+            mask = Image.new("L", im.size, 0)
+            draw = ImageDraw.Draw(mask)
+            draw.rounded_rectangle([(0, 0), (159, 159)], radius=32, fill=255)
+            im.putalpha(mask)
+            buf = io.BytesIO()
+            im.save(buf, format="PNG", optimize=True)
+            _MINIMAL_LOGO_PNG_CACHE = buf.getvalue()
+            return _MINIMAL_LOGO_PNG_CACHE
+    except Exception:
+        try:
+            _MINIMAL_LOGO_PNG_CACHE = logo_path.read_bytes()
+            return _MINIMAL_LOGO_PNG_CACHE
+        except Exception:
+            _MINIMAL_LOGO_PNG_CACHE = b""
+            return None
+
+
+def _pdf_safe_text(text: str, unicode_ready: bool, font_cmap: set[int] | None = None) -> str:
     s = str(text or "").replace("\r\n", "\n").replace("\r", "\n").replace("\t", "  ")
+    # Strip PDF-scrape artifacts and normalize math alphanumerics so fpdf2 never renders stray symbols
+    s = re.sub(r"[\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]", "", s)
+    s = s.replace("\u00a0", " ").replace("¬", "")
+    s = re.sub(r"\s*#{3,}\s*", " ", s)
+    s = re.sub(
+        r"[\U0001d400-\U0001d7ff]",
+        lambda m: unicodedata.normalize("NFKC", m.group(0)),
+        s,
+    )
+    # Remove any non-BMP characters (e.g. emojis / supplementary PUA) unsupported by DejaVuSans
+    s = re.sub(r"[\U00010000-\U0010ffff]", "", s)
     if unicode_ready:
+        if font_cmap:
+            out_chars: list[str] = []
+            for ch in s:
+                cp = ord(ch)
+                if cp < 32 or cp in font_cmap:
+                    out_chars.append(ch)
+                else:
+                    # Try NFKC decomposition (e.g. ligatures/math forms) before dropping unsupported glyphs
+                    decomposed = unicodedata.normalize("NFKC", ch)
+                    for dch in decomposed:
+                        if ord(dch) < 32 or ord(dch) in font_cmap:
+                            out_chars.append(dch)
+            s = "".join(out_chars)
         return s
     return s.encode("latin-1", errors="replace").decode("latin-1")
 
@@ -1727,7 +1875,7 @@ def generate_questions_pdf_bytes(
 ) -> bytes:
     """
     Generates a real downloadable PDF of filtered questions with:
-    - 'LEGACY • BANCO DE QUESTÕES' diagonal watermark on every page
+    - Minimalist Legacy logo header + subtle 'LEGACY • BANCO DE QUESTÕES' diagonal watermark
     - NO author/student name and NO generation date/timestamp
     - Clean Gabarito Oficial & Resolução section ONLY (NO Bizu)
     """
@@ -1738,15 +1886,20 @@ def generate_questions_pdf_bytes(
 
     reg_font, bold_font = _find_unicode_fonts()
     unicode_ready = bool(reg_font)
+    font_cmap = _get_font_cmap(reg_font) if unicode_ready else None
     font_name = "LegacySans" if unicode_ready else "Helvetica"
     diff_labels = {"facil": "Fácil", "medio": "Médio", "dificil": "Difícil"}
+    logo_bytes = _get_minimal_logo_png_bytes()
+
+    def _safe(txt: str) -> str:
+        return _pdf_safe_text(txt, unicode_ready, font_cmap)
 
     class _LegacyPDF(FPDF):
         def header(self) -> None:
             # Subtle diagonal watermark on every page
             with self.rotation(32, self.w / 2, self.h / 2):
                 self.set_font(font_name, "B", 34)
-                self.set_text_color(228, 228, 232)
+                self.set_text_color(232, 232, 236)
                 self.set_xy(0, self.h / 2 - 12)
                 self.cell(self.w, 16, "LEGACY  •  BANCO DE QUESTOES" if not unicode_ready else "LEGACY  •  BANCO DE QUESTÕES", align="C")
             self.set_text_color(20, 20, 24)
@@ -1755,8 +1908,9 @@ def generate_questions_pdf_bytes(
         def footer(self) -> None:
             self.set_xy(self.l_margin, -13)
             self.set_font(font_name, "", 8)
-            self.set_text_color(120, 120, 130)
-            self.cell(self.epw, 8, f"Legacy — Página {self.page_no()}" if unicode_ready else f"Legacy - Pagina {self.page_no()}", align="C")
+            self.set_text_color(125, 125, 136)
+            footer_txt = f"Legacy  •  Página {self.page_no()}" if unicode_ready else f"Legacy - Pagina {self.page_no()}"
+            self.cell(self.epw, 8, footer_txt, align="C")
 
     pdf = _LegacyPDF(orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=True, margin=18)
@@ -1766,20 +1920,38 @@ def generate_questions_pdf_bytes(
         pdf.add_font(font_name, "B", bold_font or reg_font)
 
     pdf.add_page()
-    clean_title = _pdf_safe_text(title or "Lista do Banco de Questões", unicode_ready)
+    clean_title = _safe(db.sanitize_question_text(title or "Lista do Banco de Questões"))
 
-    # Clean document title header (NO author name, NO date/time!)
-    pdf.set_x(pdf.l_margin)
-    pdf.set_font(font_name, "B", 15)
+    # Minimalist document header with compact Legacy logo (NO author name, NO date/time!)
+    header_top_y = pdf.get_y()
+    logo_size = 10.5
+    text_x = pdf.l_margin
+    text_w = pdf.epw
+    if logo_bytes:
+        pdf.image(io.BytesIO(logo_bytes), x=pdf.l_margin, y=header_top_y + 0.5, w=logo_size, h=logo_size)
+        text_x = pdf.l_margin + logo_size + 3.5
+        text_w = pdf.epw - logo_size - 3.5
+
+    pdf.set_xy(text_x, header_top_y)
+    pdf.set_font(font_name, "B", 7.5)
+    pdf.set_text_color(115, 115, 128)
+    pdf.cell(text_w, 4.0, "LEGACY", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_x(text_x)
+    pdf.set_font(font_name, "B", 13.5)
     pdf.set_text_color(17, 17, 21)
-    pdf.multi_cell(pdf.epw, 7, f"Legacy — {clean_title}" if unicode_ready else f"Legacy - {clean_title}", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font(font_name, "", 9.5)
-    pdf.set_text_color(90, 90, 102)
-    pdf.cell(pdf.epw, 6, _pdf_safe_text(f"{len(questions)} questão(ões)", unicode_ready), new_x="LMARGIN", new_y="NEXT")
+    pdf.multi_cell(text_w, 6.2, clean_title, new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_x(text_x)
+    pdf.set_font(font_name, "", 8.8)
+    pdf.set_text_color(100, 100, 112)
+    pdf.cell(text_w, 4.8, _safe(f"{len(questions)} questão(ões)"), new_x="LMARGIN", new_y="NEXT")
+
+    divider_y = max(pdf.get_y(), header_top_y + logo_size + 1.5) + 1.5
     pdf.set_draw_color(40, 40, 48)
-    pdf.set_line_width(0.5)
-    pdf.line(16, pdf.get_y() + 1, pdf.w - 16, pdf.get_y() + 1)
-    pdf.ln(5)
+    pdf.set_line_width(0.35)
+    pdf.line(16, divider_y, pdf.w - 16, divider_y)
+    pdf.set_y(divider_y + 5.0)
 
     for idx, q in enumerate(questions, start=1):
         diff_txt = diff_labels.get(str(q.get("difficulty", "")).lower(), str(q.get("difficulty", "")))
@@ -1791,17 +1963,19 @@ def generate_questions_pdf_bytes(
         pdf.set_x(pdf.l_margin)
         pdf.set_font(font_name, "B", 9)
         pdf.set_text_color(45, 45, 58)
-        pdf.multi_cell(pdf.epw, 5, _pdf_safe_text(meta, unicode_ready), new_x="LMARGIN", new_y="NEXT")
+        pdf.multi_cell(pdf.epw, 5, _safe(meta), new_x="LMARGIN", new_y="NEXT")
         pdf.ln(1)
 
+        stmt_clean = db.sanitize_question_text(q.get("statement", ""))
         pdf.set_font(font_name, "", 10)
         pdf.set_text_color(20, 20, 24)
-        pdf.multi_cell(pdf.epw, 5.2, _pdf_safe_text(q.get("statement", ""), unicode_ready), new_x="LMARGIN", new_y="NEXT")
+        pdf.multi_cell(pdf.epw, 5.2, _safe(stmt_clean), new_x="LMARGIN", new_y="NEXT")
         pdf.ln(1.5)
 
         for letter, opt_text in sorted((q.get("options") or {}).items()):
+            opt_clean = db.sanitize_question_text(opt_text)
             pdf.set_font(font_name, "", 9.5)
-            pdf.multi_cell(pdf.epw, 4.9, _pdf_safe_text(f"  {letter.lower()}) {opt_text}", unicode_ready), new_x="LMARGIN", new_y="NEXT")
+            pdf.multi_cell(pdf.epw, 4.9, _safe(f"  {letter.lower()}) {opt_clean}"), new_x="LMARGIN", new_y="NEXT")
 
         pdf.ln(2.5)
         pdf.set_draw_color(210, 210, 218)
@@ -1811,11 +1985,16 @@ def generate_questions_pdf_bytes(
 
     if include_answers and questions:
         pdf.add_page()
-        pdf.set_x(pdf.l_margin)
-        pdf.set_font(font_name, "B", 14)
+        gab_y = pdf.get_y()
+        if logo_bytes:
+            pdf.image(io.BytesIO(logo_bytes), x=pdf.l_margin, y=gab_y + 0.5, w=7.5, h=7.5)
+            pdf.set_xy(pdf.l_margin + 10.0, gab_y + 0.4)
+        else:
+            pdf.set_x(pdf.l_margin)
+        pdf.set_font(font_name, "B", 13)
         pdf.set_text_color(17, 17, 21)
-        pdf.cell(pdf.epw, 8, _pdf_safe_text("Gabarito Oficial & Resolução", unicode_ready), new_x="LMARGIN", new_y="NEXT")
-        pdf.ln(2)
+        pdf.cell(pdf.epw - (10.0 if logo_bytes else 0.0), 8, _safe("Gabarito Oficial & Resolução"), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_y(max(pdf.get_y(), gab_y + 9.0) + 1.5)
 
         # Compact answer-key grid (5 columns)
         col_w = pdf.epw / 5.0
@@ -1823,7 +2002,7 @@ def generate_questions_pdf_bytes(
         for i, q in enumerate(questions):
             label = f"Q{i + 1:02d}: {str(q.get('correct_option', 'A')).upper()}"
             pdf.set_draw_color(195, 195, 205)
-            pdf.cell(col_w - 1.5, 7, _pdf_safe_text(label, unicode_ready), border=1, align="C")
+            pdf.cell(col_w - 1.5, 7, _safe(label), border=1, align="C")
             if (i + 1) % 5 == 0:
                 pdf.ln(8)
             else:
@@ -1836,34 +2015,34 @@ def generate_questions_pdf_bytes(
         # Detailed resolutions ONLY (NO Bizu!)
         for idx, q in enumerate(questions, start=1):
             corr = str(q.get("correct_option", "A")).upper()
-            res_text = (q.get("detailed_solution") or "").strip()
+            res_text = db.sanitize_question_text((q.get("detailed_solution") or "").strip())
             if not res_text:
                 _, res_text = build_pedagogical_resolution(
                     subject=q.get("subject", "Geral"),
                     topic=q.get("topic", "Geral"),
                     subtopic=q.get("subtopic", ""),
-                    statement=q.get("statement", ""),
-                    options=q.get("options") or {},
+                    statement=db.sanitize_question_text(q.get("statement", "")),
+                    options={k: db.sanitize_question_text(v) for k, v in (q.get("options") or {}).items()},
                     correct_option=corr,
                     exam_name=q.get("exam_name", "ENEM"),
                     exam_year=int(q.get("exam_year") or 2024),
                 )
+                res_text = db.sanitize_question_text(res_text)
             pdf.set_x(pdf.l_margin)
             pdf.set_font(font_name, "B", 9.5)
             pdf.set_text_color(28, 28, 36)
             pdf.multi_cell(
                 pdf.epw,
                 5,
-                _pdf_safe_text(
+                _safe(
                     f"Questão {idx:02d} — Gabarito: {corr} ({q.get('exam_name', '')} {q.get('exam_year', '')})",
-                    unicode_ready,
                 ),
                 new_x="LMARGIN",
                 new_y="NEXT",
             )
             pdf.set_font(font_name, "", 9)
             pdf.set_text_color(45, 45, 55)
-            pdf.multi_cell(pdf.epw, 4.7, _pdf_safe_text(res_text, unicode_ready), new_x="LMARGIN", new_y="NEXT")
+            pdf.multi_cell(pdf.epw, 4.7, _safe(res_text), new_x="LMARGIN", new_y="NEXT")
             pdf.ln(2.5)
 
     out = pdf.output()
@@ -2022,15 +2201,20 @@ async def import_official_brazilian_archive(
         if {"code", "statement", "options_json", "detailed_solution"}.issubset(schema_names):
             now_iso = db.utc_now()
             inserted = 0
+            enriched = 0
             total_proc = 0
             with db.get_conn() as conn:
-                existing_codes = {
-                    r[0] for r in conn.execute("SELECT code FROM questions WHERE code != ''").fetchall()
+                existing_meta: dict[str, tuple[int, str, str, str]] = {
+                    str(r[1]): (int(r[0]), str(r[2] or ""), str(r[3] or ""), str(r[4] or ""))
+                    for r in conn.execute(
+                        "SELECT id, code, subtopic, bizu_solution, detailed_solution FROM questions WHERE code != ''"
+                    ).fetchall()
                 }
                 for batch in pf.iter_batches(batch_size=5000):
                     d = batch.to_pydict()
                     n = len(d["code"])
                     rows_to_insert: list[tuple[Any, ...]] = []
+                    rows_to_enrich: list[tuple[Any, ...]] = []
                     for i in range(n):
                         if total_proc >= target_count:
                             break
@@ -2038,10 +2222,21 @@ async def import_official_brazilian_archive(
                         if subj.lower() in ("redação", "redacao"):
                             continue
                         code = str(d["code"][i] or "").strip()
-                        if code and code in existing_codes:
+                        new_sub = str(d["subtopic"][i] or "")
+                        new_bizu = str(d["bizu_solution"][i] or "")
+                        new_det = str(d["detailed_solution"][i] or "")
+                        if code and code in existing_meta:
+                            qid, old_sub, old_bizu, old_det = existing_meta[code]
+                            upd_sub = old_sub or new_sub
+                            upd_bizu = new_bizu if (new_bizu and (not old_bizu or len(new_bizu) > len(old_bizu) + 30)) else old_bizu
+                            upd_det = new_det if (new_det and (not old_det or len(new_det) > len(old_det) + 80)) else old_det
+                            if (upd_sub, upd_bizu, upd_det) != (old_sub, old_bizu, old_det):
+                                rows_to_enrich.append((upd_sub, upd_bizu, upd_det, qid))
+                                existing_meta[code] = (qid, upd_sub, upd_bizu, upd_det)
+                                enriched += 1
                             continue
                         if code:
-                            existing_codes.add(code)
+                            existing_meta[code] = (-1, new_sub, new_bizu, new_det)
                         total_proc += 1
                         rows_to_insert.append(
                             (
@@ -2054,14 +2249,14 @@ async def import_official_brazilian_archive(
                                 str(d["difficulty"][i] or "medio"),
                                 subj or "Linguagens e Interpretação",
                                 str(d["topic"][i] or ""),
-                                str(d["subtopic"][i] or ""),
+                                new_sub,
                                 str(d["statement"][i] or ""),
                                 "",
                                 "",
                                 str(d["options_json"][i] or "{}"),
                                 str(d["correct_option"][i] or "A"),
-                                str(d["bizu_solution"][i] or ""),
-                                str(d["detailed_solution"][i] or ""),
+                                new_bizu,
+                                new_det,
                                 str(d["source"][i] or "bsvaz"),
                                 str(d["source_url"][i] or ""),
                                 None,
@@ -2080,8 +2275,14 @@ async def import_official_brazilian_archive(
                             rows_to_insert,
                         )
                         inserted += len(rows_to_insert)
+                    if rows_to_enrich:
+                        conn.executemany(
+                            "UPDATE questions SET subtopic = ?, bizu_solution = ?, detailed_solution = ? WHERE id = ?",
+                            rows_to_enrich,
+                        )
             return {
                 "inserted": inserted,
+                "enriched": enriched,
                 "processed": total_proc,
                 "source": "assets/acervo_questoes_oficial.parquet",
             }
@@ -2206,9 +2407,82 @@ def export_sqlite_questions_to_prebuilt_parquet(dest_path: str | None = None) ->
     return {"rows": len(rows), "path": out_path, "size_mb": size_mb}
 
 
+def _bundled_archive_signature(path: str | None = None) -> tuple[str, int]:
+    """Reads Parquet footer metadata (<1ms, zero data load) to detect archive updates."""
+    target = path or BUNDLED_ARCHIVE_PATH
+    if not os.path.exists(target):
+        return "", 0
+    try:
+        import pyarrow.parquet as pq
+
+        pf = pq.ParquetFile(target)
+        num_rows = int(pf.metadata.num_rows)
+        size = os.path.getsize(target)
+        return f"{num_rows}:{size}", num_rows
+    except Exception:
+        return "", 0
+
+
+def sync_internal_archive_and_version_config(
+    dest_path: str | None = None,
+    version_file: str | None = None,
+) -> dict[str, Any]:
+    """
+    Exports the full SQLite question bank into assets/acervo_questoes_oficial.parquet
+    and updates version.json (`question_bank_total` + highlight count) so the next
+    GitHub update automatically delivers the new total of questions to all users.
+    """
+    exp = export_sqlite_questions_to_prebuilt_parquet(dest_path=dest_path)
+    total_rows = int(exp.get("rows") or 0)
+    sig, _ = _bundled_archive_signature(dest_path or BUNDLED_ARCHIVE_PATH)
+    if sig:
+        try:
+            db.set_app_setting("bundled_archive_sig", sig)
+        except Exception:
+            pass
+
+    ver_path = version_file or os.path.join(os.path.dirname(os.path.dirname(__file__)), "version.json")
+    version_updated = False
+    if os.path.exists(ver_path):
+        try:
+            with open(ver_path, "r", encoding="utf-8") as f:
+                ver_data = json.load(f)
+            if isinstance(ver_data, dict):
+                ver_data["question_bank_total"] = total_rows
+                formatted_total = f"{total_rows:,}".replace(",", ".")
+                hl_text = (
+                    f"Banco de Questões com {formatted_total} questões oficiais pré-carregadas na abertura, "
+                    "resoluções pedagógicas com cálculos passo a passo e exportação de listas em PDF"
+                )
+                highlights = list(ver_data.get("highlights") or [])
+                replaced = False
+                for idx, h in enumerate(highlights):
+                    if "banco de questões" in str(h).lower():
+                        highlights[idx] = hl_text
+                        replaced = True
+                        break
+                if not replaced:
+                    highlights.append(hl_text)
+                ver_data["highlights"] = highlights
+                with open(ver_path, "w", encoding="utf-8") as f:
+                    json.dump(ver_data, f, ensure_ascii=False, indent=2)
+                    f.write("\n")
+                version_updated = True
+        except Exception:
+            version_updated = False
+
+    return {
+        "rows": total_rows,
+        "path": exp["path"],
+        "size_mb": exp["size_mb"],
+        "version_updated": version_updated,
+        "signature": sig,
+    }
+
+
 def ensure_bundled_archive_loaded_sync() -> int:
     """
-    Synchronously ensures the bundled 50,000+ pre-classified archive is loaded on startup
+    Synchronously ensures the bundled pre-classified archive is loaded/synced on startup
     (takes ~2s with pre-built Parquet, skipped during pytest).
     """
     if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("LEGACY_AUTO_IMPORT_ARCHIVE") == "0":
@@ -2216,25 +2490,42 @@ def ensure_bundled_archive_loaded_sync() -> int:
     if not os.path.exists(BUNDLED_ARCHIVE_PATH):
         return 0
     try:
+        sig, num_rows = _bundled_archive_signature(BUNDLED_ARCHIVE_PATH)
         with db.get_conn() as conn:
             cnt = int(conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0])
-        if cnt < 1000:
-            return asyncio.run(import_official_brazilian_archive(target_count=60000, cache_path=BUNDLED_ARCHIVE_PATH)).get("inserted", 0)
+        saved_sig = db.get_app_setting("bundled_archive_sig") or ""
+        if cnt < 1000 or (sig and saved_sig != sig):
+            res = asyncio.run(
+                import_official_brazilian_archive(
+                    target_count=max(250000, num_rows + 5000),
+                    cache_path=BUNDLED_ARCHIVE_PATH,
+                )
+            )
+            if sig:
+                db.set_app_setting("bundled_archive_sig", sig)
+            return int(res.get("inserted", 0))
     except Exception:
         pass
     return 0
 
 
 async def maybe_autoload_bundled_archive() -> None:
-    """Automatically loads ALL 50,000+ bundled official questions immediately on server startup (skipped in pytest)."""
+    """Automatically loads or incrementally syncs the bundled official questions on server startup (skipped in pytest)."""
     if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("LEGACY_AUTO_IMPORT_ARCHIVE") == "0":
         return
     if not os.path.exists(BUNDLED_ARCHIVE_PATH):
         return
     try:
+        sig, num_rows = _bundled_archive_signature(BUNDLED_ARCHIVE_PATH)
         with db.get_conn() as conn:
             cnt = int(conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0])
-        if cnt < 1000:
-            await import_official_brazilian_archive(target_count=60000, cache_path=BUNDLED_ARCHIVE_PATH)
+        saved_sig = db.get_app_setting("bundled_archive_sig") or ""
+        if cnt < 1000 or (sig and saved_sig != sig):
+            await import_official_brazilian_archive(
+                target_count=max(250000, num_rows + 5000),
+                cache_path=BUNDLED_ARCHIVE_PATH,
+            )
+            if sig:
+                db.set_app_setting("bundled_archive_sig", sig)
     except Exception:
         pass

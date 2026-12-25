@@ -183,6 +183,14 @@ async function loadQuestionsView(keepSolver = false) {
   qbState.lists = meta.lists || [];
   if (meta.xp) renderXpSidebar(meta.xp);
 
+  const btnCreateQ = document.getElementById("btn-qb-create");
+  if (btnCreateQ) btnCreateQ.classList.toggle("hidden", !meta.is_owner);
+  const btnTgImp = document.getElementById("btn-qb-tg-import");
+  if (btnTgImp) btnTgImp.classList.toggle("hidden", !meta.can_import_telegram_questions);
+  if (meta.can_import_telegram_questions) {
+    checkActiveTelegramQuestionsJob();
+  }
+
   const totalBadge = document.getElementById("qb-total-badge");
   if (totalBadge) totalBadge.textContent = Number(qbState.facets.total || 0).toLocaleString("pt-BR");
   const errBadge = document.getElementById("qb-err-count");
@@ -274,13 +282,18 @@ function renderQbFilterPanel() {
         .join("");
   }
 
-  // ENEM Edition dropdown
+  // ENEM Edition dropdown (only relevant for ENEM or "Todas")
   const edSel = document.getElementById("qb-filter-edition");
   if (edSel) {
+    const isEnemCompatible = (!f.exam_category || f.exam_category === "enem") && (!f.exam_name || f.exam_name.toUpperCase() === "ENEM");
+    if (!isEnemCompatible && f.exam_edition) {
+      f.exam_edition = "";
+    }
+    edSel.disabled = !isEnemCompatible;
     const baseEditions = ["Tradicional", "PPL / 2ª Aplicação", "Libras", "Ledor / Acessível", "Digital"];
     const merged = Array.from(new Set([...(facets.editions || []), ...baseEditions]));
     edSel.innerHTML =
-      `<option value="">Todas as Edições</option>` +
+      `<option value="">${isEnemCompatible ? "Todas as Edições (ENEM)" : "Edição (somente ENEM)"}</option>` +
       merged
         .map((ed) => `<option value="${escapeHtml(ed)}" ${ed === f.exam_edition ? "selected" : ""}>${escapeHtml(ed)}</option>`)
         .join("");
@@ -300,15 +313,76 @@ function renderQbFilterPanel() {
   if (searchInp && searchInp.value !== f.search) searchInp.value = f.search;
 
   renderQbTopicColumns();
+  scheduleQbLiveCount();
 
   const summary = document.getElementById("qb-filter-summary");
-  if (summary) {
+  if (summary && !qbState.liveCountText) {
     const totalN = Number(facets.total || 0).toLocaleString("pt-BR");
     const enemN = Number(facets.by_category?.enem || 0).toLocaleString("pt-BR");
     const vestN = Number(facets.by_category?.vestibular || 0).toLocaleString("pt-BR");
     const milN = Number(facets.by_category?.militar || 0).toLocaleString("pt-BR");
     summary.innerHTML = `Acervo ativo: <strong>${totalN} questões</strong> (${enemN} ENEM • ${vestN} Vestibulares • ${milN} Militares)`;
   }
+}
+
+let _qbCountTimer = null;
+function buildQbQueryParams(limitVal = null, offsetVal = null) {
+  const f = qbState.filters;
+  const qs = new URLSearchParams();
+  if (f.difficulty) qs.set("difficulty", f.difficulty);
+  if (f.exam_category) qs.set("exam_category", f.exam_category);
+  if (f.exam_name) qs.set("exam_name", f.exam_name);
+  if (f.exam_edition) qs.set("exam_edition", f.exam_edition);
+  if (f.exam_year) qs.set("exam_year", String(f.exam_year));
+  if (f.subject) qs.set("subject", f.subject);
+
+  // Pair each of the 3 topic columns accurately as topic::subtopic so multi-column OR filters never cancel out
+  const pairedTopics = [];
+  for (let i = 0; i < 3; i++) {
+    const t = (f.topics[i] || "").trim();
+    const s = (f.subtopics[i] || "").trim();
+    if (t && s) pairedTopics.push(`${t}::${s}`);
+    else if (t) pairedTopics.push(t);
+  }
+  if (pairedTopics.length) qs.set("topics", pairedTopics.join("||"));
+  if (f.status) qs.set("status", f.status);
+  if (f.code) qs.set("code", f.code);
+  if (f.list_id) qs.set("list_id", f.list_id);
+  if (f.search) qs.set("search", f.search);
+  if (f.only_errors) qs.set("only_errors", "true");
+  if (limitVal != null) qs.set("limit", String(limitVal));
+  if (offsetVal != null) qs.set("offset", String(offsetVal));
+  return qs;
+}
+
+function scheduleQbLiveCount() {
+  if (!state.profile) return;
+  if (_qbCountTimer) clearTimeout(_qbCountTimer);
+  _qbCountTimer = setTimeout(async () => {
+    try {
+      const qs = buildQbQueryParams(1, 0);
+      qs.delete("code");
+      qs.delete("only_errors");
+      qs.delete("list_id");
+      const res = await api(`/api/profiles/${state.profile.id}/questions?${qs.toString()}`);
+      const count = Number(res.total || 0);
+      const applyBtn = document.getElementById("btn-qb-apply-filters");
+      if (applyBtn) {
+        applyBtn.textContent = `Filtrar questões (${count.toLocaleString("pt-BR")})`;
+      }
+      const summary = document.getElementById("qb-filter-summary");
+      if (summary) {
+        const totalAll = Number(qbState.facets?.total || count).toLocaleString("pt-BR");
+        summary.innerHTML =
+          count === Number(qbState.facets?.total || -1)
+            ? `Acervo ativo: <strong>${totalAll} questões</strong> prontas para treino`
+            : `Filtro atual: <strong>${count.toLocaleString("pt-BR")} questão(ões)</strong> encontrada(s) de ${totalAll}`;
+        qbState.liveCountText = summary.innerHTML;
+      }
+    } catch {
+      // Non-blocking
+    }
+  }, 160);
 }
 
 function renderQbTopicColumns() {
@@ -371,6 +445,7 @@ function renderQbListsScreen() {
         <div class="row gap-xs wrap">
           <button type="button" class="btn btn-primary btn-sm" data-open-qlist="${l.id}">Abrir Lista</button>
           <button type="button" class="btn btn-secondary btn-sm" data-pdf-qlist="${l.id}">Salvar PDF</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-del-qlist="${l.id}" style="color:var(--danger);margin-left:auto;">Remover</button>
         </div>
       </div>`
     )
@@ -389,30 +464,40 @@ function renderQbListsScreen() {
       openExportPdfModal({ list_id: btn.dataset.pdfQlist, title: lst?.name || "Lista de Questões", maxCount: lst?.items_count || 50 });
     })
   );
+  grid.querySelectorAll("[data-del-qlist]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const listId = btn.dataset.delQlist;
+      const lst = qbState.lists.find((x) => String(x.id) === String(listId));
+      const label = lst?.name || "esta lista";
+      if (!window.confirm(`Remover a lista "${label}"?\n\nAs questões continuam salvas normalmente no Banco de Questões.`)) {
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await api(`/api/profiles/${state.profile.id}/question-lists/${listId}`, { method: "DELETE" });
+        qbState.lists = qbState.lists.filter((x) => String(x.id) !== String(listId));
+        if (String(qbState.filters.list_id) === String(listId)) {
+          qbState.filters.list_id = "";
+        }
+        const listsBadge = document.getElementById("qb-lists-count");
+        if (listsBadge) listsBadge.textContent = String(qbState.lists.length);
+        renderQbListsScreen();
+        toast(`Lista "${label}" removida!`);
+      } catch (err) {
+        btn.disabled = false;
+        toast(`Erro ao remover lista: ${err.message || err}`, "error");
+      }
+    })
+  );
 }
 
 async function fetchAndShowQbSolver(keepIndex = false) {
   if (!state.profile) return;
   const pid = state.profile.id;
   const f = qbState.filters;
-  const qs = new URLSearchParams();
-  if (f.difficulty) qs.set("difficulty", f.difficulty);
-  if (f.exam_category) qs.set("exam_category", f.exam_category);
-  if (f.exam_name) qs.set("exam_name", f.exam_name);
-  if (f.exam_edition) qs.set("exam_edition", f.exam_edition);
-  if (f.exam_year) qs.set("exam_year", String(f.exam_year));
-  if (f.subject) qs.set("subject", f.subject);
   const activeTopics = f.topics.filter(Boolean);
   const activeSubs = f.subtopics.filter(Boolean);
-  if (activeTopics.length) qs.set("topics", activeTopics.join("||"));
-  if (activeSubs.length) qs.set("subtopics", activeSubs.join("||"));
-  if (f.status) qs.set("status", f.status);
-  if (f.code) qs.set("code", f.code);
-  if (f.list_id) qs.set("list_id", f.list_id);
-  if (f.search) qs.set("search", f.search);
-  if (f.only_errors) qs.set("only_errors", "true");
-  qs.set("limit", String(qbState.pageSize));
-  qs.set("offset", String(qbState.offset));
+  const qs = buildQbQueryParams(qbState.pageSize, qbState.offset);
 
   const data = await api(`/api/profiles/${pid}/questions?${qs.toString()}`);
   qbState.items = data.items || [];
@@ -724,6 +809,9 @@ function renderCurrentQuestion() {
     qbState.answeredResult = res;
     q.last_attempt = res.attempt;
     q.in_error_notebook = res.in_error_notebook;
+    if (res.spaced_review?.message) {
+      toast(res.spaced_review.message);
+    }
     if (res.xp_summary) renderXpSidebar(res.xp_summary);
     const errBadge = document.getElementById("qb-err-count");
     if (errBadge && !res.is_correct) {
@@ -830,6 +918,21 @@ function initScratchpadCanvas() {
   qbState.padInitialized = true;
 
   const ctx = canvas.getContext("2d");
+  const undoStack = [];
+  const pushPadSnapshot = () => {
+    try {
+      undoStack.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+      if (undoStack.length > 35) undoStack.shift();
+    } catch {}
+  };
+  const undoPad = () => {
+    if (!undoStack.length) return false;
+    const snap = undoStack.pop();
+    if (snap) ctx.putImageData(snap, 0, 0);
+    return true;
+  };
+  window._legacyQbPadUndo = undoPad;
+
   let drawing = false;
   const getPt = (e) => {
     const r = canvas.getBoundingClientRect();
@@ -839,6 +942,7 @@ function initScratchpadCanvas() {
   };
 
   const onDown = (e) => {
+    pushPadSnapshot();
     drawing = true;
     const pt = getPt(e);
     ctx.beginPath();
@@ -886,15 +990,33 @@ function initScratchpadCanvas() {
     btn.addEventListener("click", () => {
       qbState.padColor = btn.dataset.padColor;
       qbState.padTool = "pen";
+      document.querySelectorAll("[data-pad-tool]").forEach((b) => {
+        b.classList.toggle("btn-primary", b.dataset.padTool === "pen");
+        b.classList.toggle("btn-ghost", b.dataset.padTool !== "pen");
+      });
       document.querySelectorAll("[data-pad-color]").forEach((b) => b.classList.toggle("selected", b === btn));
     })
   );
+  document.getElementById("btn-pad-undo")?.addEventListener("click", () => undoPad());
   document.getElementById("btn-pad-grid")?.addEventListener("click", () => {
     qbState.padGrid = !qbState.padGrid;
     wrap.classList.toggle("grid-on", qbState.padGrid);
   });
   document.getElementById("btn-pad-clear")?.addEventListener("click", () => {
+    pushPadSnapshot();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+  });
+
+  // Ctrl+Z / Cmd+Z shortcut when Question Bank scratchpad is visible
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || String(e.key || "").toLowerCase() !== "z") return;
+    const tag = (e.target?.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width > 20 && rect.height > 20) {
+      e.preventDefault();
+      undoPad();
+    }
   });
 }
 
@@ -1101,13 +1223,20 @@ function openCleanPrintWindow(listTitle, items, includeAnswers = true) {
       font-size: 56px; font-weight: 900; color: rgba(24, 24, 27, 0.08);
       pointer-events: none; white-space: nowrap; z-index: 0; letter-spacing: 3px;
     }
-    .header { border-bottom: 2px solid #111115; padding-bottom: 10px; margin-bottom: 18px; display:flex; justify-content:space-between; align-items:flex-end; }
+    .header { border-bottom: 1.5px solid #18181b; padding-bottom: 10px; margin-bottom: 18px; display:flex; justify-content:space-between; align-items:center; gap: 14px; }
+    .header-brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .brand-mark { width: 34px; height: 34px; border-radius: 7px; object-fit: cover; flex-shrink: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .brand-eyebrow { font-size: 9px; font-weight: 700; letter-spacing: 0.14em; color: #71717a; text-transform: uppercase; margin-bottom: 2px; }
+    .header-title { margin: 0; font-size: 18px; font-weight: 700; color: #111115; line-height: 1.2; }
+    .header-count { font-size: 12px; color: #52525b; white-space: nowrap; }
     .q-block { page-break-inside: avoid; margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px dashed #c5c5d2; position: relative; z-index: 1; }
     .q-meta { font-size: 12px; font-weight: 700; color: #27272a; margin-bottom: 6px; }
     .q-stmt { margin-bottom: 10px; white-space: pre-wrap; }
     .q-img { max-width: 420px; margin: 10px 0; }
     .q-opt { margin: 4px 0; font-size: 14px; }
     .gab-section { page-break-before: always; margin-top: 24px; position: relative; z-index: 1; }
+    .gab-header { display: flex; align-items: center; gap: 9px; margin-bottom: 14px; }
+    .gab-mark { width: 22px; height: 22px; border-radius: 5px; object-fit: cover; flex-shrink: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .gab-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 18px; }
     .gab-item { border: 1px solid #c5c5d2; padding: 6px; border-radius: 6px; font-size: 13px; text-align:center; }
     .res-item { page-break-inside: avoid; border: 1px solid #e2e2e8; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; font-size: 13px; }
@@ -1115,10 +1244,14 @@ function openCleanPrintWindow(listTitle, items, includeAnswers = true) {
   </style></head><body>
     <div class="watermark">LEGACY • BANCO DE QUESTÕES</div>
     <div class="header">
-      <div>
-        <h2 style="margin:0;">Legacy — ${escapeHtml(listTitle)}</h2>
+      <div class="header-brand">
+        <img class="brand-mark" src="${escapeHtml(window.location.origin)}/static/img/logo-legacy.png" alt="Legacy" />
+        <div>
+          <div class="brand-eyebrow">Legacy</div>
+          <h2 class="header-title">${escapeHtml(listTitle)}</h2>
+        </div>
       </div>
-      <small>${items.length} questão(ões)</small>
+      <span class="header-count">${items.length} questão(ões)</span>
     </div>
     ${items
       .map(
@@ -1138,7 +1271,10 @@ function openCleanPrintWindow(listTitle, items, includeAnswers = true) {
       includeAnswers
         ? `
         <div class="gab-section">
-          <h3>Gabarito Oficial &amp; Resolução</h3>
+          <div class="gab-header">
+            <img class="gab-mark" src="${escapeHtml(window.location.origin)}/static/img/logo-legacy.png" alt="Legacy" />
+            <h3 style="margin:0;">Gabarito Oficial &amp; Resolução</h3>
+          </div>
           <div class="gab-grid">
             ${items.map((q, i) => `<div class="gab-item"><strong>Q${String(i + 1).padStart(2, "0")}</strong>: ${escapeHtml(q.correct_option)}</div>`).join("")}
           </div>
@@ -2728,6 +2864,314 @@ async function openFeedbackModal(initialTab = "form") {
 }
 
 // ===========================================================================
+// 7. CONCURSEIROS — EDITAL UPLOAD, ROLE SELECTION & SUBJECT FILTER
+// ===========================================================================
+
+async function extractPdfTextInBrowser(file) {
+  if (!window.pdfjsLib) return "";
+  try {
+    if (!window.pdfjsLib.GlobalWorkerOptions.workerSrc) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    }
+    const buf = await file.arrayBuffer();
+    const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+    const maxPages = Math.min(pdf.numPages, 120);
+    const parts = [];
+    for (let p = 1; p <= maxPages; p++) {
+      const page = await pdf.getPage(p);
+      const tc = await page.getTextContent();
+      const line = tc.items.map((it) => it.str || "").join(" ");
+      if (line.trim()) parts.push(line);
+    }
+    return parts.join("\n");
+  } catch {
+    return "";
+  }
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Não foi possível ler o arquivo."));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function openEditalModal() {
+  if (!state.profile) return;
+  const pid = state.profile.id;
+  let editaisData = { items: [], active: null };
+  try {
+    editaisData = await api(`/api/profiles/${pid}/editais`);
+  } catch {
+    // Non-blocking
+  }
+
+  let selectedEditalId = editaisData.active?.id || editaisData.items[0]?.id || null;
+
+  const renderEditalView = () => {
+    const items = editaisData.items || [];
+    const activeEd = items.find((e) => e.id === selectedEditalId) || items[0] || null;
+
+    const rolesHtml = activeEd
+      ? (activeEd.roles || [])
+          .map((r, idx) => {
+            const isSel = r.name === activeEd.selected_role || (!activeEd.selected_role && idx === 0);
+            return `
+              <button type="button" class="edital-role-card ${isSel ? "selected" : ""}" data-ed-role="${escapeHtml(r.name)}">
+                <div class="row space-between align-center gap-xs">
+                  <strong>${escapeHtml(r.name)}</strong>
+                  <span class="badge ${isSel ? "badge-success" : ""}">${(r.subjects || []).length} matéria(s)</span>
+                </div>
+                <small class="muted" style="text-align:left;">${(r.subjects || []).slice(0, 6).map(escapeHtml).join(" • ")}${(r.subjects || []).length > 6 ? "…" : ""}</small>
+              </button>
+            `;
+          })
+          .join("")
+      : "";
+
+    const currentRoleObj = activeEd
+      ? (activeEd.roles || []).find((r) => r.name === activeEd.selected_role) || (activeEd.roles || [])[0]
+      : null;
+    const currentSubjects =
+      activeEd && activeEd.selected_subjects?.length
+        ? activeEd.selected_subjects
+        : currentRoleObj?.subjects || [];
+
+    openModal(
+      "Concurseiros — Edital & Filtro de Matérias por Vaga",
+      `
+      <div class="stack gap-md" style="max-height:76vh;overflow-y:auto;padding-right:4px;">
+        <div class="card fb-section-card stack gap-sm">
+          <div class="row space-between align-center wrap gap-xs">
+            <strong style="font-size:0.94rem;">Importar Novo Edital (PDF, DOCX, TXT, URL ou Texto)</strong>
+            <span class="badge">Extração automática de vagas</span>
+          </div>
+          <form id="form-edital-analyze" class="stack gap-sm">
+            <div class="form-row-2">
+              <label class="stack gap-xs">
+                <small>Nome do Concurso (opcional)</small>
+                <input type="text" id="ed-title" class="input input-sm" placeholder="Ex: Concurso PF 2026, TRT-2, INSS..." />
+              </label>
+              <label class="stack gap-xs">
+                <small>Arquivo do Edital (.pdf, .docx ou .txt)</small>
+                <input type="file" id="ed-file" class="input input-sm" accept=".pdf,.docx,.txt,.md" />
+              </label>
+            </div>
+            <label class="stack gap-xs">
+              <small>Ou URL direta do Edital (opcional)</small>
+              <input type="url" id="ed-url" class="input input-sm" placeholder="https://.../edital.pdf" />
+            </label>
+            <label class="stack gap-xs">
+              <small>Ou cole o trecho de Vagas e Conteúdo Programático do Edital</small>
+              <textarea id="ed-raw-text" class="input" rows="3" placeholder="Ex:&#10;CONHECIMENTOS BÁSICOS: Língua Portuguesa, Raciocínio Lógico, Informática&#10;CARGO 1: ANALISTA JUDICIÁRIO — Direito Constitucional, Direito Administrativo, Direito Civil&#10;CARGO 2: TÉCNICO DE TI — Banco de Dados, Engenharia de Software, Redes"></textarea>
+            </label>
+            <div class="row space-between align-center wrap gap-xs">
+              <small class="muted">O app detecta os cargos disponíveis no edital e filtra apenas as matérias da vaga que você escolher.</small>
+              <button type="submit" id="btn-ed-analyze" class="btn btn-primary btn-sm">Ler Edital e Extrair Vagas</button>
+            </div>
+          </form>
+        </div>
+
+        ${
+          activeEd
+            ? `
+            <div class="card stack gap-md" style="padding:16px;">
+              <div class="row space-between align-center wrap gap-xs">
+                <div>
+                  <strong style="font-size:1rem;">${escapeHtml(activeEd.title)}</strong>
+                  <div class="row gap-xs wrap" style="margin-top:4px;">
+                    ${activeEd.banca ? `<span class="badge">Banca: ${escapeHtml(activeEd.banca)}</span>` : ""}
+                    ${activeEd.organ ? `<span class="badge">${escapeHtml(activeEd.organ)}</span>` : ""}
+                    <span class="badge badge-success">${(activeEd.roles || []).length} vaga(s) detectada(s)</span>
+                  </div>
+                </div>
+                <div class="row gap-xs">
+                  ${
+                    items.length > 1
+                      ? `<select id="ed-switcher" class="input input-sm">${items
+                          .map((e) => `<option value="${e.id}" ${e.id === activeEd.id ? "selected" : ""}>${escapeHtml(e.title)}</option>`)
+                          .join("")}</select>`
+                      : ""
+                  }
+                  <button type="button" id="btn-ed-delete" class="btn btn-danger-ghost btn-xs">Remover</button>
+                </div>
+              </div>
+
+              <div class="stack gap-xs">
+                <strong style="font-size:0.88rem;">1. Escolha a Vaga / Cargo do Edital:</strong>
+                <div class="edital-roles-grid" id="ed-roles-list">${rolesHtml}</div>
+              </div>
+
+              <div class="stack gap-xs">
+                <strong style="font-size:0.88rem;">2. Matérias filtradas para a vaga <span style="color:var(--accent-label);">${escapeHtml(activeEd.selected_role || currentRoleObj?.name || "")}</span>:</strong>
+                <div class="fb-chip-group" id="ed-subjects-list">
+                  ${currentSubjects
+                    .map(
+                      (s) => `
+                      <label class="fb-chip active" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                        <input type="checkbox" name="ed-subj" value="${escapeHtml(s)}" checked style="accent-color:var(--primary);" />
+                        <span>${escapeHtml(s)}</span>
+                      </label>`
+                    )
+                    .join("")}
+                </div>
+                <div class="row gap-xs" style="margin-top:6px;">
+                  <input type="text" id="ed-add-subj-input" class="input input-sm" style="max-width:260px;" placeholder="Adicionar matéria extra do edital..." />
+                  <button type="button" id="btn-ed-add-subj" class="btn btn-ghost btn-sm">+ Adicionar</button>
+                </div>
+              </div>
+
+              <label style="display:flex;align-items:center;gap:8px;font-size:0.85rem;cursor:pointer;">
+                <input type="checkbox" id="ed-create-courses" />
+                <span>Criar automaticamente em <strong>Meus Cursos</strong> as disciplinas selecionadas que ainda não existem</span>
+              </label>
+
+              <div class="row space-between align-center wrap gap-sm" style="border-top:1px solid var(--border);padding-top:10px;">
+                <small class="muted">As matérias escolhidas passam a guiar seu Cronograma e Diagnóstico.</small>
+                <button type="button" id="btn-ed-apply-role" class="btn btn-primary btn-sm">Aplicar Vaga &amp; Matérias ao Perfil</button>
+              </div>
+            </div>
+            `
+            : `<p class="muted" style="text-align:center;margin:4px 0;">Nenhum edital importado ainda. Envie um arquivo PDF/DOCX/TXT ou cole o texto acima para começar.</p>`
+        }
+      </div>
+      `,
+      true
+    );
+
+    document.getElementById("form-edital-analyze")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("btn-ed-analyze");
+      const title = (document.getElementById("ed-title")?.value || "").trim();
+      const url = (document.getElementById("ed-url")?.value || "").trim();
+      let rawText = (document.getElementById("ed-raw-text")?.value || "").trim();
+      const fileInput = document.getElementById("ed-file");
+      const file = fileInput?.files?.[0] || null;
+      let fileName = "";
+      let fileBase64 = "";
+
+      if (!rawText && !url && !file) {
+        toast("Selecione um arquivo, informe uma URL ou cole o texto do edital.", true);
+        return;
+      }
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Lendo edital...";
+      }
+      try {
+        if (file) {
+          fileName = file.name;
+          if (file.name.toLowerCase().endsWith(".pdf")) {
+            const pdfTxt = await extractPdfTextInBrowser(file);
+            if (pdfTxt && pdfTxt.trim().length >= 30) {
+              rawText = pdfTxt;
+            } else {
+              fileBase64 = await readFileAsBase64(file);
+            }
+          } else if (file.name.toLowerCase().endsWith(".txt") || file.name.toLowerCase().endsWith(".md")) {
+            rawText = await file.text();
+          } else {
+            fileBase64 = await readFileAsBase64(file);
+          }
+        }
+
+        const resp = await api(`/api/profiles/${pid}/editais/analyze`, {
+          method: "POST",
+          body: { title, raw_text: rawText, url, file_name: fileName, file_base64: fileBase64 },
+        });
+        if (resp.edital) {
+          editaisData.items = [resp.edital, ...(editaisData.items || []).filter((x) => x.id !== resp.edital.id)];
+          editaisData.active = resp.edital;
+          selectedEditalId = resp.edital.id;
+          toast(`Edital lido! ${(resp.edital.roles || []).length} vaga(s) encontrada(s). Escolha sua vaga abaixo.`);
+          renderEditalView();
+        }
+      } catch (err) {
+        toast(err.message || "Não foi possível analisar o edital.", true);
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Ler Edital e Extrair Vagas";
+        }
+      }
+    });
+
+    if (!activeEd) return;
+
+    document.getElementById("ed-switcher")?.addEventListener("change", (e) => {
+      selectedEditalId = Number(e.target.value);
+      renderEditalView();
+    });
+
+    document.getElementById("btn-ed-delete")?.addEventListener("click", async () => {
+      if (!confirm("Remover este edital?")) return;
+      await api(`/api/profiles/${pid}/editais/${activeEd.id}`, { method: "DELETE" });
+      editaisData.items = editaisData.items.filter((x) => x.id !== activeEd.id);
+      selectedEditalId = editaisData.items[0]?.id || null;
+      toast("Edital removido.");
+      renderEditalView();
+    });
+
+    document.querySelectorAll("[data-ed-role]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const chosen = btn.dataset.edRole;
+        const roleObj = (activeEd.roles || []).find((r) => r.name === chosen);
+        activeEd.selected_role = chosen;
+        activeEd.selected_subjects = roleObj ? [...(roleObj.subjects || [])] : [];
+        renderEditalView();
+      })
+    );
+
+    document.querySelectorAll('input[name="ed-subj"]').forEach((chk) =>
+      chk.addEventListener("change", () => {
+        chk.closest("label")?.classList.toggle("active", chk.checked);
+      })
+    );
+
+    document.getElementById("btn-ed-add-subj")?.addEventListener("click", () => {
+      const inp = document.getElementById("ed-add-subj-input");
+      const val = (inp?.value || "").trim();
+      if (!val) return;
+      if (!activeEd.selected_subjects) activeEd.selected_subjects = [];
+      if (!activeEd.selected_subjects.includes(val)) {
+        activeEd.selected_subjects.push(val);
+      }
+      renderEditalView();
+    });
+
+    document.getElementById("btn-ed-apply-role")?.addEventListener("click", async () => {
+      const checked = Array.from(document.querySelectorAll('input[name="ed-subj"]:checked')).map((el) => el.value);
+      if (!checked.length) {
+        toast("Selecione pelo menos uma matéria para estudar.", true);
+        return;
+      }
+      const createCourses = Boolean(document.getElementById("ed-create-courses")?.checked);
+      const roleName = activeEd.selected_role || (activeEd.roles?.[0]?.name) || activeEd.title;
+      const res = await api(`/api/profiles/${pid}/editais/${activeEd.id}/select-role`, {
+        method: "PATCH",
+        body: { role_name: roleName, custom_subjects: checked, create_courses: createCourses },
+      });
+      if (res.profile) state.profile = res.profile;
+      const createdN = (res.created_courses || []).length;
+      toast(
+        createdN
+          ? `Vaga aplicada! ${checked.length} matéria(s) filtradas e ${createdN} curso(s) criados.`
+          : `Vaga aplicada! ${checked.length} matéria(s) filtradas para "${roleName}".`
+      );
+      closeModal();
+      if (typeof loadScheduleView === "function" && state.currentView === "schedule") {
+        await loadScheduleView();
+      }
+    });
+  };
+
+  renderEditalView();
+}
+
+// ===========================================================================
 // Wire Hub Events
 // ===========================================================================
 
@@ -2755,6 +3199,7 @@ function bindHubEvents() {
   document.getElementById("btn-app-feedback")?.addEventListener("click", () => openFeedbackModal("form"));
   document.getElementById("btn-dash-feedback")?.addEventListener("click", () => openFeedbackModal("form"));
   document.getElementById("btn-gate-feedback")?.addEventListener("click", () => openFeedbackModal("form"));
+  document.getElementById("btn-sched-edital")?.addEventListener("click", () => openEditalModal());
   document.getElementById("btn-feedback-banner-open")?.addEventListener("click", () => openFeedbackModal("form"));
   document.getElementById("btn-feedback-banner-dismiss")?.addEventListener("click", () => {
     document.getElementById("feedback-banner")?.classList.add("hidden");
@@ -2819,6 +3264,9 @@ function bindHubEvents() {
     btn.addEventListener("click", () => {
       qbState.filters.exam_category = btn.dataset.qbCat;
       qbState.filters.exam_name = "";
+      if (qbState.filters.exam_category && qbState.filters.exam_category !== "enem") {
+        qbState.filters.exam_edition = "";
+      }
       renderQbFilterPanel();
     })
   );
@@ -2830,15 +3278,28 @@ function bindHubEvents() {
   );
   document.getElementById("qb-filter-exam")?.addEventListener("change", (e) => {
     qbState.filters.exam_name = e.target.value;
+    if (qbState.filters.exam_name && qbState.filters.exam_name.toUpperCase() !== "ENEM") {
+      qbState.filters.exam_edition = "";
+    }
+    renderQbFilterPanel();
   });
   document.getElementById("qb-filter-edition")?.addEventListener("change", (e) => {
     qbState.filters.exam_edition = e.target.value;
+    scheduleQbLiveCount();
   });
   document.getElementById("qb-filter-year")?.addEventListener("change", (e) => {
     qbState.filters.exam_year = e.target.value;
+    scheduleQbLiveCount();
   });
   document.getElementById("qb-filter-search")?.addEventListener("input", (e) => {
     qbState.filters.search = e.target.value.trim();
+    scheduleQbLiveCount();
+  });
+  document.getElementById("qb-filter-search")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      document.getElementById("btn-qb-apply-filters")?.click();
+    }
   });
 
   for (let i = 0; i < 3; i++) {
@@ -2846,9 +3307,11 @@ function bindHubEvents() {
       qbState.filters.topics[i] = e.target.value;
       qbState.filters.subtopics[i] = "";
       renderQbTopicColumns();
+      scheduleQbLiveCount();
     });
     document.getElementById(`qb-subtopic-${i + 1}`)?.addEventListener("change", (e) => {
       qbState.filters.subtopics[i] = e.target.value;
+      scheduleQbLiveCount();
     });
   }
 
@@ -2911,6 +3374,7 @@ function bindHubEvents() {
   document.getElementById("btn-qb-new-list-tab")?.addEventListener("click", showCreateListModal);
   document.getElementById("btn-qb-print")?.addEventListener("click", printCurrentQuestionList);
   document.getElementById("btn-qb-import")?.addEventListener("click", showImportArchiveModal);
+  document.getElementById("btn-qb-tg-import")?.addEventListener("click", () => openTelegramQuestionsImportModal(null));
   document.getElementById("btn-qb-create")?.addEventListener("click", showCreateQuestionModal);
 
   // Lesson End 5-Pack
@@ -2930,10 +3394,685 @@ function bindHubEvents() {
   document.getElementById("btn-metas-side-new")?.addEventListener("click", showNewGoalModal);
 }
 
+let _tgQbPollTimer = null;
+let _tgQbActiveJobId = null;
+let _tgQbWakeLock = null;
+
+async function _acquireScreenWakeLock() {
+  try {
+    if ("wakeLock" in navigator && !_tgQbWakeLock) {
+      _tgQbWakeLock = await navigator.wakeLock.request("screen");
+      _tgQbWakeLock.addEventListener("release", () => {
+        _tgQbWakeLock = null;
+      });
+    }
+  } catch (_) {}
+}
+
+async function _releaseScreenWakeLock() {
+  try {
+    if (_tgQbWakeLock) {
+      await _tgQbWakeLock.release();
+      _tgQbWakeLock = null;
+    }
+  } catch (_) {}
+}
+
+function _ensureTgQbBgPill() {
+  let pill = document.getElementById("tgqb-bg-pill");
+  if (!pill) {
+    pill = document.createElement("div");
+    pill.id = "tgqb-bg-pill";
+    pill.style.cssText =
+      "position:fixed;right:18px;bottom:18px;z-index:920;min-width:290px;max-width:390px;" +
+      "padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:var(--bg-elevated);" +
+      "box-shadow:0 12px 32px rgba(0,0,0,0.42);display:flex;flex-direction:column;gap:8px;";
+    document.body.appendChild(pill);
+  }
+  return pill;
+}
+
+function _removeTgQbBgPill() {
+  const pill = document.getElementById("tgqb-bg-pill");
+  if (pill) pill.remove();
+}
+
+function _renderTgQbProgressEverywhere(st) {
+  if (!st) return;
+  _tgQbActiveJobId = st.job_id || _tgQbActiveJobId;
+  const total = Number(st.pdfs_total || 0);
+  const done = Number(st.pdfs_done || 0);
+  const bDone = Number(st.pdf_batch_done || 0);
+  const bTot = Number(st.pdf_batch_total || 0);
+  const fractionalDone = done + (bTot > 0 ? Math.min(0.98, bDone / bTot) : 0);
+  const pct = total > 0 ? Math.min(100, Math.round((fractionalDone / total) * 100)) : (st.status === "completed" ? 100 : 5);
+  const modalOpen = Boolean(document.getElementById("tgqb-progress-panel") && !document.getElementById("tgqb-progress-panel").classList.contains("hidden"));
+
+  // 1) Update modal if it is currently visible
+  if (modalOpen) {
+    _removeTgQbBgPill();
+    const titleEl = document.getElementById("tgqb-prog-title");
+    const pctEl = document.getElementById("tgqb-prog-pct");
+    const barEl = document.getElementById("tgqb-prog-bar");
+    const curEl = document.getElementById("tgqb-prog-current");
+    const awakeEl = document.getElementById("tgqb-awake-badge");
+    const etaEl = document.getElementById("tgqb-eta-badge");
+    if (titleEl) {
+      const skipPrev = Number(st.pdfs_skipped_checkpoint || 0);
+      const skipTxt = skipPrev > 0 ? ` (${skipPrev} já feitos antes)` : "";
+      titleEl.textContent =
+        st.status === "completed"
+          ? `Importação concluída (${done}/${total} PDFs)`
+          : st.status === "cancelled"
+          ? `Pausado com progresso salvo (${done}/${total} PDFs)`
+          : st.status === "error"
+          ? "Erro durante importação"
+          : total > 0
+          ? `Processando PDF ${Math.min(done + 1, total)} de ${total}${skipTxt}`
+          : "Contabilizando todos os PDFs disponíveis...";
+    }
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (barEl) barEl.style.width = `${Math.max(4, pct)}%`;
+    if (curEl) {
+      const speedTxt = st.last_pdf_sec ? ` • último PDF: ${st.last_pdf_sec}s` : "";
+      const mdlTxt = st.ai_model ? ` • IA: ${st.ai_model}` : "";
+      const batchTxt = bTot > 0 ? ` • Lote ${bDone}/${bTot} (${st.pdf_questions_total || "?"} questões neste PDF)` : "";
+      curEl.textContent =
+        st.status === "running"
+          ? `${st.current_topic ? "Tópico: " + st.current_topic + " • " : ""}${st.current_pdf ? "PDF atual: " + st.current_pdf : st.message || "Processando..."}${batchTxt}${mdlTxt}${speedTxt}`
+          : st.message || "";
+    }
+    if (awakeEl) {
+      awakeEl.classList.toggle("hidden", !st.keep_awake_active);
+    }
+    if (etaEl) {
+      if (st.status === "running" && st.eta_label) {
+        const finTxt = st.eta_finish_at ? ` • fim ~${st.eta_finish_at}` : "";
+        etaEl.textContent = `Previsão: ${st.eta_label}${finTxt}`;
+        etaEl.classList.remove("hidden");
+      } else {
+        etaEl.classList.add("hidden");
+      }
+    }
+    const addedEl = document.getElementById("tgqb-stat-added");
+    const enrEl = document.getElementById("tgqb-stat-enriched");
+    const dupEl = document.getElementById("tgqb-stat-dup");
+    const foundEl = document.getElementById("tgqb-stat-found");
+    if (addedEl) addedEl.textContent = `${st.questions_added || 0} novas adicionadas`;
+    if (enrEl) enrEl.textContent = `${st.questions_enriched || 0} incrementadas`;
+    if (dupEl) dupEl.textContent = `${st.duplicates_skipped || 0} já completas`;
+    if (foundEl) foundEl.textContent = `${st.questions_found || 0} analisadas`;
+
+    const syncEl = document.getElementById("tgqb-sync-badge");
+    if (syncEl && st.archive_sync && st.archive_sync.rows) {
+      syncEl.classList.remove("hidden");
+      syncEl.innerHTML = `<span class="badge badge-success">Acervo interno atualizado: ${Number(st.archive_sync.rows).toLocaleString("pt-BR")} questões prontas para atualização (Parquet + version.json)</span>`;
+    }
+
+    const recEl = document.getElementById("tgqb-recent-list");
+    if (recEl && (st.recent_added || []).length) {
+      recEl.innerHTML =
+        `<small class="muted" style="font-weight:600;">Últimas questões adicionadas:</small>` +
+        st.recent_added
+          .slice(0, 6)
+          .map(
+            (q) =>
+              `<div style="font-size:0.78rem;padding:5px 8px;border:1px solid var(--border);border-radius:7px;"><strong>${escapeHtml(q.subject)}</strong> • ${escapeHtml(q.topic || "Geral")}${q.subtopic ? " (" + escapeHtml(q.subtopic) + ")" : ""} — ${escapeHtml(q.exam_name)} ${q.exam_year} • Gabarito: <strong>${escapeHtml(q.correct_option)}</strong></div>`
+          )
+          .join("");
+    }
+
+    const errEl = document.getElementById("tgqb-errors-list");
+    if (errEl && (st.errors || []).length) {
+      errEl.innerHTML =
+        `<small style="color:var(--danger);font-weight:600;">Avisos (${st.errors.length}):</small>` +
+        st.errors
+          .slice(0, 4)
+          .map((e) => `<div style="font-size:0.76rem;color:var(--danger);">${escapeHtml(e)}</div>`)
+          .join("");
+    }
+
+    const cancelBtn = document.getElementById("tgqb-cancel-btn");
+    const bgBtn = document.getElementById("tgqb-bg-btn");
+    const doneBtn = document.getElementById("tgqb-done-btn");
+    if (st.status !== "running") {
+      cancelBtn?.classList.add("hidden");
+      bgBtn?.classList.add("hidden");
+      doneBtn?.classList.remove("hidden");
+    }
+  } else {
+    // 2) Modal minimized/closed -> render sleek floating background pill!
+    const pill = _ensureTgQbBgPill();
+    const etaShort = st.status === "running" && st.eta_label && st.eta_label !== "Calculando previsão..." ? ` • ${st.eta_label}` : "";
+    const statusLabel =
+      st.status === "running"
+        ? `2º plano • PDF ${Math.min(done + 1, total || 1)}/${total || "?"}${etaShort}`
+        : st.status === "completed"
+        ? `Concluído (${done}/${total} PDFs)`
+        : st.status === "cancelled"
+        ? `Pausado (${done}/${total} PDFs)`
+        : "Erro na importação";
+    pill.innerHTML = `
+      <div class="row space-between align-center gap-xs">
+        <strong style="font-size:0.82rem;">${escapeHtml(statusLabel)}</strong>
+        <span class="badge" style="font-size:0.72rem;">${pct}%</span>
+      </div>
+      <div style="height:6px;border-radius:999px;background:var(--border);overflow:hidden;">
+        <div style="height:100%;width:${Math.max(4, pct)}%;background:var(--accent);transition:width 0.3s ease;"></div>
+      </div>
+      <div class="muted" style="font-size:0.75rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+        +${st.questions_added || 0} novas • ${st.questions_enriched || 0} incr. • ${escapeHtml(st.current_pdf || st.message || "")}
+      </div>
+      <div class="row gap-xs" style="justify-content:flex-end;">
+        <button type="button" class="btn btn-xs btn-secondary" id="tgqb-pill-open">Abrir</button>
+        ${
+          st.status === "running"
+            ? `<button type="button" class="btn btn-xs btn-ghost" id="tgqb-pill-pause">Pausar</button>`
+            : `<button type="button" class="btn btn-xs btn-primary" id="tgqb-pill-close">Fechar</button>`
+        }
+      </div>
+    `;
+    pill.querySelector("#tgqb-pill-open")?.addEventListener("click", () => {
+      openTelegramQuestionsImportModal(st);
+    });
+    pill.querySelector("#tgqb-pill-pause")?.addEventListener("click", async () => {
+      try {
+        await api(`/api/profiles/${state.profile.id}/questions/telegram-import/${encodeURIComponent(st.job_id)}/cancel`, { method: "POST" });
+        toast("Pausando após o PDF atual e salvando progresso...");
+      } catch (_) {}
+    });
+    pill.querySelector("#tgqb-pill-close")?.addEventListener("click", () => {
+      _removeTgQbBgPill();
+      _tgQbActiveJobId = null;
+      loadQuestionsView(false);
+    });
+  }
+
+  if (st.status !== "running") {
+    if (_tgQbPollTimer) {
+      clearInterval(_tgQbPollTimer);
+      _tgQbPollTimer = null;
+    }
+    _releaseScreenWakeLock();
+    if (st.questions_added > 0 && !st._notifiedDone) {
+      st._notifiedDone = true;
+      toast(`${st.questions_added} nova(s) questão(ões) adicionada(s) ao Banco!`);
+    }
+  }
+}
+
+function _startTgQbPolling(jobId) {
+  _tgQbActiveJobId = jobId;
+  if (_tgQbPollTimer) {
+    clearInterval(_tgQbPollTimer);
+    _tgQbPollTimer = null;
+  }
+  _tgQbPollTimer = setInterval(async () => {
+    if (!state.profile || !_tgQbActiveJobId) {
+      clearInterval(_tgQbPollTimer);
+      _tgQbPollTimer = null;
+      return;
+    }
+    try {
+      const st = await api(`/api/profiles/${state.profile.id}/questions/telegram-import/${encodeURIComponent(_tgQbActiveJobId)}`);
+      _renderTgQbProgressEverywhere(st);
+    } catch (_) {}
+  }, 3000);
+}
+
+async function checkActiveTelegramQuestionsJob() {
+  if (!state.profile) return;
+  try {
+    const res = await api(`/api/profiles/${state.profile.id}/questions/telegram-import-active`);
+    const job = res?.job;
+    if (job && job.status === "running") {
+      if (job.keep_awake) _acquireScreenWakeLock();
+      _renderTgQbProgressEverywhere(job);
+      _startTgQbPolling(job.job_id);
+    }
+  } catch (_) {}
+}
+
+async function openTelegramQuestionsImportModal(existingRunningJob = null) {
+  if (!state.profile) return;
+  if (!existingRunningJob || typeof existingRunningJob !== "object" || !existingRunningJob.job_id) {
+    existingRunningJob = null;
+  }
+
+  // If no explicit job passed, check if one is already running in background on the server!
+  if (!existingRunningJob) {
+    try {
+      const activeRes = await api(`/api/profiles/${state.profile.id}/questions/telegram-import-active`);
+      if (activeRes?.job && activeRes.job.status === "running") {
+        existingRunningJob = activeRes.job;
+      }
+    } catch (_) {}
+  }
+
+  openModal(
+    "Importar Questões de PDFs do Telegram (IA)",
+    `
+    <div id="tgqb-root" class="stack gap-md">
+      <div class="row space-between align-center wrap gap-sm" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);">
+        <div id="tgqb-status-badges" class="row gap-xs wrap">
+          <span class="badge">Carregando conexão do Telegram e IA...</span>
+        </div>
+        <button type="button" id="tgqb-open-tg" class="btn btn-xs btn-ghost hidden">Conectar Telegram</button>
+      </div>
+
+      <div id="tgqb-config-panel" class="stack gap-md hidden">
+        <div class="stack gap-xs">
+          <label class="muted" style="font-size:0.82rem;font-weight:600;">1. Escolha o Supergrupo com Tópicos ou Canal</label>
+          <input type="text" id="tgqb-dialog-filter" class="input input-sm" placeholder="Filtrar grupo ou canal pelo nome..." />
+          <select id="tgqb-dialog-select" class="input" size="5" style="min-height:118px;"></select>
+        </div>
+
+        <div id="tgqb-topics-wrap" class="stack gap-xs hidden">
+          <div class="row space-between align-center wrap gap-xs">
+            <label class="muted" style="font-size:0.82rem;font-weight:600;" id="tgqb-topics-label">2. Selecione os Tópicos do Supergrupo</label>
+            <div class="row gap-xs">
+              <button type="button" id="tgqb-topics-all" class="btn btn-xs btn-ghost">Selecionar todos</button>
+              <button type="button" id="tgqb-topics-none" class="btn btn-xs btn-ghost">Limpar</button>
+            </div>
+          </div>
+          <input type="text" id="tgqb-topic-filter" class="input input-sm" placeholder="Filtrar tópico (ex: Física, Química, ENEM 2025)..." />
+          <div id="tgqb-topics-list" style="max-height:190px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;padding:8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px;background:var(--bg);"></div>
+          <div id="tgqb-topic-preview-box" class="muted" style="font-size:0.78rem;"></div>
+        </div>
+
+        <div id="tgqb-direct-preview" class="muted hidden" style="font-size:0.82rem;padding:8px 10px;border:1px solid var(--border);border-radius:8px;"></div>
+
+        <div class="stack gap-sm" style="padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);">
+          <div class="form-row-2">
+            <label style="font-size:0.8rem;">
+              <span class="muted">Velocidade / Estratégia de Análise</span>
+              <select id="tgqb-fast-mode" class="input input-sm" style="margin-top:4px;">
+                <option value="turbo" selected>Turbo Híbrido (Recomendado — 10x mais rápido)</option>
+                <option value="full_ai">IA Completa Paralela (PDFs escaneados / layout livre)</option>
+                <option value="instant_offline">Instantâneo Local (sem IA — centenas de PDFs/min)</option>
+              </select>
+            </label>
+            <label style="font-size:0.8rem;">
+              <span class="muted">Modelo Gemini nesta importação (troca automático se bater cota)</span>
+              <select id="tgqb-ai-model" class="input input-sm" style="margin-top:4px;">
+                <option value="gemini-3.5-flash-lite" selected>gemini-3.5-flash-lite (Maior cota + Ultra-rápido — Recomendado)</option>
+                <option value="gemini-4-hydrogen">gemini-4-hydrogen (Rápido e equilibrado)</option>
+                <option value="gemini-helium">gemini-helium (Cota limitada: 20 req/dia no gratuito)</option>
+                <option value="gemini-4-neon">gemini-4-neon (Alta capacidade — cota reduzida)</option>
+                <option value="">Usar modelo padrão do perfil</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label style="font-size:0.8rem;">
+              <span class="muted">Categoria padrão (se não constar no PDF)</span>
+              <select id="tgqb-category" class="input input-sm" style="margin-top:4px;">
+                <option value="auto">Detectar automaticamente</option>
+                <option value="enem">ENEM</option>
+                <option value="vestibular">Vestibular Tradicional</option>
+                <option value="militar">Carreira Militar</option>
+              </select>
+            </label>
+            <label style="font-size:0.8rem;">
+              <span class="muted">Paralelismo da IA (chamadas simultâneas)</span>
+              <select id="tgqb-concurrency" class="input input-sm" style="margin-top:4px;">
+                <option value="4" selected>4 simultâneas (Recomendado)</option>
+                <option value="6">6 simultâneas (Máxima velocidade)</option>
+                <option value="2">2 simultâneas (Conservador)</option>
+              </select>
+            </label>
+          </div>
+          <small class="muted" id="tgqb-mode-hint">No modo <strong>Turbo Híbrido</strong>, o texto é extraído localmente em milissegundos, duplicatas já existentes no Banco são puladas <strong>antes</strong> de chamar a IA e apenas as questões novas vão em lotes paralelos para gerar resoluções e cálculos passo a passo.</small>
+          <div class="stack gap-xs">
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.8rem;cursor:pointer;">
+              <input type="checkbox" id="tgqb-keep-awake" checked />
+              <span>Manter o PC acordado e continuar em segundo plano (impede suspensão automática até terminar)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.8rem;cursor:pointer;">
+              <input type="checkbox" id="tgqb-skip-done" checked />
+              <span>Pular PDFs já processados anteriormente (permite pausar e continuar depois)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.8rem;cursor:pointer;">
+              <input type="checkbox" id="tgqb-sync-archive" checked />
+              <span>Atualizar configurações internas e acervo distribuído (<code>Parquet</code> + <code>version.json</code>) com a nova quantidade de questões</span>
+            </label>
+          </div>
+          <small class="muted">Contabiliza todos os PDFs disponíveis nos tópicos escolhidos e processa 1 PDF por vez (baixo uso de RAM). Nenhuma questão do Banco é removida.</small>
+        </div>
+
+        <div class="form-actions">
+          <button type="button" class="btn btn-ghost" onclick="closeModal()">Fechar</button>
+          <button type="button" id="tgqb-start-btn" class="btn btn-primary" disabled>Contabilizar e Processar Todos os PDFs</button>
+        </div>
+      </div>
+
+      <div id="tgqb-progress-panel" class="stack gap-md hidden">
+        <div class="stack gap-xs" style="padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);">
+          <div class="row space-between align-center wrap gap-xs">
+            <strong id="tgqb-prog-title">Contabilizando PDFs disponíveis...</strong>
+            <div class="row gap-xs align-center wrap">
+              <span class="badge badge-warning hidden" id="tgqb-eta-badge">Previsão: calculando...</span>
+              <span class="badge badge-success hidden" id="tgqb-awake-badge">PC acordado (2º plano)</span>
+              <span class="badge" id="tgqb-prog-pct">0%</span>
+            </div>
+          </div>
+          <div style="height:8px;border-radius:999px;background:var(--border);overflow:hidden;">
+            <div id="tgqb-prog-bar" style="height:100%;width:4%;background:var(--accent);transition:width 0.3s ease;"></div>
+          </div>
+          <div id="tgqb-prog-current" class="muted" style="font-size:0.82rem;">Lendo tópicos e contabilizando todos os PDFs...</div>
+          <div class="row gap-sm wrap" style="margin-top:6px;">
+            <span class="badge badge-success" id="tgqb-stat-added">0 novas adicionadas</span>
+            <span class="badge badge-warning" id="tgqb-stat-enriched">0 incrementadas</span>
+            <span class="badge" id="tgqb-stat-dup">0 já completas</span>
+            <span class="badge" id="tgqb-stat-found">0 encontradas</span>
+          </div>
+          <div id="tgqb-sync-badge" class="hidden" style="margin-top:6px;font-size:0.8rem;"></div>
+        </div>
+        <div id="tgqb-recent-list" class="stack gap-xs"></div>
+        <div id="tgqb-errors-list" class="stack gap-xs"></div>
+        <div class="form-actions">
+          <button type="button" id="tgqb-bg-btn" class="btn btn-secondary">Continuar em Segundo Plano</button>
+          <button type="button" id="tgqb-cancel-btn" class="btn btn-ghost">Pausar e Salvar Progresso</button>
+          <button type="button" id="tgqb-done-btn" class="btn btn-primary hidden">Concluir e Atualizar Banco</button>
+        </div>
+      </div>
+    </div>
+    `,
+    true
+  );
+
+  const badgesEl = document.getElementById("tgqb-status-badges");
+  const openTgBtn = document.getElementById("tgqb-open-tg");
+  const configPanel = document.getElementById("tgqb-config-panel");
+  const dialogSelect = document.getElementById("tgqb-dialog-select");
+  const dialogFilter = document.getElementById("tgqb-dialog-filter");
+  const topicsWrap = document.getElementById("tgqb-topics-wrap");
+  const topicsList = document.getElementById("tgqb-topics-list");
+  const topicFilter = document.getElementById("tgqb-topic-filter");
+  const topicPreviewBox = document.getElementById("tgqb-topic-preview-box");
+  const directPreview = document.getElementById("tgqb-direct-preview");
+  const fastModeSel = document.getElementById("tgqb-fast-mode");
+  const aiModelSel = document.getElementById("tgqb-ai-model");
+  const concSel = document.getElementById("tgqb-concurrency");
+  const startBtn = document.getElementById("tgqb-start-btn");
+
+  openTgBtn?.addEventListener("click", () => {
+    closeModal();
+    if (typeof switchView === "function") switchView("telegram");
+  });
+
+  let allDialogs = [];
+  let currentTopics = [];
+  let currentIsForum = false;
+  let selectedTopicIds = new Set();
+
+  function renderDialogOptions(query = "") {
+    const q = (query || "").trim().toLowerCase();
+    const filtered = allDialogs.filter((d) => {
+      const label = (d.title || d.name || "").toLowerCase();
+      return !q || label.includes(q);
+    });
+    dialogSelect.innerHTML = filtered
+      .map((d) => {
+        const label = d.title || d.name || String(d.chat_id);
+        const tag = d.is_forum ? "[Fórum c/ Tópicos] " : "[Canal/Grupo] ";
+        return `<option value="${escapeHtml(String(d.chat_id))}" data-title="${escapeHtml(label)}">${escapeHtml(tag + label)}</option>`;
+      })
+      .join("");
+    if (!filtered.length) {
+      dialogSelect.innerHTML = `<option disabled>Nenhum grupo/canal encontrado para "${escapeHtml(q)}"</option>`;
+    }
+  }
+
+  function renderTopicCheckboxes(query = "") {
+    const q = (query || "").trim().toLowerCase();
+    const filtered = currentTopics.filter((t) => !q || (t.title || "").toLowerCase().includes(q));
+    if (!filtered.length) {
+      topicsList.innerHTML = `<span class="muted" style="font-size:0.8rem;padding:4px;">Nenhum tópico encontrado.</span>`;
+      return;
+    }
+    topicsList.innerHTML = filtered
+      .map((t) => {
+        const tid = Number(t.topic_id);
+        const checked = selectedTopicIds.has(tid) ? "checked" : "";
+        return `
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;font-size:0.8rem;cursor:pointer;background:var(--bg-elevated);">
+            <span style="display:flex;align-items:center;gap:6px;min-width:0;">
+              <input type="checkbox" class="tgqb-topic-chk" value="${tid}" ${checked} />
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(t.title || "")}">${escapeHtml(t.title || "Tópico " + tid)}</span>
+            </span>
+            <button type="button" class="btn btn-xs btn-ghost tgqb-preview-topic" data-tid="${tid}" style="padding:1px 6px;font-size:0.7rem;">PDFs</button>
+          </label>
+        `;
+      })
+      .join("");
+
+    topicsList.querySelectorAll(".tgqb-topic-chk").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const tid = Number(chk.value);
+        if (chk.checked) selectedTopicIds.add(tid);
+        else selectedTopicIds.delete(tid);
+        updateStartEnabled();
+      });
+    });
+
+    topicsList.querySelectorAll(".tgqb-preview-topic").forEach((btn) => {
+      btn.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const tid = Number(btn.dataset.tid);
+        const chatId = dialogSelect.value;
+        if (!chatId) return;
+        topicPreviewBox.textContent = "Verificando PDFs deste tópico...";
+        try {
+          const pv = await api(`/api/profiles/${state.profile.id}/questions/telegram-sources/${encodeURIComponent(chatId)}/preview?topic_id=${tid}`);
+          const qCount = (pv.question_pdfs || []).length;
+          const gCount = (pv.gabarito_pdfs || []).length;
+          const donePrev = Number(pv.already_processed_pdfs || 0);
+          const sampleNames = (pv.question_pdfs || []).slice(0, 4).map((p) => p.filename).join(" • ");
+          topicPreviewBox.innerHTML = `<strong>${qCount} PDF(s) de questões</strong>${donePrev ? ` (${donePrev} já processado(s) antes, ${Math.max(0, qCount - donePrev)} restante(s))` : ""} e <strong>${gCount} PDF(s) de gabarito</strong> neste tópico.${sampleNames ? `<br/><span class="muted">Ex.: ${escapeHtml(sampleNames)}</span>` : ""}`;
+        } catch (err) {
+          topicPreviewBox.textContent = `Erro ao inspecionar tópico: ${err.message || err}`;
+        }
+      });
+    });
+  }
+
+  function updateStartEnabled() {
+    const hasChat = Boolean(dialogSelect.value);
+    if (!hasChat) {
+      startBtn.disabled = true;
+      return;
+    }
+    if (currentIsForum) {
+      startBtn.disabled = selectedTopicIds.size === 0;
+      const lbl = document.getElementById("tgqb-topics-label");
+      if (lbl) lbl.textContent = `2. Selecione os Tópicos do Supergrupo (${selectedTopicIds.size} selecionado(s))`;
+    } else {
+      startBtn.disabled = false;
+    }
+  }
+
+  function attachProgressView(jobObj) {
+    configPanel.classList.add("hidden");
+    const progPanel = document.getElementById("tgqb-progress-panel");
+    progPanel.classList.remove("hidden");
+    const jobId = jobObj.job_id;
+    const cancelBtn = document.getElementById("tgqb-cancel-btn");
+    const bgBtn = document.getElementById("tgqb-bg-btn");
+    const doneBtn = document.getElementById("tgqb-done-btn");
+
+    if (bgBtn) {
+      bgBtn.classList.remove("hidden");
+      bgBtn.onclick = () => {
+        closeModal();
+        _renderTgQbProgressEverywhere(jobObj);
+        toast("Importação continuando em segundo plano (acompanhe no canto inferior direito).");
+      };
+    }
+    if (cancelBtn) {
+      cancelBtn.classList.remove("hidden");
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = "Pausar e Salvar Progresso";
+      cancelBtn.onclick = async () => {
+        cancelBtn.disabled = true;
+        cancelBtn.textContent = "Pausando...";
+        try {
+          await api(`/api/profiles/${state.profile.id}/questions/telegram-import/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+        } catch (_) {}
+      };
+    }
+    if (doneBtn) {
+      doneBtn.classList.add("hidden");
+      doneBtn.onclick = async () => {
+        _removeTgQbBgPill();
+        _tgQbActiveJobId = null;
+        closeModal();
+        await loadQuestionsView(false);
+      };
+    }
+
+    if (jobObj.keep_awake && jobObj.status === "running") {
+      _acquireScreenWakeLock();
+    }
+    _renderTgQbProgressEverywhere(jobObj);
+    if (jobObj.status === "running") {
+      _startTgQbPolling(jobId);
+    }
+  }
+
+  if (existingRunningJob) {
+    badgesEl.innerHTML = `<span class="badge badge-success">Importação em andamento em segundo plano</span>`;
+    attachProgressView(existingRunningJob);
+    return;
+  }
+
+  try {
+    const src = await api(`/api/profiles/${state.profile.id}/questions/telegram-sources`);
+    const badges = [];
+    if (src.telegram_authorized) {
+      badges.push(`<span class="badge badge-success">Telegram conectado${src.telegram_user ? ": " + escapeHtml(src.telegram_user) : ""}</span>`);
+    } else {
+      badges.push(`<span class="badge badge-warning">Telegram não conectado</span>`);
+      openTgBtn?.classList.remove("hidden");
+    }
+    if (src.ai_configured) {
+      badges.push(`<span class="badge badge-success">IA Gemini ativa (perfil: ${escapeHtml(src.ai_model)})</span>`);
+    } else {
+      badges.push(`<span class="badge badge-warning">Sem chave Gemini — modo Instantâneo Local</span>`);
+      if (fastModeSel) fastModeSel.value = "instant_offline";
+    }
+    badgesEl.innerHTML = badges.join("");
+
+    if (!src.telegram_authorized) {
+      badgesEl.insertAdjacentHTML(
+        "afterend",
+        `<p class="muted" style="margin:6px 0 0;font-size:0.82rem;width:100%;">Conecte sua conta na aba <strong>Nuvem do Telegram</strong> primeiro para analisar seu supergrupo de questões.</p>`
+      );
+      return;
+    }
+
+    allDialogs = src.dialogs || [];
+    configPanel.classList.remove("hidden");
+    renderDialogOptions("");
+  } catch (err) {
+    badgesEl.innerHTML = `<span class="badge badge-danger">Erro ao consultar Telegram: ${escapeHtml(err.message || String(err))}</span>`;
+    return;
+  }
+
+  dialogFilter?.addEventListener("input", () => renderDialogOptions(dialogFilter.value));
+  topicFilter?.addEventListener("input", () => renderTopicCheckboxes(topicFilter.value));
+
+  document.getElementById("tgqb-topics-all")?.addEventListener("click", () => {
+    currentTopics.forEach((t) => selectedTopicIds.add(Number(t.topic_id)));
+    renderTopicCheckboxes(topicFilter.value);
+    updateStartEnabled();
+  });
+  document.getElementById("tgqb-topics-none")?.addEventListener("click", () => {
+    selectedTopicIds.clear();
+    renderTopicCheckboxes(topicFilter.value);
+    updateStartEnabled();
+  });
+
+  dialogSelect.addEventListener("change", async () => {
+    const chatId = dialogSelect.value;
+    if (!chatId) return;
+    currentTopics = [];
+    selectedTopicIds.clear();
+    currentIsForum = false;
+    topicsWrap.classList.add("hidden");
+    directPreview.classList.remove("hidden");
+    directPreview.textContent = "Inspecionando tópicos e PDFs do grupo selecionado...";
+    topicPreviewBox.textContent = "";
+    updateStartEnabled();
+
+    try {
+      const pv = await api(`/api/profiles/${state.profile.id}/questions/telegram-sources/${encodeURIComponent(chatId)}/preview`);
+      currentIsForum = Boolean(pv.is_forum);
+      if (currentIsForum) {
+        directPreview.classList.add("hidden");
+        currentTopics = pv.topics || [];
+        topicsWrap.classList.remove("hidden");
+        renderTopicCheckboxes("");
+        topicPreviewBox.textContent = `Supergrupo com ${currentTopics.length} tópico(s). Marque os tópicos desejados ou clique em "PDFs" para pré-visualizar.`;
+      } else {
+        topicsWrap.classList.add("hidden");
+        const qCount = (pv.question_pdfs || []).length;
+        const gCount = (pv.gabarito_pdfs || []).length;
+        directPreview.classList.remove("hidden");
+        directPreview.innerHTML = `Canal/Grupo direto: <strong>${qCount} PDF(s) de questões</strong> e <strong>${gCount} PDF(s) de gabarito</strong> encontrados.`;
+      }
+      updateStartEnabled();
+    } catch (err) {
+      directPreview.classList.remove("hidden");
+      directPreview.textContent = `Erro ao ler grupo: ${err.message || err}`;
+    }
+  });
+
+  startBtn.addEventListener("click", async () => {
+    const chatId = dialogSelect.value;
+    if (!chatId) return;
+    const selectedOpt = dialogSelect.options[dialogSelect.selectedIndex];
+    const chatName = selectedOpt?.dataset?.title || "";
+    const fastMode = fastModeSel?.value || "turbo";
+    const aiModel = aiModelSel?.value ?? "gemini-helium";
+    const concurrency = Number(concSel?.value || 4) || 4;
+    const skipProcessed = Boolean(document.getElementById("tgqb-skip-done")?.checked);
+    const syncArchive = Boolean(document.getElementById("tgqb-sync-archive")?.checked);
+    const keepAwake = Boolean(document.getElementById("tgqb-keep-awake")?.checked);
+
+    startBtn.disabled = true;
+    try {
+      const job = await api(`/api/profiles/${state.profile.id}/questions/telegram-import`, {
+        method: "POST",
+        body: {
+          chat_id: chatId,
+          chat_name: chatName,
+          topic_ids: currentIsForum ? Array.from(selectedTopicIds) : [],
+          use_ai: fastMode !== "instant_offline",
+          fast_mode: fastMode,
+          ai_model: aiModel,
+          concurrency,
+          max_pdfs: 0,
+          skip_processed: skipProcessed,
+          sync_internal_archive: syncArchive,
+          keep_awake: keepAwake,
+          default_exam_category: document.getElementById("tgqb-category").value || "auto",
+        },
+      });
+      attachProgressView(job);
+    } catch (err) {
+      startBtn.disabled = false;
+      toast(`Erro ao iniciar importação: ${err.message || err}`, "error");
+    }
+  });
+}
+
 window.MedInteliHub = {
   renderXpSidebar,
   openXpMedalsModal,
   loadQuestionsView,
+  openTelegramQuestionsImportModal,
   resetLessonPracticePanel,
   loadLessonPractice5Pack,
   loadMetasView,
@@ -2941,6 +4080,7 @@ window.MedInteliHub = {
   checkAppUpdates,
   openUpdatesModal,
   openFeedbackModal,
+  openEditalModal,
   bindHubEvents,
 };
 

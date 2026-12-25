@@ -30,6 +30,10 @@ sessions/
 # Configurações privadas do criador (Jira, webhooks privados e exportações de respostas — NUNCA subir para o GitHub!)
 jira_config.local.json
 feedback_integrations.local.json
+owner_question_admin.local.json
+app/telegram_questions_importer.py
+app/telegram_library_importer.py
+app/library_release_publisher.py
 feedback_exports/
 legacy_feedback_*.csv
 legacy_feedback_*.json

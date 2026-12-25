@@ -18,9 +18,14 @@ from run import find_available_port
 
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app import jira_service
+
     db_file = tmp_path / "test_estudos.db"
     monkeypatch.setenv("DB_PATH", str(db_file))
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    # Isolate private owner Jira/Sheets config so pytest NEVER posts to live Google Sheets/Jira!
+    monkeypatch.setattr(jira_service, "LOCAL_CONFIG_FILE", tmp_path / "jira_config.local.json")
+    monkeypatch.setattr(jira_service, "VERSION_FILE", tmp_path / "version.json")
     db.init_db()
     with TestClient(app) as c:
         yield c
@@ -334,7 +339,7 @@ def test_pdf_annotations_and_simulados_time_memory(client: TestClient, tmp_path:
 def test_multi_track_profiles_diagnostic_calos_and_diagnostic_simulado(client: TestClient):
     # Verify tracks catalog endpoint
     tracks = client.get("/api/tracks").json()
-    assert set(tracks["tracks"].keys()) == {"enem", "vestibular", "militar"}
+    assert set(tracks["tracks"].keys()) == {"enem", "vestibular", "militar", "concurso"}
 
     # Create 2 profiles with distinct tracks & segments
     p_med = client.post(
@@ -1497,3 +1502,1632 @@ def test_jira_melhorias_routing_destination_webhook_and_csv_export(client: TestC
     assert wh_test.json()["ok"] is True
     last_post = [c for c in calls if c["method"] == "POST"][-1]
     assert last_post["headers"]["X-Automation-Webhook-Token"] == "secret-hook-480ff"
+
+
+def test_question_sanitizer_paired_topic_filter_edital_roles_and_course_hierarchy(client: TestClient):
+    from app import database as db_mod
+
+    # 1) Question text sanitizer fixes U+FFFD, Adobe Symbol PUA, ◦C, [h], tall brackets
+    raw = "Se f : \ufffd → \ufffd, p ∈ \ufffd, (\uf06c. 24-26), c em cal/g.◦C, “[h] texto”, A \ue002 B ⎯ ok\n\uf072\nF"
+    cleaned = db_mod.sanitize_question_text(raw)
+    assert "\ufffd" not in cleaned
+    assert "\uf06c" not in cleaned and "ℓ. 24-26" in cleaned
+    assert "p ∈ ℝ" in cleaned and "f : ℝ → ℝ" in cleaned
+    assert "°C" in cleaned and "[...]" in cleaned and "A = B — ok" in cleaned
+    assert "F⃗" in cleaned
+
+    p = client.post("/api/profiles", json={"name": "Concurseiro", "exam_categories": ["concurso"]}).json()
+    pid = p["id"]
+
+    # 2) Multi-column paired topic::subtopic OR filter does NOT drop second column
+    for code, topic, sub in [
+        ("PAIR-1", "Mecânica", "Cinemática"),
+        ("PAIR-2", "Mecânica", "Dinâmica"),
+        ("PAIR-3", "Eletromagnetismo", "Eletrodinâmica e Circuitos"),
+    ]:
+        client.post(
+            f"/api/profiles/{pid}/questions",
+            json={
+                "code": code,
+                "exam_name": "ENEM",
+                "exam_year": 2024,
+                "exam_category": "enem",
+                "difficulty": "medio",
+                "subject": "Física",
+                "topic": topic,
+                "statement": f"Questão de teste sobre {topic} e {sub} com símbolo p ∈ \ufffd.",
+                "options": {"A": "10 °C", "B": "20 ◦C", "C": "30 °C", "D": "40 °C", "E": "50 °C"},
+                "correct_option": "A",
+            },
+        )
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE questions SET subtopic='Cinemática' WHERE code='PAIR-1'")
+        conn.execute("UPDATE questions SET subtopic='Dinâmica' WHERE code='PAIR-2'")
+        conn.execute("UPDATE questions SET subtopic='Eletrodinâmica e Circuitos' WHERE code='PAIR-3'")
+
+    paired_res = client.get(
+        f"/api/profiles/{pid}/questions?subject=Física&topics=Mecânica::Cinemática||Eletromagnetismo"
+    ).json()
+    codes = {q["code"] for q in paired_res["items"]}
+    assert "PAIR-1" in codes
+    assert "PAIR-3" in codes
+    assert "PAIR-2" not in codes
+    # Sanitized on API response too
+    q1 = [q for q in paired_res["items"] if q["code"] == "PAIR-1"][0]
+    assert "p ∈ ℝ" in q1["statement"]
+    assert q1["options"]["B"] == "20 °C"
+
+    # 3) Concurseiros: Edital analyzer detects multiple vagas and filters subjects per chosen vaga
+    edital_text = """
+    EDITAL Nº 01/2026 — TRIBUNAL REGIONAL FEDERAL — BANCA FGV
+    CONHECIMENTOS BÁSICOS
+    Língua Portuguesa, Raciocínio Lógico-Matemático e Informática.
+
+    CARGO 1: ANALISTA JUDICIÁRIO — ÁREA JURÍDICA
+    Direito Constitucional, Direito Administrativo, Direito Civil e Direito Processual Civil.
+
+    CARGO 2: TÉCNICO DE TECNOLOGIA DA INFORMAÇÃO
+    Engenharia de Software, Banco de Dados, Redes de Computadores e Segurança da Informação.
+    """
+    ed_resp = client.post(
+        f"/api/profiles/{pid}/editais/analyze",
+        json={"title": "TRF 2026", "raw_text": edital_text},
+    )
+    assert ed_resp.status_code == 201
+    ed = ed_resp.json()["edital"]
+    assert ed["banca"] == "FGV"
+    assert len(ed["roles"]) == 2
+    jur_role = [r for r in ed["roles"] if "ANALISTA" in r["name"].upper()][0]
+    ti_role = [r for r in ed["roles"] if "TECNOLOGIA" in r["name"].upper()][0]
+    assert "Direito Constitucional" in jur_role["subjects"]
+    assert "Banco de Dados e Redes" not in jur_role["subjects"]
+    assert "Banco de Dados e Redes" in ti_role["subjects"]
+    assert "Língua Portuguesa" in ti_role["subjects"]  # basic subject merged!
+
+    # Selecting TI role aligns profile & optionally creates courses
+    sel = client.patch(
+        f"/api/profiles/{pid}/editais/{ed['id']}/select-role",
+        json={"role_name": ti_role["name"], "create_courses": True},
+    )
+    assert sel.status_code == 200
+    assert sel.json()["edital"]["selected_role"] == ti_role["name"]
+    assert len(sel.json()["created_courses"]) >= 3
+
+    # 4) Hierarchical course navigation (Frente -> Subtópico -> Módulo -> Aulas)
+    c_fis = client.post(f"/api/profiles/{pid}/courses", json={"name": "Física Extensivo"}).json()
+    for title in [
+        "Guia - Aula 1 (Cinemática).pdf",
+        "1. Velocidade Média e MRU",
+        "2. MRUV e Queda Livre",
+        "Guia - Aula 2 (Dinâmica).pdf",
+        "1. Leis de Newton",
+        "2. Plano Inclinado e Atrito",
+        "Guia - Aula 3 (Ondulatória).pdf",
+        "1. Onda, Período e Frequência",
+    ]:
+        client.post(f"/api/profiles/{pid}/lessons", json={"area_id": c_fis["id"], "title": title})
+
+    hier = client.get(f"/api/profiles/{pid}/courses/{c_fis['id']}/hierarchy")
+    assert hier.status_code == 200
+    hdata = hier.json()
+    frente_names = [f["name"] for f in hdata["frentes"]]
+    assert frente_names == ["Cinemática", "Dinâmica", "Ondulatória"]
+    cin = hdata["frentes"][0]
+    assert cin["subtopics_count"] == 1  # No redundant mini-subtopic layer
+    assert cin["subtopics"][0]["modules"][0]["name"] == "Aula 01 — Cinemática"
+    assert cin["lessons_count"] == 3
+
+
+def test_telegram_resilient_pagination_floodwait_and_audio(client: TestClient, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app import telegram_service as tg_mod
+
+    mgr = tg_mod.TelegramManager()
+
+    # Simulate 650 messages in descending order (650..1), raising FloodWaitError once mid-fetch
+    all_msgs = [
+        SimpleNamespace(
+            id=i,
+            message=f"Aula {i}",
+            date=None,
+            sticker=None,
+            gif=None,
+            reply_to=None,
+            document=SimpleNamespace(
+                mime_type="audio/mpeg" if i % 10 == 0 else "video/mp4",
+                size=1024 * 1024,
+                attributes=[
+                    SimpleNamespace(file_name=f"aula_{i}.mp3" if i % 10 == 0 else f"aula_{i}.mp4"),
+                ],
+            ),
+        )
+        for i in range(650, 0, -1)
+    ]
+    flood_raised = {"done": False}
+
+    class _FakeClient:
+        async def get_entity(self, chat_id):
+            return SimpleNamespace(id=chat_id, title="Curso Grande")
+
+        async def iter_messages(self, entity, limit=500, offset_id=0, reply_to=None):
+            if reply_to == 1:
+                return
+            filtered = [m for m in all_msgs if (offset_id == 0 or m.id < offset_id)]
+            sent = 0
+            for m in filtered[: (limit or len(filtered))]:
+                if not flood_raised["done"] and sent == 120:
+                    flood_raised["done"] = True
+                    err = tg_mod.FloodWaitError("Flood wait")
+                    err.seconds = 0
+                    raise err
+                sent += 1
+                yield m
+
+    async def _fake_sleep(_sec):
+        return None
+
+    async def _fake_get_client(profile_id, require_authorized=True):
+        return _FakeClient()
+
+    monkeypatch.setattr(tg_mod.asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(mgr, "get_client", _fake_get_client)
+
+    p = client.post("/api/profiles", json={"name": "TgResilient"}).json()
+    items = asyncio.run(mgr.list_media(p["id"], "-100999", topic_id=None, fetch_all=True))
+    assert len(items) == 650
+    assert items[0]["message_id"] == 1
+    assert items[-1]["message_id"] == 650
+    # Audio lessons are included cleanly
+    audio_items = [x for x in items if x["file_ext"] == "MP3"]
+    assert len(audio_items) == 65
+
+    # Forum General topic (topic_id=1) fallback recovers messages when reply_to=1 returns empty
+    gen_items = asyncio.run(mgr.list_media(p["id"], "-100999", topic_id=1, fetch_all=True))
+    assert len(gen_items) == 650
+
+    # Bulk sync-all-telegram endpoint repairs existing courses safely even when offline
+    c_tg = client.post(
+        f"/api/profiles/{p['id']}/courses",
+        json={"name": "Curso TG", "source_type": "telegram", "telegram_chat_id": "-100999"},
+    ).json()
+    client.post(
+        f"/api/profiles/{p['id']}/lessons",
+        json={"area_id": c_tg["id"], "title": "Aula 2", "video_source": "telegram", "video_chat_id": "-100999", "video_message_id": 20},
+    )
+    client.post(
+        f"/api/profiles/{p['id']}/lessons",
+        json={"area_id": c_tg["id"], "title": "Aula 1", "video_source": "telegram", "video_chat_id": "-100999", "video_message_id": 10},
+    )
+    sync_all = client.post(f"/api/profiles/{p['id']}/courses/sync-all-telegram")
+    assert sync_all.status_code == 200
+    assert sync_all.json()["courses_checked"] == 1
+    ordered = client.get(f"/api/profiles/{p['id']}/lessons?area_id={c_tg['id']}").json()
+    assert [l["title"] for l in ordered] == ["Aula 1", "Aula 2"]
+
+
+def test_telegram_pdf_questions_importer_ai_calc_and_dedup(client: TestClient, monkeypatch):
+    import json
+    import time
+    from types import SimpleNamespace
+    from app import main as app_main
+    from app import questions_bank as qb_mod
+
+    tqi = app_main.telegram_questions_importer
+    if tqi is None:
+        pytest.skip("Módulo privado telegram_questions_importer não presente nesta cópia.")
+    monkeypatch.setattr(app_main, "_is_owner_question_admin", lambda: True)
+
+    # 1) Offline calculation resolution includes organized data + steps for Physics
+    bizu, det = qb_mod.build_pedagogical_resolution(
+        subject="Física",
+        topic="Mecânica",
+        subtopic="Dinâmica",
+        statement="Um bloco de massa 4 kg sofre aceleração de 3 m/s² sobre uma superfície sem atrito. Calcule a força resultante.",
+        options={"A": "6 N", "B": "12 N", "C": "16 N", "D": "24 N"},
+        correct_option="B",
+        exam_name="ENEM",
+        exam_year=2025,
+    )
+    assert "Roteiro organizado do cálculo:" in det
+    assert "4 kg" in det and "3 m/s²" in det
+
+    # 2) Offline PDF parser + paired gabarito + canonical subject enforcement
+    sample_pdf_text = (
+        "QUESTÃO 01 (FUVEST 2025)\n"
+        "Um automóvel parte do repouso com aceleração constante de 2 m/s² durante 10 s. "
+        "Qual é a velocidade final atingida pelo automóvel?\n"
+        "A) 10 m/s\n"
+        "B) 15 m/s\n"
+        "C) 20 m/s\n"
+        "D) 25 m/s\n"
+        "E) 30 m/s\n\n"
+        "QUESTÃO 02 (ENEM 2024)\n"
+        "Em uma solução aquosa foram dissolvidos 40 g de NaOH (massa molar 40 g/mol) em 2 L de solução. "
+        "A concentração molar resultante é:\n"
+        "A) 0,25 mol/L\n"
+        "B) 0,5 mol/L\n"
+        "C) 1,0 mol/L\n"
+        "D) 2,0 mol/L\n"
+        "E) 4,0 mol/L\n"
+    )
+    gab_map = tqi.parse_answer_key_map("GABARITO OFICIAL\n01 - C\n02 - B\n")
+    assert gab_map == {1: "C", 2: "B"}
+
+    offline_qs = tqi.parse_questions_offline(
+        sample_pdf_text,
+        pdf_name="Lista_Dinamica_e_Solucoes.pdf",
+        topic_name="Física e Química",
+        gabarito_map=gab_map,
+    )
+    assert len(offline_qs) == 2
+    assert offline_qs[0]["correct_option"] == "C"
+    assert offline_qs[1]["correct_option"] == "B"
+
+    # 3) Full API flow with mocked Telegram Supergroup (forum topics) + mocked Gemini AI
+    p = client.post(
+        "/api/profiles",
+        json={"name": "TgBancoIA", "gemini_api_key": "fake-key-123", "gemini_model": "gemini-helium"},
+    ).json()
+    pid = p["id"]
+
+    async def _fake_status(_pid):
+        return {
+            "available": True,
+            "connected": True,
+            "has_creds": True,
+            "user": {"id": 123, "first_name": "Estudante", "username": "estudante", "phone": ""},
+        }
+
+    async def _fake_dialogs(_pid):
+        return [
+            {"chat_id": "-100555", "name": "Banco de Questões Supergrupo", "kind": "grupo", "is_forum": True},
+            {"chat_id": "-100111", "name": "Canal Geral", "kind": "canal", "is_forum": False},
+        ]
+
+    async def _fake_topics(_pid, _cid):
+        return [
+            {"topic_id": 10, "title": "Física — Mecânica"},
+            {"topic_id": 20, "title": "Química — Físico-Química"},
+        ]
+
+    async def _fake_list_media(_pid, _cid, topic_id=None, fetch_all=False):
+        return [
+            {"message_id": 101, "filename": "Lista_01_Cinematica_ENEM.pdf", "mime_type": "application/pdf", "file_size": 12000},
+            {"message_id": 102, "filename": "Gabarito_Lista_01.pdf", "mime_type": "application/pdf", "file_size": 2000},
+        ]
+
+    async def _fake_download(_pid, _cid, msg_id, max_bytes=35 * 1024 * 1024):
+        if msg_id == 102:
+            return b"GABARITO\n01 - C\n02 - B\n", "application/pdf"
+        return sample_pdf_text.encode("utf-8"), "application/pdf"
+
+    monkeypatch.setattr(tqi.telegram_manager, "status", _fake_status)
+    monkeypatch.setattr(tqi.telegram_manager, "list_dialogs", _fake_dialogs)
+    monkeypatch.setattr(tqi.telegram_manager, "list_topics", _fake_topics)
+    monkeypatch.setattr(tqi.telegram_manager, "list_media", _fake_list_media)
+    monkeypatch.setattr(tqi.telegram_manager, "download_message_bytes", _fake_download)
+    monkeypatch.setattr(tqi, "extract_pdf_text", lambda b, _fn="": b.decode("utf-8", errors="ignore"))
+
+    ai_payload = {
+        "questions": [
+            {
+                "exam_name": "FUVEST",
+                "exam_year": 2025,
+                "exam_category": "vestibular",
+                "difficulty": "medio",
+                "subject": "Física",
+                "topic": "Mecânica",
+                "subtopic": "Cinemática",
+                "statement": "Um automóvel parte do repouso com aceleração constante de 2 m/s² durante 10 s. Qual é a velocidade final atingida pelo automóvel?",
+                "options": {"A": "10 m/s", "B": "15 m/s", "C": "20 m/s", "D": "25 m/s", "E": "30 m/s"},
+                "correct_option": "C",
+                "bizu_solution": "No MUV partindo do repouso, use v = v₀ + a·t = 0 + 2·10 = 20 m/s.",
+                "detailed_solution": (
+                    "Conteúdo cobrado: Física — Mecânica (Cinemática).\n\n"
+                    "1. Dados fornecidos:\n- v₀ = 0 m/s\n- a = 2 m/s²\n- t = 10 s\n\n"
+                    "2. Fórmula / Princípio aplicado:\n- v = v₀ + a · t\n\n"
+                    "3. Cálculos passo a passo:\n- v = 0 + 2 · 10\n- v = 20 m/s\n\n"
+                    "4. Análise da alternativa correta (C): corresponde exatamente a 20 m/s."
+                ),
+            },
+            {
+                "exam_name": "ENEM",
+                "exam_year": 2024,
+                "exam_category": "enem",
+                "difficulty": "facil",
+                "subject": "Língua Portuguesa",  # Must be normalized to Linguagens e Interpretação
+                "topic": "Interpretação e Gêneros Textuais",
+                "subtopic": "Coesão",
+                "statement": "No fragmento analisado sobre leitura crítica contemporânea, o conectivo 'contudo' estabelece relação semântica de:",
+                "options": {"A": "Adição", "B": "Oposição", "C": "Conclusão", "D": "Causa"},
+                "correct_option": "B",
+                "bizu_solution": "'Contudo' é conjunção coordenativa adversativa (oposição).",
+                "detailed_solution": "Conteúdo cobrado: Linguagens e Interpretação — Sintaxe e Coesão.",
+            },
+            {
+                "exam_name": "ENEM",
+                "exam_year": 2024,
+                "exam_category": "enem",
+                "difficulty": "medio",
+                "subject": "Redação",  # Must be ignored/excluded from Question Bank!
+                "topic": "Dissertação",
+                "statement": "A partir da leitura dos textos motivadores, redija um texto dissertativo-argumentativo sobre educação.",
+                "options": {"A": "A", "B": "B", "C": "C", "D": "D"},
+                "correct_option": "A",
+            },
+        ]
+    }
+
+    class _FakeInteractions:
+        def create(self, model, input, generation_config=None):
+            return SimpleNamespace(output_text=json.dumps(ai_payload, ensure_ascii=False), outputs=[])
+
+    class _FakeGenAIClient:
+        def __init__(self, api_key):
+            self.interactions = _FakeInteractions()
+
+    monkeypatch.setattr(tqi, "GENAI_AVAILABLE", True)
+    monkeypatch.setattr(tqi, "genai", SimpleNamespace(Client=_FakeGenAIClient))
+
+    # Sources & Preview endpoints
+    src_resp = client.get(f"/api/profiles/{pid}/questions/telegram-sources")
+    assert src_resp.status_code == 200
+    src_data = src_resp.json()
+    assert src_data["telegram_authorized"] is True
+    assert src_data["ai_configured"] is True
+    assert src_data["dialogs"][0]["is_forum"] is True
+
+    pv_resp = client.get(f"/api/profiles/{pid}/questions/telegram-sources/-100555/preview?topic_id=10")
+    assert pv_resp.status_code == 200
+    pv_data = pv_resp.json()
+    assert pv_data["is_forum"] is True
+    assert len(pv_data["question_pdfs"]) == 1
+    assert len(pv_data["gabarito_pdfs"]) == 1
+
+    # Start import job #1 (full_ai parallel path)
+    start1 = client.post(
+        f"/api/profiles/{pid}/questions/telegram-import",
+        json={
+            "chat_id": "-100555",
+            "chat_name": "Banco de Questões Supergrupo",
+            "topic_ids": [10],
+            "use_ai": True,
+            "fast_mode": "full_ai",
+            "concurrency": 4,
+            "max_pdfs": 5,
+        },
+    )
+    assert start1.status_code == 202
+    job_id_1 = start1.json()["job_id"]
+
+    st1 = None
+    for _ in range(40):
+        st1 = client.get(f"/api/profiles/{pid}/questions/telegram-import/{job_id_1}").json()
+        if st1["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert st1 and st1["status"] == "completed"
+    assert st1["questions_added"] == 2
+    assert st1["duplicates_skipped"] == 0
+
+    # Verify DB stored step-by-step calculations + canonical subject (no Redação, no Língua Portuguesa)
+    fis_qs = [
+        q
+        for q in client.get(f"/api/profiles/{pid}/questions?subject=Física&search=automóvel").json()["items"]
+        if q.get("source") == "telegram_pdf"
+    ]
+    assert len(fis_qs) == 1
+    assert "3. Cálculos passo a passo:" in fis_qs[0]["detailed_solution"]
+    assert fis_qs[0]["source"] == "telegram_pdf"
+
+    ling_qs = [
+        q
+        for q in client.get(f"/api/profiles/{pid}/questions?subject=Linguagens e Interpretação&search=contudo").json()["items"]
+        if q.get("source") == "telegram_pdf"
+    ]
+    assert len(ling_qs) == 1
+
+    # Start import job #2 on the exact same PDF -> 0 new, 0 enriched, 2 already complete (nothing removed!)
+    total_before = client.get(f"/api/profiles/{pid}/questions?limit=1").json()["total"]
+    start2 = client.post(
+        f"/api/profiles/{pid}/questions/telegram-import",
+        json={"chat_id": "-100555", "topic_ids": [10], "use_ai": True, "fast_mode": "full_ai", "max_pdfs": 5},
+    )
+    job_id_2 = start2.json()["job_id"]
+    st2 = None
+    for _ in range(40):
+        st2 = client.get(f"/api/profiles/{pid}/questions/telegram-import/{job_id_2}").json()
+        if st2["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert st2 and st2["status"] == "completed"
+    assert st2["questions_added"] == 0
+    assert st2["questions_enriched"] == 0
+    assert st2["duplicates_skipped"] == 2
+    assert client.get(f"/api/profiles/{pid}/questions?limit=1").json()["total"] == total_before
+
+    # Enrich/increment an existing question that only had a short resolution (never removes or duplicates!)
+    from app import database as db_mod
+    with db_mod.get_conn() as conn:
+        conn.execute(
+            "UPDATE questions SET detailed_solution = 'Gabarito oficial: C.', subtopic = '' WHERE id = ?",
+            (fis_qs[0]["id"],),
+        )
+    ins_enr = tqi.insert_unique_telegram_questions([ai_payload["questions"][0]], profile_id=None)
+    assert ins_enr["added"] == 0
+    assert ins_enr["enriched"] == 1
+    assert client.get(f"/api/profiles/{pid}/questions?limit=1").json()["total"] == total_before
+    refreshed_q = [
+        q
+        for q in client.get(f"/api/profiles/{pid}/questions?subject=Física&search=automóvel").json()["items"]
+        if q["id"] == fis_qs[0]["id"]
+    ][0]
+    assert "3. Cálculos passo a passo:" in refreshed_q["detailed_solution"]
+    assert refreshed_q["subtopic"] == "Cinemática"
+
+    # 4) Estrategia / pill-header PDF format reformulation (strips verbose origin pills & duplicate '(A)')
+    estrategia_pdf_text = (
+        "Questão 1\n"
+        "2013   Universidade do Estado do Amazonas - UEA   Conhecimentos Gerais   Fase Única   Anual   Seriado 3º ano\n"
+        "Fundação para o Vestibular da Universidade Estadual Paulista (VUNESP)   Público-Estadual\n"
+        "Forma trigonométrica ou polar do número complexo   Matemática\n\n"
+        "A forma trigonométrica do número complexo z = -2 é dada por\n\n"
+        "A   (A) z = 2 (cos 2π + i · sen 2π)\n"
+        "B   z = 1/2(cos π + i · sen π)\n"
+        "C   z = 1/2(cos 2π + i · sen 2π)\n"
+        "D   z = 2 (cos π + i · sen π)\n"
+        "E   z = - 2 (cos π + i · sen π)\n"
+    )
+    parsed_est = tqi.parse_questions_offline(
+        estrategia_pdf_text,
+        pdf_name="Numeros_Complexos.pdf",
+        topic_name="Matemática",
+        gabarito_map={1: "D"},
+    )
+    assert len(parsed_est) == 1
+    q_est = parsed_est[0]
+    assert q_est["exam_name"] == "UEA"
+    assert q_est["exam_year"] == 2013
+    assert q_est["subject"] == "Matemática"
+    assert q_est["correct_option"] == "D"
+    assert q_est["statement"].startswith("A forma trigonométrica do número complexo")
+    assert "Público-Estadual" not in q_est["statement"]
+    assert "Seriado 3º ano" not in q_est["statement"]
+    assert q_est["options"]["A"] == "z = 2 (cos 2π + i · sen 2π)"
+    assert q_est["options"]["D"] == "z = 2 (cos π + i · sen π)"
+
+    # 5) Internal archive & version.json sync test (using temp files so repo assets stay untouched in tests)
+    tmp_parquet = Path(os.environ["DB_PATH"]).parent / "test_acervo.parquet"
+    tmp_ver = Path(os.environ["DB_PATH"]).parent / "test_version.json"
+    tmp_ver.write_text(
+        json.dumps({"version": "2.1.0", "highlights": ["Banco de Questões com 49.800+ questões oficiais"]}),
+        encoding="utf-8",
+    )
+    sync_res = qb_mod.sync_internal_archive_and_version_config(
+        dest_path=str(tmp_parquet),
+        version_file=str(tmp_ver),
+    )
+    assert tmp_parquet.exists()
+    assert sync_res["version_updated"] is True
+    assert sync_res["rows"] >= 2
+    ver_after = json.loads(tmp_ver.read_text(encoding="utf-8"))
+    assert ver_after["question_bank_total"] == sync_res["rows"]
+
+    # 6) Turbo Hybrid mode: pre-dedups already-complete questions BEFORE calling Gemini + parallel batch enrichment!
+    ai_calls = {"count": 0}
+
+    class _FakeTurboInteractions:
+        def create(self, model, input, generation_config=None):
+            ai_calls["count"] += 1
+            return SimpleNamespace(
+                output_text=json.dumps(
+                    {
+                        "items": [
+                            {
+                                "i": 0,
+                                "skip": False,
+                                "exam_name": "ENEM",
+                                "exam_year": 2024,
+                                "exam_category": "enem",
+                                "difficulty": "medio",
+                                "subject": "Química",
+                                "topic": "Físico-Química",
+                                "subtopic": "Soluções",
+                                "correct_option": "B",
+                                "bizu_solution": "M = m / (MM · V) = 40 / (40 · 2) = 0,5 mol/L.",
+                                "detailed_solution": (
+                                    "Conteúdo cobrado: Química — Físico-Química (Soluções).\n\n"
+                                    "1. Dados fornecidos:\n- m = 40 g\n- MM = 40 g/mol\n- V = 2 L\n\n"
+                                    "2. Fórmula / Princípio aplicado:\n- M = m / (MM · V)\n\n"
+                                    "3. Cálculos passo a passo:\n- n = 40 / 40 = 1 mol\n- M = 1 / 2 = 0,5 mol/L\n\n"
+                                    "4. Análise da alternativa correta (B): 0,5 mol/L."
+                                ),
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                outputs=[],
+            )
+
+    class _FakeTurboClient:
+        def __init__(self, api_key):
+            self.interactions = _FakeTurboInteractions()
+
+    monkeypatch.setattr(tqi, "genai", SimpleNamespace(Client=_FakeTurboClient))
+
+    # sample_pdf_text has Q1 (already complete in DB!) + Q2 (brand new Chemistry question).
+    # Turbo Hybrid MUST pre-skip Q1 BEFORE calling Gemini and send ONLY Q2 to Gemini!
+    start_turbo = client.post(
+        f"/api/profiles/{pid}/questions/telegram-import",
+        json={
+            "chat_id": "-100555",
+            "topic_ids": [10],
+            "use_ai": True,
+            "fast_mode": "turbo",
+            "ai_model": "gemini-helium",
+            "concurrency": 4,
+            "max_pdfs": 0,
+        },
+    )
+    assert start_turbo.status_code == 202
+    jid_t = start_turbo.json()["job_id"]
+    st_t = None
+    for _ in range(40):
+        st_t = client.get(f"/api/profiles/{pid}/questions/telegram-import/{jid_t}").json()
+        if st_t["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert st_t and st_t["status"] == "completed"
+    assert st_t["pre_skipped_before_ai"] == 1
+    assert st_t["questions_added"] == 1
+    assert ai_calls["count"] == 1  # Only 1 fast batch call for Q2!
+    chem_qs = [
+        q
+        for q in client.get(f"/api/profiles/{pid}/questions?subject=Química&search=NaOH").json()["items"]
+        if q.get("source") == "telegram_pdf"
+    ]
+    assert len(chem_qs) == 1
+    assert "3. Cálculos passo a passo:" in chem_qs[0]["detailed_solution"]
+    assert st_t["keep_awake"] is True
+    assert st_t["keep_awake_active"] is False  # Released cleanly once finished
+
+    # Active/latest job endpoint returns the job for seamless background reconnect
+    act_resp = client.get(f"/api/profiles/{pid}/questions/telegram-import-active")
+    assert act_resp.status_code == 200
+    assert act_resp.json()["job"]["job_id"] == jid_t
+
+
+def test_owner_only_question_creation_and_delete_question_list(client: TestClient, monkeypatch):
+    from app import main as app_main
+
+    p = client.post("/api/profiles", json={"name": "EstudanteComum"}).json()
+    pid = p["id"]
+
+    # Simulate a non-owner machine (no gitignored owner_question_admin.local.json / jira_config.local.json)
+    monkeypatch.setattr(app_main, "_is_owner_question_admin", lambda: False)
+
+    facets = client.get(f"/api/profiles/{pid}/questions/facets").json()
+    assert facets["is_owner"] is False
+    assert facets["can_import_telegram_questions"] is False
+
+    # Adding or importing questions is blocked (403) for non-owners
+    r_create = client.post(
+        f"/api/profiles/{pid}/questions",
+        json={
+            "exam_name": "ENEM",
+            "exam_year": 2025,
+            "exam_category": "enem",
+            "difficulty": "medio",
+            "subject": "Física",
+            "topic": "Mecânica",
+            "statement": "Tentativa de criação por usuário não administrador.",
+            "options": {"A": "1", "B": "2", "C": "3", "D": "4"},
+            "correct_option": "A",
+        },
+    )
+    assert r_create.status_code == 403
+
+    r_tg_src = client.get(f"/api/profiles/{pid}/questions/telegram-sources")
+    assert r_tg_src.status_code == 403
+
+    r_tg_imp = client.post(
+        f"/api/profiles/{pid}/questions/telegram-import",
+        json={"chat_id": "-1001", "topic_ids": [1]},
+    )
+    assert r_tg_imp.status_code == 403
+
+    # Personal lists in "Minhas Listas" can be created and removed by any user without deleting bank questions
+    qs = client.get(f"/api/profiles/{pid}/questions?limit=3").json()["items"]
+    assert len(qs) >= 2
+    q_ids = [qs[0]["id"], qs[1]["id"]]
+    created_list = client.post(
+        f"/api/profiles/{pid}/question-lists",
+        json={"name": "Física Revisão", "description": "revisão", "question_ids": q_ids},
+    )
+    assert created_list.status_code == 201
+    list_id = created_list.json()["id"]
+    assert created_list.json()["items_count"] == 2
+
+    del_resp = client.delete(f"/api/profiles/{pid}/question-lists/{list_id}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["deleted"] is True
+
+    remaining_lists = client.get(f"/api/profiles/{pid}/question-lists").json()
+    assert all(l["id"] != list_id for l in remaining_lists)
+    # Bank questions remain untouched
+    assert client.get(f"/api/profiles/{pid}/questions?limit=3").json()["total"] >= 2
+
+
+def test_question_error_spaced_repetition_and_simulado_attempt_management(client: TestClient):
+    p = client.post("/api/profiles", json={"name": "RevisaoSimulado", "exam_category": "enem"}).json()
+    pid = p["id"]
+
+    # 1) Pick a question and answer it WRONGLY -> automatically enters Ebbinghaus spaced repetition (stage 'horas')
+    qs = client.get(f"/api/profiles/{pid}/questions?limit=5").json()["items"]
+    q = qs[0]
+    corr = q["correct_option"]
+    wrong = next(opt for opt in q["options"].keys() if opt != corr)
+
+    att_wrong = client.post(
+        f"/api/profiles/{pid}/questions/{q['id']}/attempt",
+        json={"selected_option": wrong, "elapsed_seconds": 30},
+    )
+    assert att_wrong.status_code == 200
+    w_data = att_wrong.json()
+    assert w_data["is_correct"] is False
+    assert w_data["spaced_review"]["action"] == "scheduled"
+    assert w_data["spaced_review"]["stage"] == "horas"
+
+    revs1 = client.get(f"/api/profiles/{pid}/reviews").json()
+    assert revs1["summary"]["question_errors_due"] >= 1
+    assert any(qe["question_id"] == q["id"] and qe["stage"] == "horas" for qe in revs1["question_errors"])
+
+    # Redo correctly -> advances horas -> 24h -> 1_semana
+    r1 = client.post(f"/api/profiles/{pid}/questions/{q['id']}/attempt", json={"selected_option": corr}).json()
+    assert r1["spaced_review"]["action"] == "advanced"
+    assert r1["spaced_review"]["stage"] == "24h"
+
+    r2 = client.post(f"/api/profiles/{pid}/questions/{q['id']}/attempt", json={"selected_option": corr}).json()
+    assert r2["spaced_review"]["stage"] == "1_semana"
+
+    # Miss again -> resets back to 'horas' for reinforcement
+    r_miss = client.post(f"/api/profiles/{pid}/questions/{q['id']}/attempt", json={"selected_option": wrong}).json()
+    assert r_miss["spaced_review"]["stage"] == "horas"
+    assert r_miss["spaced_review"]["error_count"] == 2
+
+    # Four consecutive correct redos complete all 4 Ebbinghaus stages (horas -> 24h -> 1_semana -> 1_mes -> mastered)
+    expected = ["24h", "1_semana", "1_mes", "concluida"]
+    for exp_stage in expected:
+        res_step = client.post(f"/api/profiles/{pid}/questions/{q['id']}/attempt", json={"selected_option": corr}).json()
+        assert res_step["spaced_review"]["stage"] == exp_stage
+    assert res_step["spaced_review"]["action"] == "mastered"
+
+    revs_done = client.get(f"/api/profiles/{pid}/reviews").json()
+    assert revs_done["summary"]["question_errors_mastered"] >= 1
+
+    # 2) Simulado management: finish attempt #1, redo without reimporting (clearing PDF annotations), remove attempt #1
+    sim = client.post(
+        f"/api/profiles/{pid}/simulados",
+        json={
+            "title": "ENEM Dia 1 Completo",
+            "exam_type": "ENEM Dia 1",
+            "exam_category": "enem",
+            "duration_minutes": 330,
+            "total_questions": 90,
+            "pdf_source": "url",
+            "pdf_url": "https://example.com/enem.pdf",
+        },
+    ).json()
+    sid = sim["id"]
+
+    # Save a PDF annotation stroke on page 1
+    client.put(
+        f"/api/profiles/{pid}/annotations/simulado/{sid}/1",
+        json={"strokes": [{"tool": "pen", "points": [[10, 10], [20, 20]]}]},
+    )
+    assert "1" in client.get(f"/api/profiles/{pid}/annotations/simulado/{sid}").json()["pages"]
+
+    s1 = client.post(f"/api/profiles/{pid}/simulados/{sid}/start", json={"force_new": False}).json()
+    att1_id = s1["attempt"]["id"]
+    client.patch(
+        f"/api/profiles/{pid}/simulados/attempts/{att1_id}",
+        json={"status": "finalizado", "elapsed_seconds": 3600, "answers": {"1": "A"}},
+    )
+
+    # Redo with clear_annotations=True (same simulado, no re-import!)
+    s2 = client.post(
+        f"/api/profiles/{pid}/simulados/{sid}/start",
+        json={"force_new": True, "clear_annotations": True},
+    ).json()
+    att2_id = s2["attempt"]["id"]
+    assert att2_id != att1_id
+    assert s2["attempt"]["answers"] == {}
+
+    # Annotations were cleared for a fresh redo
+    ann_after = client.get(f"/api/profiles/{pid}/annotations/simulado/{sid}").json()
+    assert ann_after["pages"] == {}
+
+    # Delete attempt #1 only -> simulado and attempt #2 remain intact!
+    del_att = client.delete(f"/api/profiles/{pid}/simulados/attempts/{att1_id}")
+    assert del_att.status_code == 200
+    assert del_att.json()["deleted"] is True
+
+    sim_list = client.get(f"/api/profiles/{pid}/simulados").json()
+    assert any(s["id"] == sid for s in sim_list["simulados"])
+    att_ids = [a["id"] for a in sim_list["attempts"]]
+    assert att1_id not in att_ids
+    assert att2_id in att_ids
+
+
+def test_exercise_lists_pdf_detect_draw_correct_and_error_review(client: TestClient, tmp_path: Path):
+    from fpdf import FPDF
+
+    p = client.post("/api/profiles", json={"name": "ListasEx", "exam_category": "enem"}).json()
+    pid = p["id"]
+
+    # Build a real PDF list with 5 Physics questions + trailing GABARITO
+    pdf_file = tmp_path / "lista_dinamica.pdf"
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=11)
+    lines = [
+        "Lista de Fisica - Dinamica e Leis de Newton",
+        "Questao 1: Um bloco de 2 kg acelera a 3 m/s2. Forca resultante?",
+        "Questao 2: Calcule o peso de uma massa de 5 kg.",
+        "Questao 3: Forca de atrito estatico maximo.",
+        "Questao 4: Plano inclinado sem atrito.",
+        "Questao 5: Trabalho de uma forca constante.",
+        "",
+        "GABARITO",
+        "1 - A   2 - C   3 - B   4 - D   5 - E",
+    ]
+    for ln in lines:
+        pdf.cell(0, 8, ln, new_x="LMARGIN", new_y="NEXT")
+    pdf.output(str(pdf_file))
+
+    # 1) Create Exercise List with auto_detect_pdf=True
+    created = client.post(
+        f"/api/profiles/{pid}/exercise-lists",
+        json={
+            "title": "Lista 01 — Dinâmica",
+            "pdf_source": "local",
+            "pdf_path": str(pdf_file),
+            "total_questions": 20,
+            "auto_detect_pdf": True,
+        },
+    )
+    assert created.status_code == 201
+    lst = created.json()
+    lid = lst["id"]
+    assert lst["kind"] == "lista_exercicios"
+    assert lst["total_questions"] == 5
+    assert lst["subject"] == "Física"
+    assert lst["has_answer_key"] is True
+    assert lst["answer_key"] == {}  # Never leaked before correction!
+
+    # Isolated from Simulados tab!
+    assert all(s["id"] != lid for s in client.get(f"/api/profiles/{pid}/simulados").json()["simulados"])
+    ex_lists = client.get(f"/api/profiles/{pid}/exercise-lists").json()
+    assert any(x["id"] == lid for x in ex_lists["lists"])
+    assert "Física" in ex_lists["subjects"]
+
+    # 2) Draw on the PDF, mark answers (2 wrong, 1 correct), finish
+    client.put(
+        f"/api/profiles/{pid}/annotations/simulado/{lid}/1",
+        json={"strokes": [{"tool": "pen", "points": [[5, 5], [15, 25]]}]},
+    )
+    st = client.post(f"/api/profiles/{pid}/simulados/{lid}/start", json={"force_new": False}).json()
+    att_id = st["attempt"]["id"]
+    client.patch(
+        f"/api/profiles/{pid}/simulados/attempts/{att_id}",
+        json={"status": "finalizado", "elapsed_seconds": 600, "answers": {"1": "A", "2": "B", "3": "D"}},
+    )
+
+    # 3) Correct with 1-click self_pdf extraction!
+    corr = client.post(
+        f"/api/profiles/{pid}/simulados/attempts/{att_id}/import-answer-key",
+        json={"source": "self_pdf", "apply": True},
+    )
+    assert corr.status_code == 200
+    corr_data = corr.json()
+    assert corr_data["extracted_count"] == 5
+    assert corr_data["correction"]["summary"]["correct"] == 1
+    assert corr_data["correction"]["summary"]["wrong"] == 2
+
+    # 4) Send wrong questions to Error Review blocks (Revisão Espaçada)
+    err_save = client.post(
+        f"/api/profiles/{pid}/simulados/attempts/{att_id}/errors",
+        json={
+            "add_to_schedule": False,
+            "items": [
+                {"question_num": 2, "user_answer": "B", "official_answer": "C", "subject": "Física", "error_reason": "conteudo", "priority": "alta"},
+                {"question_num": 3, "user_answer": "D", "official_answer": "B", "subject": "Física", "error_reason": "calculo", "priority": "media"},
+            ],
+        },
+    )
+    assert err_save.status_code == 200
+    revs = client.get(f"/api/profiles/{pid}/reviews").json()
+    list_errs = [e for e in revs["simulado_errors"] if e.get("source_kind") == "lista_exercicios"]
+    assert len(list_errs) == 2
+
+    # 5) Redo list with clean PDF (no re-import!)
+    redo = client.post(
+        f"/api/profiles/{pid}/simulados/{lid}/start",
+        json={"force_new": True, "clear_annotations": True},
+    ).json()
+    assert redo["attempt"]["id"] != att_id
+    assert client.get(f"/api/profiles/{pid}/annotations/simulado/{lid}").json()["pages"] == {}
+
+
+def test_sanitize_fuvest_symbols_and_minimal_logo_pdf_export(client: TestClient):
+    """Sanitizes ¬, #####, {56}, soft-hyphens & math italics and embeds minimalist Legacy logo in exported PDF."""
+    from app import database as db
+
+    raw_stmt = (
+        "{56}\n"
+        "Aristóteles produziu aquela que é considerada a primeira¬ classificação dos organismos vivos. "
+        "Considere 𝑥 = 2 e \xadsoluções com CO2\u200b.\n"
+        "Tal escola¬\n¬"
+    )
+    raw_opt_e = (
+        "considera que características compartilhadas surgem¬ apenas por convergência adaptativa, "
+        "desenvolver características comuns.¬ ##### ¬"
+    )
+    raw_stmt_2 = (
+        "05\n"
+        "Pois cumpre notar que o principal efeito de todas as paixões¬ nos homens é incitar a alma.¬"
+    )
+
+    clean_stmt = db.sanitize_question_text(raw_stmt)
+    clean_opt_e = db.sanitize_question_text(raw_opt_e)
+    clean_stmt_2 = db.sanitize_question_text(raw_stmt_2)
+
+    assert "¬" not in clean_stmt
+    assert "{56}" not in clean_stmt
+    assert "\xad" not in clean_stmt
+    assert "\u200b" not in clean_stmt
+    assert "x = 2" in clean_stmt
+    assert clean_stmt.startswith("Aristóteles produziu")
+    assert "¬" not in clean_opt_e
+    assert "#####" not in clean_opt_e
+    assert clean_opt_e.endswith("características comuns.")
+    assert clean_stmt_2.startswith("Pois cumpre notar")
+    assert "¬" not in clean_stmt_2
+
+    # Cambria Math shifted CID recovery across ENEM, FUVEST, AFA, UFRJ, ETEC
+    assert db.sanitize_question_text("݌ሺݔሻൌݔଷ൅ܽݔଶ൅ܾݔ൅ܿ") == "p(x)=x³+ax²+bx+c"
+    assert db.sanitize_question_text("ͳͲͲ ݇݉ଶ") == "100 km²"
+    assert db.sanitize_question_text("ሼݔא Թ Ǣ Ͳ ൏ݔ൏ͳሽ") == "{x∈ ℝ ; 0 <x<1}"
+    assert db.sanitize_question_text("QUESTÃO 04\nSeja 푓(푥) = 2푥 em d´água e doenc\u0327as") == "Seja f(x) = 2x em d'água e doenças"
+    assert db.sanitize_question_text("Use √3 ൌ1,7 e ඥ1,7 ൌ1,3 com ߙൌͶͷ°") == "Use √3 =1,7 e √1,7 =1,3 com α=45°"
+
+    pid = client.post("/api/profiles", json={"name": "PDF Logo Test", "goal": "FUVEST"}).json()["id"]
+    db.insert_questions_bulk(
+        [
+            {
+                "code": "FUVEST-2026-CLEAN-TEST-Q56",
+                "exam_name": "FUVEST",
+                "exam_category": "vestibular",
+                "exam_edition": "fase1 v1",
+                "exam_year": 2026,
+                "subject": "Filosofia",
+                "topic": "Filosofia Antiga",
+                "subtopic": "Aristóteles",
+                "difficulty": "facil",
+                "statement": raw_stmt,
+                "options": {
+                    "A": "também realiza a análise de características compartilhadas.¬",
+                    "B": "busca apenas diferenças.¬",
+                    "C": "abandona os princípios.¬",
+                    "D": "determina adaptação linear.¬",
+                    "E": raw_opt_e,
+                },
+                "correct_option": "A",
+                "detailed_solution": "Aristóteles classificou os seres vivos por características compartilhadas.¬ #####",
+            }
+        ],
+        profile_id=pid,
+    )
+
+    # API list must return sanitized text
+    listed = client.get(f"/api/profiles/{pid}/questions?code=FUVEST-2026-CLEAN-TEST-Q56").json()
+    assert listed["total"] == 1
+    q = listed["items"][0]
+    assert "¬" not in q["statement"] and "{56}" not in q["statement"]
+    assert "¬" not in q["options"]["E"] and "#####" not in q["options"]["E"]
+
+    # Export PDF must succeed, embed the minimalist logo image, and contain clean text
+    resp = client.post(
+        f"/api/profiles/{pid}/questions/export-pdf",
+        json={"code": "FUVEST-2026-CLEAN-TEST-Q56", "title": "Lista Filosofia FUVEST", "quantity": 5, "include_answers": True},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/pdf"
+    pdf_bytes = resp.content
+    assert pdf_bytes.startswith(b"%PDF")
+    # Logo image embedded as PDF XObject
+    assert b"/Subtype /Image" in pdf_bytes
+    assert len(pdf_bytes) > 8000
+
+
+def test_study_cycles_routine_review_gaps_flashcards_methods_and_library(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    """End-to-end test for Study Cycles (1h blocks) + Routine Post-Date Review, Post-Lesson Gaps Flashcards, Pomodoro & Feynman Methods, and PDF/EPUB Library (including owner-only Telegram guard)."""
+    import zipfile
+    from datetime import date, timedelta
+    from fpdf import FPDF
+    from app import main as app_main
+
+    pid = client.post("/api/profiles", json={"name": "Centro Estudos", "goal": "ITA / Medicina"}).json()["id"]
+
+    # Create 2 courses with pending lessons
+    c_mat = client.post(f"/api/profiles/{pid}/areas", json={"name": "Matemática"}).json()
+    c_fis = client.post(f"/api/profiles/{pid}/areas", json={"name": "Física"}).json()
+    l1 = client.post(f"/api/profiles/{pid}/lessons", json={"area_id": c_mat["id"], "title": "Funções Quadráticas", "duration_sec": 3600}).json()
+    client.post(f"/api/profiles/{pid}/lessons", json={"area_id": c_fis["id"], "title": "Dinâmica de Newton", "duration_sec": 3600})
+
+    # 1) Study Cycle (1h blocks) with prioritized course + deferred mastered subject + post-date review routine
+    target_end = (date.today() + timedelta(days=5)).isoformat()
+    exam_dt = (date.today() + timedelta(days=15)).isoformat()
+    built = client.post(
+        f"/api/profiles/{pid}/study-cycle/build",
+        json={
+            "mode": "rotina",
+            "phase": "annual",
+            "weekly_hours": 20,
+            "review_weekly_hours": 30,
+            "content_end_date": target_end,
+            "exam_date": exam_dt,
+            "enable_post_date_review": True,
+            "weekday_hours": {"0": 4, "1": 4, "2": 4, "3": 4, "4": 4, "5": 0, "6": 0},
+            "also_generate_routine": True,
+            "subjects": [
+                {"subject_name": "Matemática", "course_id": c_mat["id"], "weight": 5, "difficulty": 5, "course_hours": 40, "is_prioritized": True, "is_mastered_deferred": False},
+                {"subject_name": "Física", "course_id": c_fis["id"], "weight": 4, "difficulty": 3, "course_hours": 20, "is_prioritized": False, "is_mastered_deferred": False},
+                {"subject_name": "Biologia", "course_id": None, "weight": 3, "difficulty": 1, "course_hours": 10, "is_prioritized": False, "is_mastered_deferred": True},
+            ],
+        },
+    )
+    assert built.status_code == 200
+    bdata = built.json()
+    cycle = bdata["cycle"]
+    assert cycle["total_sessions"] == 20
+    by_name = {s["subject_name"]: s for s in cycle["subjects"]}
+    assert by_name["Biologia"]["sessions_total"] == 0  # Deferred out of annual study
+    assert by_name["Matemática"]["sessions_total"] > by_name["Física"]["sessions_total"]
+    assert bdata["routine"]["created_content_items"] >= 2
+    assert bdata["routine"]["created_review_items"] >= 1
+    assert bdata["routine"]["deferred_rejoined_count"] == 1
+
+    # Toggle a 1h block and advance round
+    mat_id = by_name["Matemática"]["id"]
+    t1 = client.post(f"/api/profiles/{pid}/study-cycle/subjects/{mat_id}/toggle", json={"session_index": 2}).json()
+    assert next(s for s in t1["cycle"]["subjects"] if s["id"] == mat_id)["sessions_completed"] == 3
+    adv = client.post(f"/api/profiles/{pid}/study-cycle/advance-round").json()
+    assert adv["cycle"]["round_number"] == 2
+    assert adv["cycle"]["completed_sessions"] == 0
+
+    # Switch to Year-End Review phase -> deferred Biologia re-enters with higher total blocks (30h)
+    rev_built = client.post(
+        f"/api/profiles/{pid}/study-cycle/build",
+        json={
+            "mode": "ciclo",
+            "phase": "review",
+            "weekly_hours": 20,
+            "review_weekly_hours": 30,
+            "subjects": [
+                {"subject_name": "Matemática", "course_id": c_mat["id"], "weight": 5, "difficulty": 4, "course_hours": 40, "is_mastered_deferred": False},
+                {"subject_name": "Física", "course_id": c_fis["id"], "weight": 4, "difficulty": 3, "course_hours": 20, "is_mastered_deferred": False},
+                {"subject_name": "Biologia", "course_id": None, "weight": 3, "difficulty": 1, "course_hours": 10, "is_mastered_deferred": True},
+            ],
+        },
+    ).json()
+    assert rev_built["cycle"]["total_sessions"] == 30
+    rev_bio = next(s for s in rev_built["cycle"]["subjects"] if s["subject_name"] == "Biologia")
+    assert rev_bio["sessions_total"] >= 4
+
+    # 2) Post-Lesson Gaps Comment -> Offline High-Retention Flashcards (Cloze, Error, QA)
+    gaps_res = client.post(
+        f"/api/profiles/{pid}/flashcards/from-gaps",
+        json={
+            "lesson_id": l1["id"],
+            "topic_title": "Funções Quadráticas",
+            "gaps_comment": (
+                "O vértice da parábola tem abscissa {{Xv = -b / 2a}}\n"
+                "Confundo concavidade para cima com discriminante positivo\n"
+                "Discriminante: define quantas raízes reais a função possui"
+            ),
+            "use_ai": False,
+            "count": 8,
+        },
+    )
+    assert gaps_res.status_code == 200
+    gdata = gaps_res.json()
+    assert gdata["used_ai"] is False
+    assert gdata["created_count"] == 3
+    card_types = {c["card_type"] for c in gdata["flashcards"]}
+    assert {"cloze", "error", "qa"}.issubset(card_types)
+    assert any("[...]" in c["front"] for c in gdata["flashcards"])
+
+    # 3) Methods: Pomodoro + Feynman
+    pomo_r = client.post(
+        f"/api/profiles/{pid}/methods/pomodoro/complete",
+        json={"focus_minutes": 25, "context_kind": "lesson", "context_title": "Funções Quadráticas"},
+    )
+    assert pomo_r.status_code == 201
+    assert pomo_r.json()["summary"]["today_count"] == 1
+    assert pomo_r.json()["summary"]["today_minutes"] == 25
+
+    feyn_r = client.post(
+        f"/api/profiles/{pid}/methods/feynman",
+        json={
+            "lesson_id": l1["id"],
+            "concept_title": "Vértice da Parábola",
+            "subject": "Matemática",
+            "simple_explanation": "É o ponto mais alto ou mais baixo da curva em U.",
+            "gaps_text": "Esqueci a fórmula do Yv",
+            "analogy_text": "Como o topo de uma bola jogada para cima.",
+        },
+    )
+    assert feyn_r.status_code == 201
+    fid = feyn_r.json()["id"]
+    msum = client.get(f"/api/profiles/{pid}/methods/summary").json()
+    assert len(msum["feynman_notes"]) == 1
+    assert client.delete(f"/api/profiles/{pid}/methods/feynman/{fid}").status_code == 200
+
+    # 4) Library: PDF upload (chapters side-by-side) + EPUB native reader + Study vs Leisure + Owner-only Telegram guard
+    from app import library_service
+    monkeypatch.setattr(library_service, "LIBRARY_STORAGE_DIR", tmp_path / "library")
+    monkeypatch.setattr(app_main, "OWNER_QUESTION_ADMIN_FILE", tmp_path / "no_owner.json")
+
+    # Build two chapter PDFs (Study -> Física, same series)
+    def _make_pdf(path: Path, pages: int) -> bytes:
+        pdf = FPDF()
+        for p in range(pages):
+            pdf.add_page()
+            pdf.set_font("Helvetica", size=12)
+            pdf.cell(0, 10, f"Pagina {p + 1}")
+        data = bytes(pdf.output())
+        path.write_bytes(data)
+        return data
+
+    pdf1_bytes = _make_pdf(tmp_path / "Topicos_de_Fisica_Cap_1.pdf", 3)
+    pdf2_path = tmp_path / "Topicos_de_Fisica_Cap_2.pdf"
+    _make_pdf(pdf2_path, 4)
+
+    up1 = client.post(
+        f"/api/profiles/{pid}/library/books/upload?filename=Topicos+de+Fisica+-+Cap+1.pdf&author=Helou+Gualter",
+        content=pdf1_bytes,
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert up1.status_code == 201
+    b1 = up1.json()
+    assert b1["section"] == "estudos"
+    assert b1["category"] == "Física"
+    assert b1["series_name"] == "Topicos de Fisica"
+    assert b1["chapter_number"] == 1.0
+    assert b1["total_pages"] == 3
+
+    loc2 = client.post(
+        f"/api/profiles/{pid}/library/books/local",
+        json={"local_path": str(pdf2_path), "author": "Helou Gualter"},
+    )
+    assert loc2.status_code == 201
+    assert loc2.json()["series_name"] == "Topicos de Fisica"
+    assert loc2.json()["chapter_number"] == 2.0
+
+    # Build a valid EPUB book (Leisure -> Clássicos / Machado de Assis)
+    epub_path = tmp_path / "Dom_Casmurro.epub"
+    with zipfile.ZipFile(epub_path, "w") as zf:
+        zf.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        zf.writestr("OEBPS/content.opf", '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Dom Casmurro</dc:title><dc:creator>Machado de Assis</dc:creator></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>')
+        zf.writestr("OEBPS/c1.xhtml", "<html><body><h1>Capítulo I — Do Título</h1><p>Uma noite destas, vindo da cidade para o Engenho Novo...</p></body></html>")
+        zf.writestr("OEBPS/c2.xhtml", "<html><body><h1>Capítulo II — Do Livro</h1><p>Agora que expliquei o título, passo a escrever o livro.</p></body></html>")
+
+    ep_add = client.post(
+        f"/api/profiles/{pid}/library/books/local",
+        json={"local_path": str(epub_path)},
+    )
+    assert ep_add.status_code == 201
+    b_epub = ep_add.json()
+    assert b_epub["file_format"] == "epub"
+    assert b_epub["title"] == "Dom Casmurro"
+    assert b_epub["author"] == "Machado de Assis"
+    assert b_epub["section"] == "leitura"
+
+    # Search by author & section separation
+    lib_est = client.get(f"/api/profiles/{pid}/library/books?section=estudos").json()
+    assert lib_est["filtered_count"] == 2
+    assert lib_est["leitura_count"] == 1
+    assert lib_est["can_import_telegram_library"] is False
+
+    lib_machado = client.get(f"/api/profiles/{pid}/library/books?search=Machado").json()
+    assert lib_machado["filtered_count"] == 1
+    assert lib_machado["books"][0]["title"] == "Dom Casmurro"
+
+    # Native EPUB reader + progress persistence
+    ep_ch = client.get(f"/api/profiles/{pid}/library/books/{b_epub['id']}/epub?chapter=1").json()
+    assert ep_ch["total_chapters"] == 2
+    assert "Capítulo II" in ep_ch["chapter_title"]
+    assert "passo a escrever o livro" in ep_ch["html"]
+
+    prog = client.patch(
+        f"/api/profiles/{pid}/library/books/{b1['id']}",
+        json={"current_page": 2, "total_pages": 3},
+    ).json()
+    assert prog["current_page"] == 2
+    assert prog["progress_percent"] > 60.0
+
+    # Owner-only Telegram Library endpoint must reject non-owners with 403
+    assert client.get(f"/api/profiles/{pid}/library/telegram-sources").status_code == 403
+
+
+def test_owner_only_telegram_library_importer_channel_supergroup_and_topics(
+    client: TestClient, tmp_path: Path, monkeypatch
+):
+    """Verifies owner-only Telegram Library import for Channels, Full Supergroups, and Specific Topics (PDF & EPUB only)."""
+    import time
+    import zipfile
+    from types import SimpleNamespace
+    from fpdf import FPDF
+    from app import library_service, main as app_main, telegram_library_importer as tg_lib
+
+    pid = client.post("/api/profiles", json={"name": "Owner Library", "goal": "ITA"}).json()["id"]
+    monkeypatch.setattr(library_service, "LIBRARY_STORAGE_DIR", tmp_path / "tg_library")
+
+    # 1) Non-owner gets 403 on all Telegram library endpoints
+    monkeypatch.setattr(app_main, "OWNER_QUESTION_ADMIN_FILE", tmp_path / "missing_owner.json")
+    assert client.get(f"/api/profiles/{pid}/library/telegram-sources").status_code == 403
+    assert client.get(f"/api/profiles/{pid}/library/telegram-preview?chat_id=-100999").status_code == 403
+    assert client.post(f"/api/profiles/{pid}/library/telegram-import", json={"chat_id": "-100999"}).status_code == 403
+    assert client.get(f"/api/profiles/{pid}/library/books").json()["can_import_telegram_library"] is False
+
+    # 2) Enable owner mode on local machine
+    owner_file = tmp_path / "owner_question_admin.local.json"
+    owner_file.write_text('{"enabled": true}', encoding="utf-8")
+    monkeypatch.setattr(app_main, "OWNER_QUESTION_ADMIN_FILE", owner_file)
+    assert client.get(f"/api/profiles/{pid}/library/books").json()["can_import_telegram_library"] is True
+
+    # Prepare sample PDF and EPUB bytes to be "downloaded" by fake Telethon client
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=12)
+    pdf.cell(0, 10, "Calculo I")
+    pdf_bytes = bytes(pdf.output())
+
+    epub_buf_path = tmp_path / "sample.epub"
+    with zipfile.ZipFile(epub_buf_path, "w") as zf:
+        zf.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        zf.writestr("content.opf", '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>One Piece Vol 1</dc:title><dc:creator>Eiichiro Oda</dc:creator></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>')
+        zf.writestr("c1.xhtml", "<html><body><h1>Cap 1</h1><p>Romance Dawn</p></body></html>")
+    epub_bytes = epub_buf_path.read_bytes()
+
+    def _fake_msg(mid: int, fname: str, mime: str, topic_id: int | None = None, payload: bytes = b""):
+        rep = SimpleNamespace(reply_to_top_id=topic_id, forum_topic=bool(topic_id), reply_to_msg_id=topic_id) if topic_id else None
+        doc = SimpleNamespace(mime_type=mime, size=len(payload), attributes=[SimpleNamespace(file_name=fname)])
+        return SimpleNamespace(id=mid, document=doc, message="", reply_to=rep, _payload=payload)
+
+    forum_msgs = [
+        _fake_msg(101, "video_ignorado.mp4", "video/mp4", topic_id=10, payload=b"000"),
+        _fake_msg(102, "Guidorizzi_Calculo_Vol_1.pdf", "application/pdf", topic_id=10, payload=pdf_bytes),
+        _fake_msg(103, "One_Piece_Vol_1.epub", "application/epub+zip", topic_id=20, payload=epub_bytes),
+        _fake_msg(104, "pacote.zip", "application/zip", topic_id=20, payload=b"zip"),
+        _fake_msg(105, "Simulado_ENEM_2026_Dia1.pdf", "application/pdf", topic_id=10, payload=pdf_bytes),
+        _fake_msg(106, "instalador_malicioso.exe", "application/x-msdownload", topic_id=10, payload=b"MZ"),
+        _fake_msg(107, "resumo_velho.doc", "application/msword", topic_id=10, payload=b"DOC"),
+        _fake_msg(108, "Apostila_Poliedro_Fisica_Frente_A.pdf", "application/pdf", topic_id=10, payload=pdf_bytes),
+    ]
+    channel_msgs = [
+        _fake_msg(201, "Direito_Constitucional_Resumo.pdf", "application/pdf", topic_id=None, payload=pdf_bytes),
+    ]
+
+    class _FakeClient:
+        async def get_entity(self, cid):
+            if int(cid) == -100111:
+                return SimpleNamespace(id=-100111, title="Acervo Supergrupo", forum=True, broadcast=False)
+            return SimpleNamespace(id=-100222, title="Canal Concursos", forum=False, broadcast=True)
+
+        async def iter_messages(self, entity, reply_to=None, limit=None):
+            src = forum_msgs if entity.id == -100111 else channel_msgs
+            for m in src:
+                if reply_to is not None and (not m.reply_to or m.reply_to.reply_to_top_id != reply_to):
+                    continue
+                yield m
+
+        async def download_media(self, msg, file=None):
+            Path(file).write_bytes(msg._payload)
+            return file
+
+    async def _fake_status(p):
+        return {"connected": True, "user": {"name": "Owner"}}
+
+    async def _fake_list_dialogs(p, limit=200):
+        return [
+            {"chat_id": "-100111", "name": "Acervo Supergrupo", "kind": "grupo", "is_forum": True},
+            {"chat_id": "-100222", "name": "Canal Concursos", "kind": "canal", "is_forum": False},
+        ]
+
+    async def _fake_list_topics(p, cid):
+        return [{"topic_id": 10, "title": "Matemática"}, {"topic_id": 20, "title": "Mangás"}] if str(cid) == "-100111" else []
+
+    async def _fake_get_client(p, require_authorized=True):
+        return _FakeClient()
+
+    monkeypatch.setattr(tg_lib.telegram_manager, "status", _fake_status)
+    monkeypatch.setattr(tg_lib.telegram_manager, "list_dialogs", _fake_list_dialogs)
+    monkeypatch.setattr(tg_lib.telegram_manager, "list_topics", _fake_list_topics)
+    monkeypatch.setattr(tg_lib.telegram_manager, "get_client", _fake_get_client)
+
+    # List sources & preview forum topics
+    sources = client.get(f"/api/profiles/{pid}/library/telegram-sources").json()
+    assert sources["connected"] is True
+    assert len(sources["dialogs"]) == 2
+    assert sources["dialogs"][0]["type_label"] == "Supergrupo (com Tópicos)"
+    assert sources["dialogs"][1]["type_label"] == "Canal"
+
+    prev = client.get(f"/api/profiles/{pid}/library/telegram-preview?chat_id=-100111").json()
+    assert prev["is_forum"] is True
+    assert [t["topic_id"] for t in prev["topics"]] == [10, 20]
+
+    # A) Import specific topic (only topic 10 -> Guidorizzi PDF + Apostila Poliedro; ignores mp4, Simulado, .exe, .doc & topic 20)
+    j1 = client.post(f"/api/profiles/{pid}/library/telegram-import", json={"chat_id": "-100111", "topic_ids": [10]}).json()
+    for _ in range(40):
+        st1 = client.get(f"/api/profiles/{pid}/library/telegram-import/{j1['job_id']}").json()
+        if st1["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert st1["status"] == "done"
+    assert st1["imported_count"] == 2
+    assert st1["skipped_filtered"] == 4  # mp4 + Simulado + .exe + .doc
+
+    # B) Import Full Supergroup (topic_ids=[]) -> skips already imported 2 PDFs and imports One Piece EPUB from topic 20!
+    j2 = client.post(f"/api/profiles/{pid}/library/telegram-import", json={"chat_id": "-100111", "topic_ids": []}).json()
+    for _ in range(40):
+        st2 = client.get(f"/api/profiles/{pid}/library/telegram-import/{j2['job_id']}").json()
+        if st2["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert st2["status"] == "done"
+    assert st2["skipped_existing"] == 2
+    assert st2["imported_count"] == 1
+
+    # C) Import Channel (-100222)
+    j3 = client.post(f"/api/profiles/{pid}/library/telegram-import", json={"chat_id": "-100222", "topic_ids": []}).json()
+    for _ in range(40):
+        st3 = client.get(f"/api/profiles/{pid}/library/telegram-import/{j3['job_id']}").json()
+        if st3["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert st3["status"] == "done"
+    assert st3["imported_count"] == 1
+
+    all_lib = client.get(f"/api/profiles/{pid}/library/books").json()
+    assert all_lib["total"] == 4  # Guidorizzi (estudos), Direito (estudos), Poliedro (apostilas), One Piece (leitura)
+    assert all_lib["estudos_count"] == 2
+    assert all_lib["apostilas_count"] == 1
+    assert all_lib["leitura_count"] == 1
+    assert all(b["title"].lower().find("simulado") == -1 for b in all_lib["books"])
+
+    # Direct local upload must also reject simulado / .exe / .doc
+    sim_pdf = tmp_path / "Simulado_FUVEST_2026.pdf"
+    sim_pdf.write_bytes(pdf_bytes)
+    assert client.post(f"/api/profiles/{pid}/library/books/local", json={"local_path": str(sim_pdf)}).status_code == 400
+    bad_doc = tmp_path / "arquivo.doc"
+    bad_doc.write_bytes(b"doc")
+    assert client.post(f"/api/profiles/{pid}/library/books/local", json={"local_path": str(bad_doc)}).status_code == 400
+    bad_exe = tmp_path / "setup.exe"
+    bad_exe.write_bytes(b"exe")
+    assert client.post(f"/api/profiles/{pid}/library/books/local", json={"local_path": str(bad_exe)}).status_code == 400
+
+
+def test_book_covers_pdf_epub_and_lesson_telegram_thumbs(client: TestClient, tmp_path: Path, monkeypatch):
+    """Generates and caches real JPEG covers for PDF/EPUB books and real Telegram thumbnails for lessons."""
+    import io
+    import zipfile
+    from types import SimpleNamespace
+    from PIL import Image
+    from fpdf import FPDF
+    from app import library_service, telegram_service
+
+    pid = client.post("/api/profiles", json={"name": "Covers Test", "goal": "ENEM"}).json()["id"]
+    monkeypatch.setattr(library_service, "LIBRARY_STORAGE_DIR", tmp_path / "lib")
+    monkeypatch.setattr(library_service, "COVERS_BOOKS_DIR", tmp_path / "covers_books")
+    monkeypatch.setattr(library_service, "COVERS_LESSONS_DIR", tmp_path / "covers_lessons")
+
+    # 1) PDF book cover (page 1 rendered via pdftoppm)
+    pdf_path = tmp_path / "Fisica_Capa.pdf"
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=18)
+    pdf.cell(0, 20, "CAPA FISICA")
+    pdf.output(str(pdf_path))
+    b_pdf = client.post(f"/api/profiles/{pid}/library/books/local", json={"local_path": str(pdf_path)}).json()
+    cov_pdf = client.get(f"/api/profiles/{pid}/library/books/{b_pdf['id']}/cover")
+    assert cov_pdf.status_code == 200
+    assert cov_pdf.headers["content-type"] == "image/jpeg"
+    assert cov_pdf.content.startswith(b"\xff\xd8\xff")
+
+    # 2) EPUB book cover (extracted directly from EPUB cover image)
+    img_buf = io.BytesIO()
+    Image.new("RGB", (200, 300), color=(30, 80, 140)).save(img_buf, format="PNG")
+    epub_path = tmp_path / "Capa_Epub.epub"
+    with zipfile.ZipFile(epub_path, "w") as zf:
+        zf.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        zf.writestr("OEBPS/content.opf", '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Livro Com Capa</dc:title><dc:creator>Autor Teste</dc:creator><meta name="cover" content="cov-img"/></metadata><manifest><item id="cov-img" href="images/cover.png" media-type="image/png"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>')
+        zf.writestr("OEBPS/images/cover.png", img_buf.getvalue())
+        zf.writestr("OEBPS/c1.xhtml", "<html><body><h1>Cap 1</h1><p>Texto</p></body></html>")
+    b_epub = client.post(f"/api/profiles/{pid}/library/books/local", json={"local_path": str(epub_path)}).json()
+    cov_epub = client.get(f"/api/profiles/{pid}/library/books/{b_epub['id']}/cover")
+    assert cov_epub.status_code == 200
+    assert cov_epub.headers["content-type"] == "image/jpeg"
+    assert cov_epub.content.startswith(b"\xff\xd8\xff")
+
+    # 3) Lesson real Telegram thumbnail (downloads lightweight thumb=-1 and caches locally)
+    area = client.post(f"/api/profiles/{pid}/areas", json={"name": "Biologia"}).json()
+    lesson = client.post(
+        f"/api/profiles/{pid}/lessons",
+        json={
+            "area_id": area["id"],
+            "title": "Aula 01 — Citologia",
+            "video_source": "telegram",
+            "video_chat_id": "-100777",
+            "video_message_id": 555,
+        },
+    ).json()
+
+    tg_thumb_buf = io.BytesIO()
+    Image.new("RGB", (320, 180), color=(20, 120, 90)).save(tg_thumb_buf, format="JPEG")
+    tg_thumb_bytes = tg_thumb_buf.getvalue()
+
+    class _FakeThumbClient:
+        async def get_entity(self, cid):
+            return SimpleNamespace(id=int(cid))
+
+        async def get_messages(self, entity, ids=None):
+            return SimpleNamespace(id=ids, document=SimpleNamespace(thumbs=[SimpleNamespace(type="m")]), photo=None)
+
+        async def download_media(self, msg, thumb=None, file=None):
+            assert thumb == -1
+            Path(file).write_bytes(tg_thumb_bytes)
+            return file
+
+    async def _fake_st(p):
+        return {"connected": True}
+
+    async def _fake_gc(p, require_authorized=True):
+        return _FakeThumbClient()
+
+    monkeypatch.setattr(telegram_service.telegram_manager, "status", _fake_st)
+    monkeypatch.setattr(telegram_service.telegram_manager, "get_client", _fake_gc)
+
+    th_resp = client.get(f"/api/profiles/{pid}/lessons/{lesson['id']}/thumb")
+    assert th_resp.status_code == 200
+    assert th_resp.headers["content-type"] == "image/jpeg"
+    assert th_resp.content.startswith(b"\xff\xd8\xff")
+
+
+def test_anki_question_error_rating_and_simulados_four_niches(client: TestClient):
+    """Verifies Anki-style rating (Errei/Difícil/Médio/Fácil) on missed questions and 4-niche Simulados (ENEM/Concurso/Vestibular/Militar) with redo & delete."""
+    from app import database as db
+
+    p = client.post(
+        "/api/profiles",
+        json={"name": "Anki & Simulados", "exam_categories": ["enem", "concurso", "vestibular", "militar"]},
+    ).json()
+    pid = p["id"]
+    assert set(p["exam_categories"]) == {"enem", "concurso", "vestibular", "militar"}
+
+    # 1) Create a question, answer it wrong -> enters question_error_reviews, then rate Anki-style
+    db.insert_questions_bulk(
+        [
+            {
+                "code": "ANKI-ERR-Q01",
+                "exam_name": "ENEM",
+                "exam_category": "enem",
+                "exam_year": 2025,
+                "subject": "Física",
+                "topic": "Ondulatória",
+                "difficulty": "medio",
+                "statement": "Qual a equação fundamental da ondulatória?",
+                "options": {"A": "v = λ · f", "B": "F = m · a", "C": "E = m · c²", "D": "P = U · i", "E": "Q = m · c · ΔT"},
+                "correct_option": "A",
+            }
+        ],
+        profile_id=pid,
+    )
+    qid = client.get(f"/api/profiles/{pid}/questions?code=ANKI-ERR-Q01").json()["items"][0]["id"]
+    att = client.post(f"/api/profiles/{pid}/questions/{qid}/attempt", json={"selected_option": "B"}).json()
+    assert att["is_correct"] is False
+
+    # Rate Difícil -> 24h (+1d)
+    r_dif = client.post(f"/api/profiles/{pid}/reviews/question-errors/{qid}/rate", json={"rating": "dificil"}).json()
+    assert r_dif["stage"] == "24h"
+    assert r_dif["status"] == "pendente"
+
+    # Rate Médio -> 1_semana (+7d)
+    r_med = client.post(f"/api/profiles/{pid}/reviews/question-errors/{qid}/rate", json={"rating": "medio"}).json()
+    assert r_med["stage"] == "1_semana"
+
+    # Rate Fácil -> 1_mes (+30d), then Fácil again -> concluida (Dominada)
+    r_fac1 = client.post(f"/api/profiles/{pid}/reviews/question-errors/{qid}/rate", json={"rating": "facil"}).json()
+    assert r_fac1["stage"] == "1_mes"
+    assert r_fac1["status"] == "pendente"
+    r_fac2 = client.post(f"/api/profiles/{pid}/reviews/question-errors/{qid}/rate", json={"rating": "facil"}).json()
+    assert r_fac2["status"] == "concluida"
+
+    # Rate Errei -> resets back to horas (pendente)
+    r_err = client.post(f"/api/profiles/{pid}/reviews/question-errors/{qid}/rate", json={"rating": "errei"}).json()
+    assert r_err["stage"] == "horas"
+    assert r_err["status"] == "pendente"
+
+    # 2) Simulados across all 4 niches (including Concurso), counts_by_category, redo & delete
+    s_conc = client.post(
+        f"/api/profiles/{pid}/simulados",
+        json={
+            "title": "Simulado TRF 2026",
+            "exam_type": "Concurso — Prova Objetiva (60 q.)",
+            "exam_category": "concurso",
+            "total_questions": 60,
+            "duration_minutes": 240,
+        },
+    )
+    assert s_conc.status_code == 201
+    sid = s_conc.json()["id"]
+
+    listed = client.get(f"/api/profiles/{pid}/simulados?category=concurso").json()
+    assert listed["all_niches"] == ["enem", "concurso", "vestibular", "militar"]
+    assert listed["counts_by_category"]["concurso"] == 1
+    assert len(listed["simulados"]) == 1
+
+    # Edit existing simulado (change title, niche, questions, duration)
+    upd = client.patch(
+        f"/api/profiles/{pid}/simulados/{sid}",
+        json={"title": "Simulado TRF 2026 Editado", "exam_category": "vestibular", "total_questions": 90, "duration_minutes": 300},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["title"] == "Simulado TRF 2026 Editado"
+    assert upd.json()["exam_category"] == "vestibular"
+    assert upd.json()["total_questions"] == 90
+
+    # Start, finish, redo, then delete simulado
+    st1 = client.post(f"/api/profiles/{pid}/simulados/{sid}/start", json={"force_new": False}).json()
+    st2 = client.post(f"/api/profiles/{pid}/simulados/{sid}/start", json={"force_new": True, "clear_annotations": True}).json()
+    assert st2["attempt"]["id"] != st1["attempt"]["id"]
+    assert client.delete(f"/api/profiles/{pid}/simulados/{sid}").status_code == 200
+    assert client.get(f"/api/profiles/{pid}/simulados?category=vestibular").json()["counts_by_category"]["vestibular"] == 0
+
+
+def test_shared_library_catalog_sync_on_demand_download_and_owner_release_guard(
+    client, tmp_path: Path, monkeypatch
+) -> None:
+    """Tests GitHub Releases shared library catalog sync, on-demand PDF download/caching, dismiss/restore, and owner-only publish guard."""
+    import json
+    from app import library_service
+    from app import main as app_main
+
+    prof = client.post(
+        "/api/profiles",
+        json={"name": "Leitor Acervo", "daily_goal_minutes": 90, "target_exam": "ENEM"},
+    ).json()
+    pid = prof["id"]
+
+    fake_catalog_path = tmp_path / "acervo_biblioteca.json"
+    fake_cache_dir = tmp_path / "shared_cache"
+    fake_catalog_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "repo": "bentonydev/MedInteli",
+                "updated_at": "2026-12-24T20:00:00Z",
+                "books": [
+                    {
+                        "catalog_id": "abc123def456",
+                        "title": "Tópicos de Física Vol. 1",
+                        "author": "Gualter, Newton e Helou",
+                        "section": "estudos",
+                        "category": "Física",
+                        "series_name": "Tópicos de Física",
+                        "chapter_number": 1,
+                        "chapter_label": "Vol. 1",
+                        "file_format": "pdf",
+                        "file_size": 1024,
+                        "total_pages": 420,
+                        "release_tag": "library-acervo-v1",
+                        "asset_name": "lib_abc123def456.pdf",
+                        "remote_url": "https://github.com/bentonydev/MedInteli/releases/download/library-acervo-v1/lib_abc123def456.pdf",
+                        "cover_url": "",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(library_service, "SHARED_LIBRARY_CATALOG_PATH", fake_catalog_path)
+    monkeypatch.setattr(library_service, "SHARED_LIBRARY_CACHE_DIR", fake_cache_dir)
+
+    # 1) Opening Library auto-syncs the shared catalog for any user (cloud mode before first open)
+    r_list = client.get(f"/api/profiles/{pid}/library/books")
+    assert r_list.status_code == 200
+    d_list = r_list.json()
+    assert d_list["shared_catalog_count"] == 1
+    assert d_list["total"] == 1
+    b = d_list["books"][0]
+    assert b["catalog_id"] == "abc123def456"
+    assert b["is_shared"] is True
+    assert b["is_cached_locally"] is False
+    bid = b["id"]
+
+    # 2) Opening /file triggers on-demand download from GitHub Release URL and caches locally
+    sample_pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"
+
+    def _fake_download(url: str, dest_path: Path, timeout: int = 120, max_bytes: int = 0) -> Path:
+        assert "releases/download/library-acervo-v1/lib_abc123def456.pdf" in url
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        dest_path.write_bytes(sample_pdf)
+        return dest_path
+
+    monkeypatch.setattr(library_service, "_download_url_to_file_sync", _fake_download)
+
+    r_file = client.get(f"/api/profiles/{pid}/library/books/{bid}/file")
+    assert r_file.status_code == 200
+    assert r_file.content.startswith(b"%PDF-1.4")
+
+    # Subsequent listing shows it is now cached locally for offline reading
+    r_list2 = client.get(f"/api/profiles/{pid}/library/books").json()
+    assert r_list2["books"][0]["is_cached_locally"] is True
+
+    # 3) Deleting a shared book remembers dismissal so it won't reappear until restored
+    assert client.delete(f"/api/profiles/{pid}/library/books/{bid}").status_code == 200
+    assert client.get(f"/api/profiles/{pid}/library/books").json()["total"] == 0
+
+    r_sync = client.post(f"/api/profiles/{pid}/library/sync-catalog", json={"restore_dismissed": True})
+    assert r_sync.status_code == 200
+    assert r_sync.json()["synced"] == 1
+    assert client.get(f"/api/profiles/{pid}/library/books").json()["total"] == 1
+
+    # 4) Owner-only GitHub Releases publisher endpoints are strictly 403 for non-owners
+    monkeypatch.setattr(app_main, "_is_owner_question_admin", lambda: False)
+    assert client.get(f"/api/profiles/{pid}/library/books").json()["can_publish_library_releases"] is False
+    assert client.get(f"/api/profiles/{pid}/library/releases/status").status_code == 403
+    assert client.post(f"/api/profiles/{pid}/library/releases/publish", json={}).status_code == 403
+
+    # 5) Book page annotations (pen, highlighter, inline text) persist under source_kind='library'
+    b_restored = client.get(f"/api/profiles/{pid}/library/books").json()["books"][0]
+    save_an = client.put(
+        f"/api/profiles/{pid}/annotations/library/{b_restored['id']}/1",
+        json={
+            "strokes": [
+                {"type": "highlighter", "color": "#facc15", "size": 18, "alpha": 0.34, "points": [{"x": 0.1, "y": 0.2}, {"x": 0.4, "y": 0.2}]},
+                {"type": "text", "color": "#3b82f6", "size": 16, "x": 0.3, "y": 0.5, "text": "Revisar fórmula de Newton"},
+            ]
+        },
+    )
+    assert save_an.status_code == 200
+    got_an = client.get(f"/api/profiles/{pid}/annotations/library/{b_restored['id']}").json()
+    assert len(got_an["pages"]["1"]) == 2
+    assert got_an["pages"]["1"][1]["text"] == "Revisar fórmula de Newton"
+
+    # 6) Smart book title/author semantic parsing (handles both Author - Title and Title - Author without swapping!)
+    t1, a1 = library_service.parse_title_author_from_filename("24_Nussenzveig - Ótica_ Relatividade_ Física Moderna.pdf")
+    assert t1 == "Ótica, Relatividade, Física Moderna"
+    assert a1 == "Nussenzveig"
+    t2, a2 = library_service.parse_title_author_from_filename("5_Lições de Cálculo - Felipe Guisoli e Prof. Engenheiro.pdf")
+    assert t2 == "Lições de Cálculo"
+    assert a2 == "Felipe Guisoli e Prof. Engenheiro"
+    t3, a3 = library_service.parse_title_author_from_filename("7_Geo. Anali_tica - Charles H. Lehmann (Portugue_s).pdf")
+    assert a3 == "Charles H. Lehmann"
+    sec3, cat3 = library_service.classify_book_section_and_category(t3, a3, filename="7_Geo. Anali_tica - Charles H. Lehmann (Portugue_s).pdf")
+    assert sec3 == "estudos" and cat3 == "Matemática"
+    t4, a4 = library_service.parse_title_author_from_filename("Construções Geométricas - Célio Pinto de Almeida.pdf")
+    assert t4 == "Construções Geométricas"
+    assert a4 == "Célio Pinto de Almeida"
+
+
+
+
+
+

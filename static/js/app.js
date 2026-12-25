@@ -11,6 +11,12 @@ const state = {
   courseSearch: "",
   courseFilter: "all",
   courseViewMode: "grid",
+  courseNavMode: "hierarchy", // 'hierarchy' | 'all'
+  courseHierarchy: null,
+  courseNavCourseId: null,
+  courseNavFrenteId: null,
+  courseNavSubtopicId: null,
+  courseNavModuleId: null,
   schedule: [],
   // Telegram state
   tgDialogs: [],
@@ -295,7 +301,7 @@ function closeModal() {
 // ---------------------------------------------------------------------------
 
 function formatProfileTracks(p) {
-  const names = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar" };
+  const names = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar", concurso: "Concurso Público" };
   const cats = Array.isArray(p?.exam_categories) && p.exam_categories.length
     ? p.exam_categories
     : [p?.exam_category || "enem"];
@@ -361,10 +367,57 @@ async function selectProfile(profileId, initialView = "dashboard") {
 
   await switchView(initialView || "dashboard");
 
-  // If this profile hasn't completed the strategic diagnostic yet, launch the guided 4-step wizard
-  if (!profile.diagnostic_completed && window.MedInteliExtras) {
+  // Wait for entry splash animation to complete BEFORE showing the first-time questionnaire
+  if (window._legacyIntroPromise) {
+    try { await window._legacyIntroPromise; } catch {}
+  }
+
+  // Questionnaire opens ONLY ONCE automatically: once saved (survey_completed or diagnostic_completed), never auto-opens again!
+  const surveyDone =
+    Boolean(profile.diagnostic_completed) ||
+    Boolean(profile.survey_completed) ||
+    localStorage.getItem(`legacy_survey_done_${profile.id}`) === "1";
+  if (!surveyDone && window.MedInteliExtras) {
     window.MedInteliExtras.showStudySurveyModal();
   }
+}
+
+function playLegacyEntryIntro() {
+  const splash = document.getElementById("legacy-intro-splash");
+  if (!splash) {
+    window._legacyIntroPromise = Promise.resolve();
+    return window._legacyIntroPromise;
+  }
+  // Respect reduced motion or skip if already played in this browser session
+  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const alreadyPlayed = sessionStorage.getItem("legacy_intro_played") === "1";
+  if (reduced || alreadyPlayed) {
+    splash.remove();
+    window._legacyIntroPromise = Promise.resolve();
+    return window._legacyIntroPromise;
+  }
+  sessionStorage.setItem("legacy_intro_played", "1");
+
+  window._legacyIntroPromise = new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      splash.classList.add("is-exiting");
+      setTimeout(() => {
+        splash.remove();
+        resolve();
+      }, 420);
+    };
+    const timer = setTimeout(finish, 1750);
+    const skip = () => {
+      clearTimeout(timer);
+      finish();
+    };
+    splash.addEventListener("click", skip, { once: true });
+    window.addEventListener("keydown", skip, { once: true });
+  });
+  return window._legacyIntroPromise;
 }
 
 function applyTheme(theme) {
@@ -416,6 +469,7 @@ function showProfileModal(existing = null) {
     enem: ["Medicina", "Direito", "Psicologia", "Engenharia", "Ciência da Computação", "Odontologia", "Arquitetura"],
     vestibular: ["Medicina", "Direito", "Psicologia", "Engenharia", "Ciência da Computação", "Odontologia", "Economia"],
     militar: ["ITA", "IME", "AFA", "EsPCEx", "EFOMM", "Escola Naval", "EPCAR", "Colégio Naval", "ESA", "EEAR", "EAM"],
+    concurso: ["Polícia Federal", "PRF", "Tribunais (TRT/TJ)", "Receita Federal", "Banco do Brasil / Caixa", "INSS", "Administrativo", "TI / Dados", "Saúde / SUS"],
   };
 
   const avatarPickerHtml = `
@@ -488,6 +542,10 @@ function showProfileModal(existing = null) {
             <strong>Carreira Militar</strong>
             <small>ITA, IME, EsPCEx, AFA...</small>
           </button>
+          <button type="button" class="track-card-btn ${initialTracks.has("concurso") ? "selected" : ""}" data-track="concurso">
+            <strong>Concursos Públicos</strong>
+            <small>PF, Tribunais, INSS, Edital...</small>
+          </button>
         </div>
       </label>
 
@@ -526,7 +584,7 @@ function showProfileModal(existing = null) {
   const trackPicker = document.getElementById("pf-track-picker");
   const selectedTracks = new Set(initialTracks);
   const getPickedTracks = () => {
-    const ordered = ["enem", "vestibular", "militar"].filter((t) => selectedTracks.has(t));
+    const ordered = ["enem", "vestibular", "militar", "concurso"].filter((t) => selectedTracks.has(t));
     return ordered.length ? ordered : ["enem"];
   };
   const renderSegmentChips = () => {
@@ -690,11 +748,17 @@ async function switchView(viewName) {
   });
 
   if (viewName === "dashboard") await loadDashboard();
+  else if (viewName === "methods" && window.LegacyStudySuite) await window.LegacyStudySuite.loadMethodsView();
   else if (viewName === "courses") await loadCoursesView();
-  else if (viewName === "schedule") await loadScheduleView();
+  else if (viewName === "schedule") {
+    await loadScheduleView();
+    if (window.LegacyStudySuite) await window.LegacyStudySuite.loadScheduleCyclePanel();
+  }
   else if (viewName === "questions" && window.MedInteliHub) await window.MedInteliHub.loadQuestionsView();
   else if (viewName === "reviews" && window.MedInteliExtras) await window.MedInteliExtras.loadReviewsView();
   else if (viewName === "simulados" && window.MedInteliExtras) await window.MedInteliExtras.loadSimuladosView();
+  else if (viewName === "exercise-lists" && window.MedInteliExtras) await window.MedInteliExtras.loadExerciseListsView();
+  else if (viewName === "library" && window.LegacyStudySuite) await window.LegacyStudySuite.loadLibraryView();
   else if (viewName === "metas" && window.MedInteliHub) await window.MedInteliHub.loadMetasView();
   else if (viewName === "telegram") await loadTelegramView();
   else if (viewName === "agent") await loadAgentView();
@@ -815,6 +879,24 @@ async function loadDashboard() {
   }
   renderDashboardStreakCard(data.streak || data.xp?.streak_chart);
   renderDailyThinkerCard(data.daily_thinker);
+  // One-time silent background repair/resync for previously imported Telegram courses after v2.2.0 upgrade
+  if ((data.stats?.telegram_courses_count || 0) > 0) {
+    const syncKey = `legacy_tg_resync_v2_2_0_p${pid}`;
+    if (!localStorage.getItem(syncKey)) {
+      localStorage.setItem(syncKey, "running");
+      api(`/api/profiles/${pid}/courses/sync-all-telegram`, { method: "POST" })
+        .then((res) => {
+          localStorage.setItem(syncKey, "done");
+          if ((res.total_added || 0) > 0 || (res.total_paired || 0) > 0) {
+            toast(`Cursos do Telegram atualizados: +${res.total_added} aula(s) recuperada(s)!`);
+            if (state.currentView === "courses") loadCoursesView();
+          }
+        })
+        .catch(() => {
+          localStorage.removeItem(syncKey);
+        });
+    }
+  }
   document.getElementById("stat-courses").textContent = data.stats.courses_count;
   document.getElementById("stat-courses-tg").textContent = `${data.stats.telegram_courses_count || 0} vinculado(s) ao Telegram`;
   document.getElementById("stat-overdue").textContent = data.stats.overdue_count;
@@ -996,7 +1078,8 @@ function openCoursesManagerModal() {
     <div class="stack gap-md">
       <div class="row space-between align-center wrap gap-sm">
         <p class="muted" style="margin:0;font-size:0.86rem;">Central única para criar, editar, sincronizar ou remover cursos mantendo seu progresso salvo.</p>
-        <div class="row gap-xs">
+        <div class="row gap-xs wrap">
+          ${state.courses.some((c) => c.telegram_chat_id) ? `<button type="button" id="btn-mgr-sync-all" class="btn btn-secondary btn-sm">↻ Corrigir / Sincronizar Todos</button>` : ""}
           <button type="button" id="btn-mgr-go-tg" class="btn btn-secondary btn-sm">+ Importar do Telegram</button>
           <button type="button" id="btn-mgr-new-manual" class="btn btn-primary btn-sm">+ Curso Manual</button>
         </div>
@@ -1042,6 +1125,21 @@ function openCoursesManagerModal() {
     true
   );
 
+  document.getElementById("btn-mgr-sync-all")?.addEventListener("click", async () => {
+    closeModal();
+    toast("Verificando e corrigindo todos os cursos importados do Telegram...");
+    try {
+      const res = await api(`/api/profiles/${state.profile.id}/courses/sync-all-telegram`, { method: "POST" });
+      toast(
+        res.total_added || res.total_paired
+          ? `Concluído! +${res.total_added} aula(s) recuperada(s) e ${res.total_paired} pareada(s) em ${res.courses_checked} curso(s).`
+          : `Todos os ${res.courses_checked} curso(s) do Telegram já estão completos e ordenados!`
+      );
+      await loadCoursesView();
+    } catch (err) {
+      toast(err.message || "Erro ao sincronizar cursos.", true);
+    }
+  });
   document.getElementById("btn-mgr-go-tg")?.addEventListener("click", () => {
     closeModal();
     switchView("telegram");
@@ -1287,12 +1385,27 @@ function showRemoveCourseModal(course, onAfterRemove = null) {
 
 async function renderCourseDetail(course) {
   const pid = state.profile.id;
-  const [modules, lessons] = await Promise.all([
+  const [modules, lessons, hierarchy] = await Promise.all([
     api(`/api/profiles/${pid}/modules?area_id=${course.id}`),
     api(`/api/profiles/${pid}/lessons?area_id=${course.id}`),
+    api(`/api/profiles/${pid}/courses/${course.id}/hierarchy`).catch(() => null),
   ]);
   state.modules = modules;
   state.lessons = lessons;
+  state.courseHierarchy = hierarchy;
+
+  if (state.courseNavCourseId !== course.id) {
+    state.courseNavCourseId = course.id;
+    state.courseNavFrenteId = null;
+    state.courseNavSubtopicId = null;
+    state.courseNavModuleId = null;
+    const frentesCount = (hierarchy?.frentes || []).length;
+    state.courseNavMode = frentesCount >= 2 || lessons.length >= 16 ? "hierarchy" : "all";
+  }
+
+  document.querySelectorAll("#course-nav-mode-toggle [data-course-nav]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.courseNav === state.courseNavMode)
+  );
 
   document.getElementById("courses-grid").classList.add("hidden");
   document.getElementById("course-detail-panel").classList.remove("hidden");
@@ -1330,6 +1443,7 @@ function renderCourseLessonsContent(course) {
   const pid = state.profile.id;
   const q = (state.courseSearch || "").toLowerCase().trim();
   const filter = state.courseFilter || "all";
+  const breadEl = document.getElementById("course-hierarchy-breadcrumb");
 
   const filteredLessons = state.lessons.filter((l) => {
     if (filter === "pending" && l.completed) return false;
@@ -1342,6 +1456,244 @@ function renderCourseLessonsContent(course) {
   });
 
   const container = document.getElementById("course-modules-container");
+  const isGrid = state.courseViewMode !== "list";
+
+  const bindLessonItemActions = () => {
+    container.querySelectorAll("[data-play-lesson]").forEach((b) =>
+      b.addEventListener("click", () => openLessonPlayer(Number(b.dataset.playLesson), "courses"))
+    );
+    container.querySelectorAll("[data-toggle-lesson]").forEach((b) =>
+      b.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = Number(b.dataset.toggleLesson);
+        const next = b.dataset.completed === "1" ? 0 : 1;
+        await api(`/api/profiles/${pid}/lessons/${id}`, { method: "PATCH", body: { completed: next } });
+        await loadCoursesView();
+      })
+    );
+  };
+
+  // Hierarchical drill-down mode: Frente / Tópico -> Subtópico -> Módulo -> Aulas (bypassed when searching)
+  const frentes = state.courseHierarchy?.frentes || [];
+  if (state.courseNavMode === "hierarchy" && frentes.length && !q) {
+    const lessonById = new Map(filteredLessons.map((l) => [l.id, l]));
+    const activeFrente = frentes.find((f) => f.id === state.courseNavFrenteId) || null;
+    const activeSub = activeFrente
+      ? (activeFrente.subtopics || []).find((s) => s.id === state.courseNavSubtopicId) || null
+      : null;
+    const activeMod = activeSub
+      ? (activeSub.modules || []).find((m) => m.id === state.courseNavModuleId) || null
+      : null;
+
+    if (breadEl) {
+      breadEl.classList.remove("hidden");
+      const hasSingleSub = Boolean(activeFrente && (activeFrente.subtopics || []).length <= 1);
+      const crumbs = [
+        `<button type="button" class="crumb-btn ${!activeFrente ? "current" : ""}" data-crumb="root">Assuntos (${frentes.length})</button>`,
+      ];
+      if (activeFrente) {
+        crumbs.push(`<span class="crumb-sep">/</span>`);
+        crumbs.push(
+          `<button type="button" class="crumb-btn ${(!activeSub || (hasSingleSub && !activeMod)) ? "current" : ""}" data-crumb="frente">${escapeHtml(activeFrente.name)}</button>`
+        );
+      }
+      if (activeSub && !hasSingleSub) {
+        crumbs.push(`<span class="crumb-sep">/</span>`);
+        crumbs.push(
+          `<button type="button" class="crumb-btn ${!activeMod ? "current" : ""}" data-crumb="subtopic">${escapeHtml(activeSub.name)}</button>`
+        );
+      }
+      if (activeMod) {
+        crumbs.push(`<span class="crumb-sep">/</span>`);
+        crumbs.push(`<span class="crumb-btn current">${escapeHtml(activeMod.name)}</span>`);
+      }
+      breadEl.innerHTML = crumbs.join("");
+      breadEl.querySelectorAll("[data-crumb]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          const target = btn.dataset.crumb;
+          if (target === "root") {
+            state.courseNavFrenteId = null;
+            state.courseNavSubtopicId = null;
+            state.courseNavModuleId = null;
+          } else if (target === "frente") {
+            if (hasSingleSub && activeFrente.subtopics?.length === 1) {
+              state.courseNavSubtopicId = activeFrente.subtopics[0].id;
+              state.courseNavModuleId = null;
+            } else {
+              state.courseNavSubtopicId = null;
+              state.courseNavModuleId = null;
+            }
+          } else if (target === "subtopic") {
+            state.courseNavModuleId = null;
+          }
+          renderCourseLessonsContent(course);
+        })
+      );
+    }
+
+    const accent = course.color || "var(--primary)";
+
+    // Level 1: Frentes / Assuntos (em ordem exata do Telegram)
+    if (!activeFrente) {
+      container.innerHTML = `
+        <div class="hierarchy-grid">
+          ${frentes
+            .map((f) => {
+              const pct = f.lessons_count ? Math.round((f.completed_count / f.lessons_count) * 100) : 0;
+              const modsTotal = (f.subtopics || []).reduce((acc, s) => acc + (s.modules?.length || 0), 0);
+              const previewMods = (f.subtopics || [])
+                .flatMap((s) => s.modules || [])
+                .slice(0, 3)
+                .map((m) => m.name)
+                .join(" • ");
+              return `
+                <button type="button" class="card hierarchy-card" data-pick-frente="${escapeHtml(f.id)}">
+                  <div class="row space-between align-center gap-xs">
+                    <span class="badge">${modsTotal} ${modsTotal === 1 ? "módulo" : "módulos"}</span>
+                    <span class="badge ${pct === 100 && f.lessons_count ? "badge-success" : ""}">${pct}%</span>
+                  </div>
+                  <h3>${escapeHtml(f.name)}</h3>
+                  <small class="muted hierarchy-preview">${escapeHtml(previewMods)}${modsTotal > 3 ? "…" : ""}</small>
+                  <div class="hierarchy-footer">
+                    <div class="row space-between muted" style="font-size:0.78rem;margin-bottom:5px;">
+                      <span>${f.completed_count}/${f.lessons_count} aulas</span>
+                      <span>${formatDurationLabel(f.duration_minutes)}</span>
+                    </div>
+                    <div class="progress-bar" style="height:6px;">
+                      <div class="progress-fill" style="width:${pct}%;background:${escapeHtml(accent)};"></div>
+                    </div>
+                  </div>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+      container.querySelectorAll("[data-pick-frente]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          state.courseNavFrenteId = btn.dataset.pickFrente;
+          const fObj = frentes.find((x) => x.id === state.courseNavFrenteId);
+          // Auto-enter directly into Modules when there's only 1 subtopic (no redundant mini-subtopic layer!)
+          if (fObj && fObj.subtopics.length === 1) {
+            state.courseNavSubtopicId = fObj.subtopics[0].id;
+            state.courseNavModuleId = fObj.subtopics[0].modules.length === 1 ? fObj.subtopics[0].modules[0].id : null;
+          } else {
+            state.courseNavSubtopicId = null;
+            state.courseNavModuleId = null;
+          }
+          renderCourseLessonsContent(course);
+        })
+      );
+      return;
+    }
+
+    // Level 2: Subtópicos inside selected Frente (only shown if there are multiple distinct subtopics)
+    if (!activeSub) {
+      container.innerHTML = `
+        <div class="hierarchy-grid">
+          ${(activeFrente.subtopics || [])
+            .map((s) => {
+              const pct = s.lessons_count ? Math.round((s.completed_count / s.lessons_count) * 100) : 0;
+              return `
+                <button type="button" class="card hierarchy-card" data-pick-sub="${escapeHtml(s.id)}">
+                  <div class="row space-between align-center gap-xs">
+                    <span class="badge">${s.modules_count} ${s.modules_count === 1 ? "módulo" : "módulos"}</span>
+                    <span class="badge ${pct === 100 && s.lessons_count ? "badge-success" : ""}">${pct}%</span>
+                  </div>
+                  <h3>${escapeHtml(s.name)}</h3>
+                  <small class="muted">${escapeHtml(activeFrente.name)}</small>
+                  <div class="hierarchy-footer">
+                    <div class="row space-between muted" style="font-size:0.78rem;margin-bottom:5px;">
+                      <span>${s.completed_count}/${s.lessons_count} aulas</span>
+                      <span>${formatDurationLabel(s.duration_minutes)}</span>
+                    </div>
+                    <div class="progress-bar" style="height:6px;">
+                      <div class="progress-fill" style="width:${pct}%;background:${escapeHtml(accent)};"></div>
+                    </div>
+                  </div>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+      container.querySelectorAll("[data-pick-sub]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          state.courseNavSubtopicId = btn.dataset.pickSub;
+          const sObj = (activeFrente.subtopics || []).find((x) => x.id === state.courseNavSubtopicId);
+          state.courseNavModuleId = sObj && sObj.modules.length === 1 ? sObj.modules[0].id : null;
+          renderCourseLessonsContent(course);
+        })
+      );
+      return;
+    }
+
+    // Level 3: Módulos inside selected Assunto (in exact Telegram order)
+    if (!activeMod) {
+      container.innerHTML = `
+        <div class="hierarchy-grid">
+          ${(activeSub.modules || [])
+            .map((m) => {
+              const pct = m.lessons_count ? Math.round((m.completed_count / m.lessons_count) * 100) : 0;
+              return `
+                <button type="button" class="card hierarchy-card" data-pick-mod="${escapeHtml(m.id)}">
+                  <div class="row space-between align-center gap-xs">
+                    <span class="badge">Módulo</span>
+                    <span class="badge ${pct === 100 && m.lessons_count ? "badge-success" : ""}">${pct}%</span>
+                  </div>
+                  <h3>${escapeHtml(m.name)}</h3>
+                  <small class="muted">${escapeHtml(activeFrente.name)}</small>
+                  <div class="hierarchy-footer">
+                    <div class="row space-between muted" style="font-size:0.78rem;margin-bottom:5px;">
+                      <span>${m.completed_count}/${m.lessons_count} aulas</span>
+                      <span>${formatDurationLabel(m.duration_minutes)}</span>
+                    </div>
+                    <div class="progress-bar" style="height:6px;">
+                      <div class="progress-fill" style="width:${pct}%;background:${escapeHtml(accent)};"></div>
+                    </div>
+                  </div>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+      container.querySelectorAll("[data-pick-mod]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          state.courseNavModuleId = btn.dataset.pickMod;
+          renderCourseLessonsContent(course);
+        })
+      );
+      return;
+    }
+
+    // Level 4: Aulas inside selected Módulo
+    const modLessons = (activeMod.lesson_ids || []).map((id) => lessonById.get(id)).filter(Boolean);
+    const modDone = modLessons.filter((l) => l.completed).length;
+    const modMin = modLessons.reduce((acc, l) => acc + (Number(l.estimated_minutes) || 0), 0);
+    container.innerHTML = `
+      <div class="module-box">
+        <div class="module-header wrap gap-sm">
+          <div>
+            <h3>${escapeHtml(activeMod.name)} <span class="muted">(${modLessons.length} • ${formatDurationLabel(modMin)})</span></h3>
+          </div>
+          <span class="badge ${modDone === modLessons.length && modLessons.length ? "badge-success" : ""}">${modDone}/${modLessons.length} concluídas</span>
+        </div>
+        ${
+          modLessons.length
+            ? isGrid
+              ? `<div class="lessons-grid">${modLessons.map((l) => renderLessonCard(l, course)).join("")}</div>`
+              : `<div class="item-list">${modLessons.map((l) => renderLessonRow(l)).join("")}</div>`
+            : `<p class="muted">Nenhuma aula neste módulo com o filtro atual (${filter}).</p>`
+        }
+      </div>
+    `;
+    bindLessonItemActions();
+    return;
+  }
+
+  // Flat "Todas as Aulas" / Search mode
+  if (breadEl) breadEl.classList.add("hidden");
   const groups = [];
   for (const mod of state.modules) {
     groups.push({
@@ -1357,7 +1709,6 @@ function renderCourseLessonsContent(course) {
     });
   }
 
-  const isGrid = state.courseViewMode !== "list";
   container.innerHTML = groups
     .map((g) => {
       const modTitle = g.module ? g.module.title : "Aulas do Curso";
@@ -1383,18 +1734,7 @@ function renderCourseLessonsContent(course) {
     })
     .join("");
 
-  container.querySelectorAll("[data-play-lesson]").forEach((b) =>
-    b.addEventListener("click", () => openLessonPlayer(Number(b.dataset.playLesson), "courses"))
-  );
-  container.querySelectorAll("[data-toggle-lesson]").forEach((b) =>
-    b.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const id = Number(b.dataset.toggleLesson);
-      const next = b.dataset.completed === "1" ? 0 : 1;
-      await api(`/api/profiles/${pid}/lessons/${id}`, { method: "PATCH", body: { completed: next } });
-      await loadCoursesView();
-    })
-  );
+  bindLessonItemActions();
 }
 
 function renderLessonCard(l, course) {
@@ -1422,9 +1762,13 @@ function renderLessonCard(l, course) {
       : "Pronta para estudar";
   const accent = course?.color || "#10b981";
 
+  const thumbUrl = state.profile ? `/api/profiles/${state.profile.id}/lessons/${l.id}/thumb` : "";
+
   return `
     <article class="lesson-card ${l.completed ? "done" : ""}">
       <div class="lesson-thumb" data-play-lesson="${l.id}" style="box-shadow: inset 0 0 0 1px ${escapeHtml(accent)}22;">
+        ${thumbUrl ? `<img class="lesson-thumb-img" src="${thumbUrl}" loading="lazy" decoding="async" alt="" onerror="this.remove()" />` : ""}
+        <div class="lesson-thumb-scrim" aria-hidden="true"></div>
         <div class="lesson-thumb-top">
           <span class="lesson-num-pill">${escapeHtml(badgeText)}</span>
           ${l.completed ? `<span class="badge badge-success" style="font-size:0.7rem;">✓ Feita</span>` : ""}
@@ -1464,12 +1808,14 @@ function renderLessonCard(l, course) {
 function renderLessonRow(l) {
   const durLabel = formatDurationLabel(l.estimated_minutes, l.video_duration_sec);
   const progressInfo = l.video_position_sec > 5 && !l.completed ? `parou em ${formatTimeShort(l.video_position_sec)}` : "";
+  const thumbUrl = state.profile ? `/api/profiles/${state.profile.id}/lessons/${l.id}/thumb` : "";
   return `
     <div class="list-row ${l.completed ? "done" : ""}">
       <div class="row gap-sm align-center">
         <button class="btn btn-xs ${l.completed ? "btn-primary" : "btn-ghost"}" data-toggle-lesson="${l.id}" data-completed="${l.completed ? "1" : "0"}" title="Marcar concluída">
           ${l.completed ? "✓" : "○"}
         </button>
+        ${thumbUrl ? `<img class="lesson-row-thumb" src="${thumbUrl}" loading="lazy" decoding="async" alt="" data-play-lesson="${l.id}" onerror="this.remove()" />` : ""}
         <div>
           <div class="row-title">${escapeHtml(l.title)}</div>
           <div class="row-meta">
@@ -2363,7 +2709,11 @@ async function loadTelegramMedia(chatId, topicId = null) {
       return;
     }
 
-    mediaEl.innerHTML = state.tgMedia
+    const previewHint =
+      state.tgMedia.length >= 450
+        ? `<div class="muted" style="font-size:0.82rem;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-surface);margin-bottom:8px;">Exibindo prévia das últimas ${state.tgMedia.length} mídias. Para trazer <strong>100% de todas as aulas</strong> sem limite, clique no botão <strong>+ Importar Canal/Tópico Inteiro como Curso</strong> acima.</div>`
+        : "";
+    mediaEl.innerHTML = previewHint + state.tgMedia
       .map((m) => {
         const mem = m.saved_progress;
         let memBadge = "";
@@ -2390,7 +2740,8 @@ async function loadTelegramMedia(chatId, topicId = null) {
             <div class="row gap-xs">
               ${
                 m.media_kind === "pdf"
-                  ? `<button type="button" class="btn btn-xs btn-secondary" data-tg-simulado="${m.message_id}" title="Importar este PDF para a aba Simulados">+ Simulado</button>`
+                  ? `<button type="button" class="btn btn-xs btn-secondary" data-tg-exlist="${m.message_id}" title="Importar este PDF para Listas de Exercícios">+ Lista</button>
+                     <button type="button" class="btn btn-xs btn-secondary" data-tg-simulado="${m.message_id}" title="Importar este PDF para a aba Simulados">+ Simulado</button>`
                   : ""
               }
               ${
@@ -2416,6 +2767,21 @@ async function loadTelegramMedia(chatId, topicId = null) {
       btn.addEventListener("click", (e) => {
         e.preventDefault();
         openLessonPlayer(Number(btn.dataset.tgPlay), "telegram");
+      });
+    });
+    mediaEl.querySelectorAll("[data-tg-exlist]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        const item = state.tgMedia.find((x) => x.message_id === Number(btn.dataset.tgExlist));
+        if (item && window.MedInteliExtras?.showNewExerciseListModal) {
+          window.MedInteliExtras.showNewExerciseListModal({
+            title: item.title.replace(/\.pdf$/i, ""),
+            pdf_source: "telegram",
+            pdf_chat_id: item.chat_id,
+            pdf_message_id: item.message_id,
+            pdf_size: item.file_size,
+          });
+        }
       });
     });
     mediaEl.querySelectorAll("[data-tg-simulado]").forEach((btn) => {
@@ -2638,6 +3004,8 @@ async function openLessonPlayer(lessonId, backView = "dashboard") {
   document.getElementById("player-lesson-desc").textContent =
     lesson.description || `Aula do curso ${lesson.course_name || lesson.area_name}.`;
   document.getElementById("lesson-notes").value = lesson.notes || "";
+  const postGapsEl = document.getElementById("lesson-post-gaps");
+  if (postGapsEl) postGapsEl.value = lesson.post_lesson_gaps || "";
   updateCompleteButton(lesson.completed);
 
   // Render Material (PDF, DOCX, PPTX/Slides, TXT, Imagem, etc.) right inside the Video Description box
@@ -3082,6 +3450,16 @@ function bindGlobalEvents() {
       if (course) renderCourseLessonsContent(course);
     });
   });
+  document.querySelectorAll("[data-course-nav]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.courseNavMode = btn.dataset.courseNav;
+      document.querySelectorAll("[data-course-nav]").forEach((b) =>
+        b.classList.toggle("active", b === btn)
+      );
+      const course = state.courses.find((c) => c.id === state.selectedCourseId);
+      if (course) renderCourseLessonsContent(course);
+    });
+  });
   document.querySelectorAll("[data-course-view]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.courseViewMode = btn.dataset.courseView;
@@ -3256,27 +3634,175 @@ function bindGlobalEvents() {
     if (!tid) return;
     confirmLessonNavigation(() => openLessonPlayer(tid, state.previousView));
   });
+  const VIDEO_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
+  let _hudTimer = null;
+  function showVideoHud(label) {
+    const hud = document.getElementById("video-shortcut-hud");
+    if (!hud) return;
+    hud.textContent = label;
+    hud.classList.remove("hidden");
+    if (_hudTimer) clearTimeout(_hudTimer);
+    _hudTimer = setTimeout(() => hud.classList.add("hidden"), 950);
+  }
+
+  function openVideoShortcutsModal() {
+    openModal(
+      "Atalhos de Teclado — Player de Vídeo",
+      `
+      <div class="stack gap-sm">
+        <div class="shortcuts-grid">
+          <div class="shortcut-row"><kbd>Espaço</kbd> ou <kbd>K</kbd><span>Play / Pausar vídeo</span></div>
+          <div class="shortcut-row"><kbd>←</kbd> ou <kbd>J</kbd><span>Voltar 15 segundos (Shift + ← volta 5s)</span></div>
+          <div class="shortcut-row"><kbd>→</kbd> ou <kbd>L</kbd><span>Avançar 15 segundos (Shift + → avança 5s)</span></div>
+          <div class="shortcut-row"><kbd>↑</kbd> / <kbd>↓</kbd><span>Aumentar / Diminuir volume (±10%)</span></div>
+          <div class="shortcut-row"><kbd>M</kbd><span>Mutar / Desmutar áudio</span></div>
+          <div class="shortcut-row"><kbd>F</kbd><span>Entrar / Sair de tela cheia</span></div>
+          <div class="shortcut-row"><kbd>[</kbd> / <kbd>]</kbd><span>Diminuir / Aumentar velocidade (0.75x até 2x)</span></div>
+          <div class="shortcut-row"><kbd>0</kbd> a <kbd>9</kbd><span>Ir para 0% a 90% da aula</span></div>
+          <div class="shortcut-row"><kbd>N</kbd> / <kbd>P</kbd><span>Próxima aula / Aula anterior</span></div>
+          <div class="shortcut-row"><kbd>C</kbd><span>Marcar / desmarcar aula como concluída</span></div>
+          <div class="shortcut-row"><kbd>?</kbd><span>Abrir esta lista de atalhos</span></div>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-primary btn-sm" onclick="closeModal()">Fechar</button>
+        </div>
+      </div>
+      `
+    );
+  }
+
+  document.getElementById("btn-video-shortcuts")?.addEventListener("click", openVideoShortcutsModal);
+
   document.getElementById("btn-video-back15").addEventListener("click", () => {
     const v = document.getElementById("lesson-video");
-    if (v && !Number.isNaN(v.currentTime)) v.currentTime = Math.max(0, v.currentTime - 15);
+    if (v && !Number.isNaN(v.currentTime)) {
+      v.currentTime = Math.max(0, v.currentTime - 15);
+      showVideoHud("-15s");
+    }
   });
   document.getElementById("btn-video-fwd15").addEventListener("click", () => {
     const v = document.getElementById("lesson-video");
     if (v && !Number.isNaN(v.currentTime)) {
       v.currentTime = Math.min(v.duration || v.currentTime + 15, v.currentTime + 15);
+      showVideoHud("+15s");
     }
   });
   document.getElementById("video-speed-select").addEventListener("change", (e) => {
     const v = document.getElementById("lesson-video");
-    if (v) v.playbackRate = Number(e.target.value) || 1;
+    const rate = Number(e.target.value) || 1;
+    if (v) v.playbackRate = rate;
+    showVideoHud(`${rate}x`);
   });
   document.addEventListener("keydown", (e) => {
     if (state.currentView !== "player") return;
-    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      (["INPUT", "TEXTAREA", "SELECT"].includes(activeEl.tagName) || activeEl.isContentEditable)
+    ) {
+      return;
+    }
+    const modalOpen = !document.getElementById("modal-backdrop")?.classList.contains("hidden");
+    if (modalOpen) {
+      if (e.key === "Escape") closeModal();
+      return;
+    }
+
+    const key = e.key;
+    const low = key.toLowerCase();
+
+    if (key === "?") {
+      e.preventDefault();
+      openVideoShortcutsModal();
+      return;
+    }
+    if (low === "n") {
+      const nextBtn = document.getElementById("btn-player-next-lesson");
+      if (nextBtn && !nextBtn.classList.contains("hidden")) {
+        e.preventDefault();
+        nextBtn.click();
+      }
+      return;
+    }
+    if (low === "p") {
+      const prevBtn = document.getElementById("btn-player-prev-lesson");
+      if (prevBtn && !prevBtn.classList.contains("hidden")) {
+        e.preventDefault();
+        prevBtn.click();
+      }
+      return;
+    }
+    if (low === "c") {
+      e.preventDefault();
+      document.getElementById("btn-player-complete")?.click();
+      return;
+    }
+
     const v = document.getElementById("lesson-video");
     if (!v || v.classList.contains("hidden")) return;
-    if (e.key === "j" || e.key === "J") v.currentTime = Math.max(0, v.currentTime - 15);
-    if (e.key === "l" || e.key === "L") v.currentTime = Math.min(v.duration || v.currentTime + 15, v.currentTime + 15);
+
+    if (key === " " || low === "k") {
+      e.preventDefault();
+      if (v.paused) {
+        v.play().catch(() => {});
+        showVideoHud("Reproduzindo");
+      } else {
+        v.pause();
+        showVideoHud("Pausado");
+      }
+    } else if (low === "j" || key === "ArrowLeft") {
+      e.preventDefault();
+      const delta = e.shiftKey ? 5 : 15;
+      v.currentTime = Math.max(0, (v.currentTime || 0) - delta);
+      showVideoHud(`-${delta}s`);
+    } else if (low === "l" || key === "ArrowRight") {
+      e.preventDefault();
+      const delta = e.shiftKey ? 5 : 15;
+      v.currentTime = Math.min(v.duration || (v.currentTime || 0) + delta, (v.currentTime || 0) + delta);
+      showVideoHud(`+${delta}s`);
+    } else if (key === "ArrowUp") {
+      e.preventDefault();
+      v.muted = false;
+      v.volume = Math.min(1, Math.round((v.volume + 0.1) * 10) / 10);
+      showVideoHud(`Volume ${Math.round(v.volume * 100)}%`);
+    } else if (key === "ArrowDown") {
+      e.preventDefault();
+      v.volume = Math.max(0, Math.round((v.volume - 0.1) * 10) / 10);
+      showVideoHud(`Volume ${Math.round(v.volume * 100)}%`);
+    } else if (low === "m") {
+      e.preventDefault();
+      v.muted = !v.muted;
+      showVideoHud(v.muted ? "Mudo" : `Som ${Math.round(v.volume * 100)}%`);
+    } else if (low === "f") {
+      e.preventDefault();
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      } else {
+        (v.requestFullscreen || v.parentElement?.requestFullscreen)?.call(v)?.catch?.(() => {});
+      }
+    } else if (key === "[" || key === "<") {
+      e.preventDefault();
+      const idx = VIDEO_SPEEDS.findIndex((s) => Math.abs(s - v.playbackRate) < 0.05);
+      const nextRate = VIDEO_SPEEDS[Math.max(0, (idx >= 0 ? idx : 1) - 1)];
+      v.playbackRate = nextRate;
+      const sel = document.getElementById("video-speed-select");
+      if (sel) sel.value = String(nextRate);
+      showVideoHud(`Velocidade ${nextRate}x`);
+    } else if (key === "]" || key === ">") {
+      e.preventDefault();
+      const idx = VIDEO_SPEEDS.findIndex((s) => Math.abs(s - v.playbackRate) < 0.05);
+      const nextRate = VIDEO_SPEEDS[Math.min(VIDEO_SPEEDS.length - 1, (idx >= 0 ? idx : 1) + 1)];
+      v.playbackRate = nextRate;
+      const sel = document.getElementById("video-speed-select");
+      if (sel) sel.value = String(nextRate);
+      showVideoHud(`Velocidade ${nextRate}x`);
+    } else if (/^[0-9]$/.test(key) && v.duration && Number.isFinite(v.duration)) {
+      e.preventDefault();
+      const pct = Number(key) * 10;
+      v.currentTime = (pct / 100) * v.duration;
+      showVideoHud(`${pct}%`);
+    }
   });
   document.querySelectorAll(".player-topbar .seg-btn").forEach((b) => {
     b.addEventListener("click", () => {
@@ -3418,6 +3944,7 @@ async function init() {
 
   const savedTheme = localStorage.getItem("medinteli_theme") || "dark";
   applyTheme(savedTheme);
+  playLegacyEntryIntro();
 
   const savedProfileId = localStorage.getItem("medinteli_profile_id");
   const profiles = await api("/api/profiles");

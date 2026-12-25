@@ -207,6 +207,7 @@ class FlashcardCreateRequest(BaseModel):
     front: str = Field(..., min_length=1, max_length=500)
     back: str = Field(..., min_length=1, max_length=1500)
     hint: str = ""
+    card_type: str = "qa"  # 'qa' | 'cloze' | 'error'
     source_type: str = "manual"
     source_label: str = ""
 
@@ -215,7 +216,16 @@ class FlashcardUpdateRequest(BaseModel):
     front: Optional[str] = Field(default=None, min_length=1, max_length=500)
     back: Optional[str] = Field(default=None, min_length=1, max_length=1500)
     hint: Optional[str] = None
+    card_type: Optional[str] = None
     due_date: Optional[str] = None
+
+
+class FlashcardFromGapsRequest(BaseModel):
+    lesson_id: Optional[int] = None
+    topic_title: str = Field(default="", max_length=180)
+    gaps_comment: str = Field(..., min_length=6, max_length=6000)
+    use_ai: bool = False
+    count: int = Field(default=8, ge=1, le=15)
 
 
 class FlashcardGenerateRequest(BaseModel):
@@ -229,6 +239,10 @@ class FlashcardReviewRequest(BaseModel):
     rating: str = "medio"  # 'errei' | 'dificil' | 'medio' | 'facil'
 
 
+class QuestionErrorRateRequest(BaseModel):
+    rating: str = "medio"  # 'errei' | 'dificil' | 'medio' | 'facil'
+
+
 class PdfAnnotationSaveRequest(BaseModel):
     strokes: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -238,19 +252,45 @@ class SimuladoCreateRequest(BaseModel):
     exam_type: str = "ENEM — Dia 1 (Ling. + Hum. + Redação)"
     exam_category: str = "enem"
     exam_color: str = "Única"
-    total_questions: int = Field(default=90, ge=1, le=300)
+    kind: str = Field(default="simulado", max_length=32)
+    subject: str = Field(default="", max_length=120)
+    total_questions: int = Field(default=90, ge=1, le=500)
     duration_minutes: int = Field(default=330, ge=10, le=720)
     pdf_source: str = ""
     pdf_chat_id: str = ""
     pdf_message_id: Optional[int] = None
     pdf_path: str = ""
+
+
+class SimuladoUpdateRequest(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=240)
+    exam_type: Optional[str] = Field(default=None, max_length=160)
+    exam_category: Optional[str] = Field(default=None, max_length=32)
+    exam_color: Optional[str] = Field(default=None, max_length=40)
+    total_questions: Optional[int] = Field(default=None, ge=1, le=500)
+    duration_minutes: Optional[int] = Field(default=None, ge=5, le=1440)
     pdf_size: int = 0
     is_diagnostic: bool = False
     answer_key: dict[str, str] = Field(default_factory=dict)
 
 
+class ExerciseListCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=240)
+    subject: str = Field(default="", max_length=120)
+    total_questions: int = Field(default=20, ge=1, le=500)
+    duration_minutes: int = Field(default=90, ge=10, le=720)
+    pdf_source: str = ""  # 'telegram' | 'local' | 'url' | ''
+    pdf_chat_id: str = ""
+    pdf_message_id: Optional[int] = None
+    pdf_path: str = ""
+    pdf_size: int = 0
+    answer_key: dict[str, str] = Field(default_factory=dict)
+    auto_detect_pdf: bool = True
+
+
 class SimuladoStartRequest(BaseModel):
     force_new: bool = False
+    clear_annotations: bool = False
 
 
 class SimuladoAttemptUpdateRequest(BaseModel):
@@ -342,7 +382,7 @@ class TelegramImportSourceRequest(BaseModel):
     color: str = "#10b981"
     topics_as_modules: bool = False
     pair_video_pdf: bool = True
-    max_items: int = Field(default=10000, ge=1, le=20000)
+    max_items: int = Field(default=50000, ge=1, le=50000)
 
 
 class AgentChatRequest(BaseModel):
@@ -483,3 +523,118 @@ class FeedbackIntegrationsUpdate(BaseModel):
     jira_project_key: Optional[str] = Field(default=None, max_length=40)
     jira_issue_type: Optional[str] = Field(default=None, max_length=60)
     jira_categories: Optional[list[str]] = None
+
+
+class EditalAnalyzeRequest(BaseModel):
+    title: str = Field(default="", max_length=160)
+    raw_text: str = Field(default="", max_length=500000)
+    url: str = Field(default="", max_length=600)
+    file_name: str = Field(default="", max_length=160)
+    file_base64: str = Field(default="")
+
+
+class EditalSelectRoleRequest(BaseModel):
+    role_name: str = Field(..., min_length=1, max_length=140)
+    custom_subjects: Optional[list[str]] = None
+    create_courses: bool = False
+
+
+class TelegramQuestionsImportRequest(BaseModel):
+    chat_id: str = Field(..., min_length=1, max_length=80)
+    chat_name: str = Field(default="", max_length=160)
+    topic_ids: list[int] = Field(default_factory=list)
+    use_ai: bool = True
+    fast_mode: str = Field(default="turbo", max_length=32)  # 'turbo' | 'full_ai' | 'instant_offline'
+    ai_model: str = Field(default="", max_length=80)  # optional override e.g. 'gemini-helium'
+    concurrency: int = Field(default=4, ge=1, le=8)
+    max_pdfs: int = Field(default=0, ge=0, le=5000)  # 0 = todos os PDFs disponíveis
+    skip_processed: bool = True
+    sync_internal_archive: bool = True
+    keep_awake: bool = True
+    default_exam_category: str = Field(default="auto", max_length=32)
+
+
+class StudyCycleSubjectInput(BaseModel):
+    subject_name: str = Field(..., min_length=1, max_length=120)
+    course_id: Optional[int] = None
+    weight: int = Field(default=3, ge=1, le=5)
+    difficulty: int = Field(default=3, ge=1, le=5)
+    course_hours: float = Field(default=0.0, ge=0.0, le=5000.0)
+    is_mastered_deferred: bool = False
+    is_prioritized: bool = False
+
+
+class StudyCycleBuildRequest(BaseModel):
+    mode: str = Field(default="ciclo", max_length=20)  # 'ciclo' | 'rotina'
+    phase: str = Field(default="annual", max_length=20)  # 'annual' | 'review'
+    weekly_hours: float = Field(default=20.0, ge=2.0, le=112.0)
+    review_weekly_hours: float = Field(default=28.0, ge=2.0, le=112.0)
+    content_end_date: str = Field(default="", max_length=20)
+    exam_date: str = Field(default="", max_length=20)
+    enable_post_date_review: bool = True
+    weekday_hours: dict[str, float] = Field(default_factory=dict)
+    also_generate_routine: bool = False
+    clear_existing: bool = True
+    subjects: list[StudyCycleSubjectInput] = Field(default_factory=list)
+
+
+class StudyCycleToggleSessionRequest(BaseModel):
+    session_index: Optional[int] = None
+
+
+class FeynmanNoteSaveRequest(BaseModel):
+    id: Optional[int] = None
+    lesson_id: Optional[int] = None
+    question_id: Optional[int] = None
+    concept_title: str = Field(..., min_length=1, max_length=180)
+    subject: str = Field(default="", max_length=100)
+    simple_explanation: str = Field(default="", max_length=6000)
+    gaps_text: str = Field(default="", max_length=4000)
+    analogy_text: str = Field(default="", max_length=3000)
+    flashcards_generated: int = Field(default=0, ge=0)
+
+
+class PomodoroCompleteRequest(BaseModel):
+    focus_minutes: int = Field(default=25, ge=1, le=180)
+    context_kind: str = Field(default="methods", max_length=40)
+    context_title: str = Field(default="", max_length=160)
+
+
+class LibraryBookLocalAddRequest(BaseModel):
+    local_path: str = Field(..., min_length=1, max_length=1000)
+    title: str = Field(default="", max_length=220)
+    author: str = Field(default="", max_length=160)
+    section: str = Field(default="", max_length=20)  # '' (auto) | 'estudos' | 'leitura'
+    category: str = Field(default="", max_length=80)
+    series_name: str = Field(default="", max_length=180)
+
+
+class LibraryBookProgressUpdateRequest(BaseModel):
+    current_page: Optional[int] = Field(default=None, ge=1)
+    total_pages: Optional[int] = Field(default=None, ge=1)
+    current_chapter: Optional[int] = Field(default=None, ge=0)
+    progress_percent: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    title: Optional[str] = Field(default=None, max_length=220)
+    author: Optional[str] = Field(default=None, max_length=160)
+    section: Optional[str] = Field(default=None, max_length=20)
+    category: Optional[str] = Field(default=None, max_length=80)
+    series_name: Optional[str] = Field(default=None, max_length=180)
+
+
+class TelegramLibraryImportRequest(BaseModel):
+    chat_id: str = Field(..., min_length=1, max_length=80)
+    topic_ids: list[int] = Field(default_factory=list)
+    section_override: str = Field(default="", max_length=20)
+    category_override: str = Field(default="", max_length=80)
+    limit_books: int = Field(default=0, ge=0, le=5000)
+    keep_awake: bool = True
+
+
+class LibraryReleasePublishRequest(BaseModel):
+    repo: str = Field(default="", max_length=160)
+    republish_existing: bool = False
+    book_ids: list[int] = Field(default_factory=list)
+
+
+class LibraryCatalogSyncRequest(BaseModel):
+    restore_dismissed: bool = False

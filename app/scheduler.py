@@ -156,6 +156,43 @@ EXAM_SPECIFIC_SUBJECTS: dict[str, dict[str, Any]] = {
         "keywords": ["famerp", "famema", "santa casa", "einstein", "unifesp", "puc", "mackenzie"],
         "subjects": ["Redação", "Língua Portuguesa e Literatura", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Inglês"],
     },
+    # Concursos Públicos (presets comuns — sobrescritos automaticamente pelo Edital/Vaga quando importado!)
+    "pf": {
+        "label": "Polícia Federal",
+        "track": "concurso",
+        "keywords": ["policia federal", "pf"],
+        "subjects": ["Língua Portuguesa", "Informática", "Contabilidade Geral", "Estatística", "Raciocínio Lógico-Matemático", "Direito Administrativo", "Direito Constitucional", "Direito Penal", "Direito Processual Penal", "Legislação Especial / Extravagante", "Redação / Prova Discursiva"],
+    },
+    "prf": {
+        "label": "PRF",
+        "track": "concurso",
+        "keywords": ["prf", "policia rodoviaria federal"],
+        "subjects": ["Língua Portuguesa", "Raciocínio Lógico-Matemático", "Informática", "Física Aplicada", "Ética no Serviço Público", "Legislação de Trânsito (CTB)", "Direito Administrativo", "Direito Constitucional", "Direito Penal", "Direito Processual Penal", "Direitos Humanos", "Redação / Prova Discursiva"],
+    },
+    "receita_federal": {
+        "label": "Receita Federal / Fiscal",
+        "track": "concurso",
+        "keywords": ["receita federal", "auditor fiscal", "sefaz", "fiscal"],
+        "subjects": ["Língua Portuguesa", "Raciocínio Lógico-Matemático", "Estatística", "Economia e Finanças", "Administração Pública", "Direito Constitucional", "Direito Administrativo", "Direito Tributário", "Contabilidade Geral", "Auditoria", "Legislação Especial / Extravagante"],
+    },
+    "tribunais": {
+        "label": "Tribunais (TRT / TJ / TRE / TRF)",
+        "track": "concurso",
+        "keywords": ["tribunal", "tribunais", "trt", "tj", "tre", "trf", "analista judiciario", "tecnico judiciario"],
+        "subjects": ["Língua Portuguesa", "Raciocínio Lógico-Matemático", "Informática", "Direito Constitucional", "Direito Administrativo", "Direito Civil", "Direito Processual Civil", "Direito Penal", "Direito Processual Penal", "Ética no Serviço Público", "Redação / Prova Discursiva"],
+    },
+    "bancaria": {
+        "label": "Carreira Bancária (BB / Caixa)",
+        "track": "concurso",
+        "keywords": ["banco do brasil", "caixa", "bancaria", "escriturario", "bnb"],
+        "subjects": ["Língua Portuguesa", "Língua Inglesa", "Matemática Financeira", "Raciocínio Lógico-Matemático", "Atualidades", "Conhecimentos Bancários", "Informática", "Vendas e Negociação", "Redação / Prova Discursiva"],
+    },
+    "inss": {
+        "label": "INSS",
+        "track": "concurso",
+        "keywords": ["inss", "previdenciaria", "seguro social"],
+        "subjects": ["Língua Portuguesa", "Ética no Serviço Público", "Direito Constitucional", "Direito Administrativo", "Informática", "Raciocínio Lógico-Matemático", "Direito Previdenciário"],
+    },
 }
 
 
@@ -287,6 +324,33 @@ TRACK_CATALOG: dict[str, dict[str, Any]] = {
             "Inglês",
             "História",
             "Geografia",
+        ],
+    },
+    "concurso": {
+        "label": "Concursos Públicos",
+        "default_exam": "Concurso Público (via Edital)",
+        "segments": [
+            "Polícia Federal (PF)",
+            "PRF",
+            "Tribunais (TRT / TJ / TRE / TRF)",
+            "Receita Federal / Auditor Fiscal",
+            "Banco do Brasil / Caixa",
+            "INSS",
+            "Técnico / Analista Administrativo",
+            "Tecnologia da Informação (TI)",
+            "Saúde / Enfermagem / SUS",
+            "Magistério / Educação",
+        ],
+        "subjects": [
+            "Língua Portuguesa",
+            "Raciocínio Lógico-Matemático",
+            "Informática",
+            "Direito Constitucional",
+            "Direito Administrativo",
+            "Ética no Serviço Público",
+            "Administração Pública",
+            "Atualidades",
+            "Redação / Prova Discursiva",
         ],
     },
 }

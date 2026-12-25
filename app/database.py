@@ -372,6 +372,24 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_q_attempts_profile ON question_attempts(profile_id, question_id, id);
 
+            CREATE TABLE IF NOT EXISTS question_error_reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+                stage TEXT NOT NULL DEFAULT 'horas',
+                stage_index INTEGER NOT NULL DEFAULT 0,
+                due_date TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pendente',
+                error_count INTEGER NOT NULL DEFAULT 1,
+                correct_streak INTEGER NOT NULL DEFAULT 0,
+                last_selected_option TEXT NOT NULL DEFAULT '',
+                last_error_at TEXT NOT NULL,
+                last_reviewed_at TEXT,
+                created_at TEXT NOT NULL,
+                UNIQUE(profile_id, question_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_q_err_reviews_due ON question_error_reviews(profile_id, status, due_date);
+
             CREATE TABLE IF NOT EXISTS question_lists (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -476,10 +494,126 @@ def init_db() -> None:
                 jira_error TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS profile_editais (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                organ TEXT NOT NULL DEFAULT '',
+                banca TEXT NOT NULL DEFAULT '',
+                source_name TEXT NOT NULL DEFAULT '',
+                basic_subjects_json TEXT NOT NULL DEFAULT '[]',
+                roles_json TEXT NOT NULL DEFAULT '[]',
+                selected_role TEXT NOT NULL DEFAULT '',
+                selected_subjects_json TEXT NOT NULL DEFAULT '[]',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_editais_profile ON profile_editais(profile_id, is_active);
+
+            CREATE TABLE IF NOT EXISTS study_cycles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                mode TEXT NOT NULL DEFAULT 'ciclo',
+                phase TEXT NOT NULL DEFAULT 'annual',
+                weekly_hours REAL NOT NULL DEFAULT 20.0,
+                block_minutes INTEGER NOT NULL DEFAULT 60,
+                content_end_date TEXT NOT NULL DEFAULT '',
+                exam_date TEXT NOT NULL DEFAULT '',
+                enable_post_date_review INTEGER NOT NULL DEFAULT 1,
+                review_weekly_hours REAL NOT NULL DEFAULT 28.0,
+                round_number INTEGER NOT NULL DEFAULT 1,
+                config_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_study_cycles_profile ON study_cycles(profile_id, id);
+
+            CREATE TABLE IF NOT EXISTS study_cycle_subjects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cycle_id INTEGER NOT NULL REFERENCES study_cycles(id) ON DELETE CASCADE,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                subject_name TEXT NOT NULL,
+                course_id INTEGER REFERENCES areas(id) ON DELETE SET NULL,
+                weight INTEGER NOT NULL DEFAULT 3,
+                difficulty INTEGER NOT NULL DEFAULT 3,
+                course_hours REAL NOT NULL DEFAULT 0.0,
+                sessions_total INTEGER NOT NULL DEFAULT 1,
+                sessions_completed INTEGER NOT NULL DEFAULT 0,
+                is_mastered_deferred INTEGER NOT NULL DEFAULT 0,
+                is_prioritized INTEGER NOT NULL DEFAULT 0,
+                order_index INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_cycle_subjects_cycle ON study_cycle_subjects(cycle_id, order_index);
+
+            CREATE TABLE IF NOT EXISTS feynman_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                lesson_id INTEGER REFERENCES lessons(id) ON DELETE SET NULL,
+                question_id INTEGER REFERENCES questions(id) ON DELETE SET NULL,
+                concept_title TEXT NOT NULL,
+                subject TEXT NOT NULL DEFAULT '',
+                simple_explanation TEXT NOT NULL DEFAULT '',
+                gaps_text TEXT NOT NULL DEFAULT '',
+                analogy_text TEXT NOT NULL DEFAULT '',
+                flashcards_generated INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_feynman_profile ON feynman_notes(profile_id, updated_at);
+
+            CREATE TABLE IF NOT EXISTS pomodoro_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                context_kind TEXT NOT NULL DEFAULT 'methods',
+                context_title TEXT NOT NULL DEFAULT '',
+                focus_minutes INTEGER NOT NULL DEFAULT 25,
+                completed_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_pomodoro_profile ON pomodoro_sessions(profile_id, completed_at);
+
+            CREATE TABLE IF NOT EXISTS library_books (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT 'Autor desconhecido',
+                section TEXT NOT NULL DEFAULT 'estudos',
+                category TEXT NOT NULL DEFAULT 'Geral',
+                series_name TEXT NOT NULL DEFAULT '',
+                chapter_number REAL NOT NULL DEFAULT 0,
+                chapter_label TEXT NOT NULL DEFAULT '',
+                file_format TEXT NOT NULL DEFAULT 'pdf',
+                source_type TEXT NOT NULL DEFAULT 'local',
+                local_path TEXT NOT NULL DEFAULT '',
+                telegram_chat_id TEXT NOT NULL DEFAULT '',
+                telegram_message_id INTEGER,
+                telegram_topic_id INTEGER,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                total_pages INTEGER NOT NULL DEFAULT 1,
+                current_page INTEGER NOT NULL DEFAULT 1,
+                current_chapter INTEGER NOT NULL DEFAULT 0,
+                progress_percent REAL NOT NULL DEFAULT 0.0,
+                last_read_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_library_profile_sec ON library_books(profile_id, section, category);
+            CREATE INDEX IF NOT EXISTS idx_library_series ON library_books(profile_id, series_name, chapter_number);
             """
         )
+        _ensure_column(conn, "flashcards", "card_type", "TEXT NOT NULL DEFAULT 'qa'")
+        _ensure_column(conn, "lessons", "post_lesson_gaps", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "lessons", "thumb_path", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "library_books", "cover_path", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "library_books", "catalog_id", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "library_books", "remote_url", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "library_books", "cover_url", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "library_books", "release_tag", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "library_books", "is_shared", "INTEGER NOT NULL DEFAULT 0")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_library_catalog ON library_books(profile_id, catalog_id)")
         _ensure_column(conn, "simulados", "is_diagnostic", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "simulados", "exam_color", "TEXT NOT NULL DEFAULT 'Única'")
+        _ensure_column(conn, "simulados", "kind", "TEXT NOT NULL DEFAULT 'simulado'")
+        _ensure_column(conn, "simulados", "subject", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "simulado_attempts", "exam_color", "TEXT NOT NULL DEFAULT 'Única'")
         _ensure_column(conn, "simulado_attempts", "corrected", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "questions", "exam_edition", "TEXT NOT NULL DEFAULT ''")
@@ -501,7 +635,7 @@ def init_db() -> None:
         # Automatic one-time migration on app update (e.g. after git pull from GitHub):
         # cleans accidental Telegram sticker lessons and orders ALL imported Telegram courses
         # across ALL profiles in exact top-to-bottom Telegram chronological order.
-        mig_key = "telegram_order_v1_6_0"
+        mig_key = "telegram_order_v2_2_0"
         already = conn.execute("SELECT 1 FROM app_migrations WHERE key = ?", (mig_key,)).fetchone()
         if not already:
             conn.execute(
@@ -522,9 +656,27 @@ def init_db() -> None:
         else:
             tg_courses = []
 
-    for row in tg_courses:
+        mig_key2 = "telegram_structure_repair_v2_3_0"
+        already2 = conn.execute("SELECT 1 FROM app_migrations WHERE key = ?", (mig_key2,)).fetchone()
+        if not already2:
+            tg_courses_v2 = conn.execute(
+                "SELECT id, profile_id FROM areas WHERE telegram_chat_id != '' AND telegram_chat_id IS NOT NULL"
+            ).fetchall()
+            conn.execute(
+                "INSERT OR IGNORE INTO app_migrations (key, applied_at) VALUES (?, ?)",
+                (mig_key2, utc_now()),
+            )
+        else:
+            tg_courses_v2 = []
+
+    seen_repair: set[tuple[int, int]] = set()
+    for row in list(tg_courses) + list(tg_courses_v2):
+        key_pair = (int(row["profile_id"]), int(row["id"]))
+        if key_pair in seen_repair:
+            continue
+        seen_repair.add(key_pair)
         try:
-            repair_course_telegram_order(int(row["profile_id"]), int(row["id"]))
+            repair_course_telegram_order(key_pair[0], key_pair[1])
         except Exception:
             pass
 
@@ -691,7 +843,7 @@ def _parse_diagnostic(raw: Any) -> dict[str, Any]:
 
 
 def _parse_exam_categories(raw: Any, primary_fallback: str = "enem") -> list[str]:
-    valid = {"enem", "vestibular", "militar"}
+    valid = {"enem", "concurso", "vestibular", "militar"}
     items: list[str] = []
     if isinstance(raw, list):
         items = [str(x).strip().lower() for x in raw if str(x).strip().lower() in valid]
@@ -1505,20 +1657,29 @@ def auto_pair_course_pdfs(profile_id: int, course_id: int, reorder_naturally: bo
     paired_pairs: list[dict[str, Any]] = []
     used_videos: set[int] = set()
 
+    # Pre-normalize titles once for O(1) exact-title lookup + O(N*window) proximity matching
+    vid_norm_map: dict[int, str] = {v["id"]: _normalize_text(v.get("title", "")) for v in video_only}
+
     for pdf_l in pdf_only:
         best_vid = None
         best_score = 0.0
+        p_msg = pdf_l.get("pdf_message_id")
+        p_norm = _normalize_text(pdf_l.get("title", ""))
         for vid_l in video_only:
             if vid_l["id"] in used_videos:
                 continue
             # Prefer matching inside the same module when modules are used
             if pdf_l.get("module_id") and vid_l.get("module_id") and pdf_l["module_id"] != vid_l["module_id"]:
                 continue
+            v_msg = vid_l.get("video_message_id")
+            if p_msg is not None and v_msg is not None and abs(int(p_msg) - int(v_msg)) > 80:
+                if p_norm != vid_norm_map.get(vid_l["id"], ""):
+                    continue
             score = compute_media_match_score(
                 vid_l["title"],
                 pdf_l["title"],
-                msg_id_a=vid_l.get("video_message_id"),
-                msg_id_b=pdf_l.get("pdf_message_id"),
+                msg_id_a=v_msg,
+                msg_id_b=p_msg,
             )
             if score > best_score:
                 best_score = score
@@ -1598,13 +1759,14 @@ def repair_course_telegram_order(profile_id: int, course_id: int) -> dict[str, A
             continue
         v_msg = l.get("video_message_id")
         p_msg = l.get("pdf_message_id")
+        distance_too_far = bool(v_msg and p_msg and abs(int(v_msg) - int(p_msg)) > 25)
         score = compute_media_match_score(
             l.get("title", ""),
             pdf_title,
             msg_id_a=v_msg,
             msg_id_b=p_msg,
         )
-        if score < 0.78:
+        if distance_too_far or score < 0.78:
             # Detach wrongly-paired PDF back into its own standalone lesson at its true Telegram position
             create_lesson(
                 profile_id,
@@ -1753,6 +1915,8 @@ def import_telegram_items_into_course(
             target_lesson = get_lesson(profile_id, int(item["pair_with_lesson_id"]))
         elif pair_video_pdf:
             best_score = 0.0
+            norm_title = _normalize_text(title)
+            norm_fname = _normalize_text(raw_filename)
             for cand in candidate_lessons:
                 if cand.get("module_id") != module_id:
                     continue
@@ -1765,6 +1929,13 @@ def import_telegram_items_into_course(
                     if media_kind in ("pdf", "material", "doc", "slide")
                     else cand.get("pdf_message_id")
                 )
+                if cand_msg_id is not None and abs(int(cand_msg_id) - msg_id) > 80:
+                    c_norm = cand.get("_norm_title")
+                    if c_norm is None:
+                        c_norm = _normalize_text(cand.get("title", ""))
+                        cand["_norm_title"] = c_norm
+                    if c_norm != norm_title and c_norm != norm_fname:
+                        continue
                 score = max(
                     compute_media_match_score(cand.get("title", ""), title, msg_id_a=cand_msg_id, msg_id_b=msg_id),
                     compute_media_match_score(cand.get("title", ""), raw_filename, msg_id_a=cand_msg_id, msg_id_b=msg_id),
@@ -2414,28 +2585,41 @@ def list_spaced_reviews(
     sim_errors = list_simulado_error_reviews(profile_id, status=status)
     sim_errors_pending = [e for e in sim_errors if e["status"] == "pendente"]
     sim_errors_due = sum(1 for e in sim_errors_pending if e["due_date"] <= today_str)
+    q_errors = list_question_error_reviews(profile_id, status=status, stage=stage)
+    q_errors_pending = [q for q in q_errors if q["status"] == "pendente"]
+    q_errors_due = sum(1 for q in q_errors_pending if q["due_date"] <= today_str)
     lesson_due_now = sum(1 for i in pending if i["due_date"] <= today_str)
     flashcards = list_flashcards(profile_id)
     flashcards_due = sum(1 for f in flashcards if f["due_date"] <= today_str)
 
     summary = {
         "today": today_str,
-        "due_now": lesson_due_now + sim_errors_due + flashcards_due,
+        "due_now": lesson_due_now + sim_errors_due + q_errors_due + flashcards_due,
         "lesson_due_now": lesson_due_now,
-        "overdue": sum(1 for i in pending if i["due_date"] < today_str),
-        "due_today": sum(1 for i in pending if i["due_date"] == today_str),
-        "upcoming": sum(1 for i in pending if i["due_date"] > today_str),
-        "completed": sum(1 for i in items if i["status"] == "concluida"),
+        "overdue": sum(1 for i in pending if i["due_date"] < today_str) + sum(1 for q in q_errors_pending if q["due_date"] < today_str),
+        "due_today": sum(1 for i in pending if i["due_date"] == today_str) + sum(1 for q in q_errors_pending if q["due_date"] == today_str),
+        "upcoming": sum(1 for i in pending if i["due_date"] > today_str) + sum(1 for q in q_errors_pending if q["due_date"] > today_str),
+        "completed": sum(1 for i in items if i["status"] == "concluida") + sum(1 for q in q_errors if q["status"] == "concluida"),
         "by_stage": {
-            s: sum(1 for i in pending if i["stage"] == s) for s, _o, _d, _l in EBBINGHAUS_STAGES
+            s: sum(1 for i in pending if i["stage"] == s) + sum(1 for q in q_errors_pending if q["stage"] == s)
+            for s, _o, _d, _l in EBBINGHAUS_STAGES
         },
+        "question_errors_total": len(q_errors_pending),
+        "question_errors_due": q_errors_due,
+        "question_errors_mastered": sum(1 for q in q_errors if q["status"] == "concluida"),
         "simulado_errors_total": len(sim_errors_pending),
         "simulado_errors_due": sim_errors_due,
         "simulado_errors_completed": sum(1 for e in sim_errors if e["status"] == "concluida"),
         "flashcards_total": len(flashcards),
         "flashcards_due": flashcards_due,
     }
-    return {"summary": summary, "items": items, "simulado_errors": sim_errors, "flashcards": flashcards}
+    return {
+        "summary": summary,
+        "items": items,
+        "question_errors": q_errors,
+        "simulado_errors": sim_errors,
+        "flashcards": flashcards,
+    }
 
 
 def complete_spaced_review(
@@ -2615,6 +2799,10 @@ EXAM_PRESETS: list[dict[str, Any]] = [
     {"exam_type": "Militar — Colégio Naval (Dia 1 / Dia 2)", "exam_category": "militar", "duration_minutes": 300, "total_questions": 40, "keywords": ["colegio naval"]},
     {"exam_type": "Militar — ESA", "exam_category": "militar", "duration_minutes": 240, "total_questions": 50, "keywords": ["esa"]},
     {"exam_type": "Militar — EEAR (CFS)", "exam_category": "militar", "duration_minutes": 260, "total_questions": 96, "keywords": ["eear", "cfs"]},
+    # Concursos Públicos
+    {"exam_type": "Concurso — Prova Objetiva (60 q.)", "exam_category": "concurso", "duration_minutes": 240, "total_questions": 60, "keywords": ["concurso", "tribunal", "tecnico", "analista", "fgv", "fcc"]},
+    {"exam_type": "Concurso — Prova Objetiva (100 q.)", "exam_category": "concurso", "duration_minutes": 300, "total_questions": 100, "keywords": ["concurso 100", "fiscal", "auditor", "receita", "banco do brasil", "inss"]},
+    {"exam_type": "Concurso — Cebraspe / CESPE (120 itens)", "exam_category": "concurso", "duration_minutes": 270, "total_questions": 120, "keywords": ["cebraspe", "cespe", "pf", "prf", "policia federal", "120"]},
 ]
 
 
@@ -2736,7 +2924,10 @@ def upsert_exam_time_memory(
 
 
 def list_simulados(
-    profile_id: int, categories: list[str] | None = None
+    profile_id: int,
+    categories: list[str] | None = None,
+    kind: str = "simulado",
+    subject: str | None = None,
 ) -> list[dict[str, Any]]:
     query = """
             SELECT s.*,
@@ -2750,13 +2941,16 @@ def list_simulados(
                    (SELECT a.graded_count FROM simulado_attempts a WHERE a.simulado_id = s.id ORDER BY a.id DESC LIMIT 1) AS last_graded_count,
                    (SELECT COUNT(*) FROM simulado_error_reviews e WHERE e.simulado_id = s.id AND e.profile_id = s.profile_id) AS errors_classified_count
             FROM simulados s
-            WHERE s.profile_id = ?
+            WHERE s.profile_id = ? AND COALESCE(s.kind, 'simulado') = ?
     """
-    params: list[Any] = [profile_id]
-    if categories:
+    params: list[Any] = [profile_id, kind or "simulado"]
+    if categories and kind == "simulado":
         placeholders = ",".join("?" for _ in categories)
         query += f" AND s.exam_category IN ({placeholders})"
         params.extend(categories)
+    if subject:
+        query += " AND LOWER(COALESCE(s.subject, '')) = LOWER(?)"
+        params.append(subject.strip())
     query += " ORDER BY s.id DESC"
     with get_conn() as conn:
         rows = conn.execute(query, params).fetchall()
@@ -2794,10 +2988,17 @@ def get_simulado(
 
 
 def create_simulado(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
-    exam_type = data.get("exam_type", "ENEM — Dia 1 (Ling. + Hum. + Redação)").strip()
-    exam_category = data.get("exam_category", "enem").strip().lower()
-    duration_min = max(10, int(data.get("duration_minutes", 300)))
-    total_q = max(1, int(data.get("total_questions", 90)))
+    kind = (data.get("kind") or "simulado").strip().lower()
+    if kind not in ("simulado", "lista_exercicios"):
+        kind = "simulado"
+    subject = str(data.get("subject") or "").strip()[:120]
+    exam_type = (
+        data.get("exam_type")
+        or (f"Lista — {subject}" if (kind == "lista_exercicios" and subject) else ("Lista de Exercícios" if kind == "lista_exercicios" else "ENEM — Dia 1 (Ling. + Hum. + Redação)"))
+    ).strip()
+    exam_category = (data.get("exam_category") or ("lista" if kind == "lista_exercicios" else "enem")).strip().lower()
+    duration_min = max(10, int(data.get("duration_minutes", 90 if kind == "lista_exercicios" else 300)))
+    total_q = max(1, int(data.get("total_questions", 20 if kind == "lista_exercicios" else 90)))
     exam_color = (data.get("exam_color") or "Única").strip() or "Única"
     answer_key = data.get("answer_key") or {}
 
@@ -2807,8 +3008,8 @@ def create_simulado(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
             INSERT INTO simulados (
                 profile_id, title, exam_type, exam_category, total_questions, duration_minutes,
                 pdf_source, pdf_chat_id, pdf_message_id, pdf_path, pdf_size, answer_key_json,
-                is_diagnostic, exam_color, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                is_diagnostic, exam_color, kind, subject, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 profile_id,
@@ -2825,20 +3026,106 @@ def create_simulado(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
                 json.dumps(answer_key, ensure_ascii=False),
                 1 if data.get("is_diagnostic") else 0,
                 exam_color,
+                kind,
+                subject,
                 utc_now(),
             ),
         )
         sim_id = int(cur.lastrowid)
 
-    # Remember preferred exam time for this exam type
-    upsert_exam_time_memory(
-        profile_id=profile_id,
-        exam_type=exam_type,
-        exam_category=exam_category,
-        preferred_minutes=duration_min,
-        default_questions=total_q,
-    )
+    # Remember preferred exam time only for formal Simulados
+    if kind == "simulado":
+        upsert_exam_time_memory(
+            profile_id=profile_id,
+            exam_type=exam_type,
+            exam_category=exam_category,
+            preferred_minutes=duration_min,
+            default_questions=total_q,
+        )
     return get_simulado(profile_id, sim_id, include_answer_key=False)  # type: ignore[return-value]
+
+
+def update_simulado_metadata(
+    profile_id: int,
+    simulado_id: int,
+    total_questions: int | None = None,
+    subject: str | None = None,
+    answer_key: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    sim = get_simulado(profile_id, simulado_id, include_answer_key=True)
+    if not sim:
+        return None
+    updates: list[str] = []
+    params: list[Any] = []
+    if total_questions is not None and total_questions >= 1:
+        updates.append("total_questions = ?")
+        params.append(min(500, int(total_questions)))
+    if subject is not None and subject.strip():
+        updates.append("subject = ?")
+        params.append(subject.strip()[:120])
+        if sim.get("kind") == "lista_exercicios":
+            updates.append("exam_type = ?")
+            params.append(f"Lista — {subject.strip()[:80]}")
+    if answer_key is not None and answer_key:
+        cleaned = {
+            str(k).strip(): str(v).strip().upper()[:1]
+            for k, v in answer_key.items()
+            if str(k).strip().isdigit() and str(v).strip()
+        }
+        if cleaned:
+            updates.append("answer_key_json = ?")
+            params.append(json.dumps(cleaned, ensure_ascii=False))
+    if updates:
+        params.extend([simulado_id, profile_id])
+        with get_conn() as conn:
+            conn.execute(
+                f"UPDATE simulados SET {', '.join(updates)} WHERE id = ? AND profile_id = ?",
+                params,
+            )
+    return get_simulado(profile_id, simulado_id, include_answer_key=False)
+
+
+def update_simulado(
+    profile_id: int,
+    simulado_id: int,
+    data: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Edits an existing simulado's title, niche (exam_category), exam_type, color, total_questions, or duration."""
+    sim = get_simulado(profile_id, simulado_id, include_answer_key=False)
+    if not sim:
+        return None
+    updates: list[str] = []
+    params: list[Any] = []
+    if data.get("title") is not None and str(data["title"]).strip():
+        updates.append("title = ?")
+        params.append(str(data["title"]).strip()[:240])
+    if data.get("exam_category") is not None:
+        cat = str(data["exam_category"]).strip().lower()
+        if cat in ("enem", "concurso", "vestibular", "militar"):
+            updates.append("exam_category = ?")
+            params.append(cat)
+    if data.get("exam_type") is not None and str(data["exam_type"]).strip():
+        updates.append("exam_type = ?")
+        params.append(str(data["exam_type"]).strip()[:160])
+    if data.get("exam_color") is not None and str(data["exam_color"]).strip():
+        updates.append("exam_color = ?")
+        params.append(str(data["exam_color"]).strip()[:40])
+    if data.get("total_questions") is not None:
+        tq = max(1, min(500, int(data["total_questions"])))
+        updates.append("total_questions = ?")
+        params.append(tq)
+    if data.get("duration_minutes") is not None:
+        dm = max(5, min(1440, int(data["duration_minutes"])))
+        updates.append("duration_minutes = ?")
+        params.append(dm)
+    if updates:
+        params.extend([simulado_id, profile_id])
+        with get_conn() as conn:
+            conn.execute(
+                f"UPDATE simulados SET {', '.join(updates)} WHERE id = ? AND profile_id = ?",
+                params,
+            )
+    return get_simulado(profile_id, simulado_id, include_answer_key=False)
 
 
 def delete_simulado(profile_id: int, simulado_id: int) -> bool:
@@ -2865,12 +3152,20 @@ def _decode_attempt(row: sqlite3.Row | None) -> dict[str, Any] | None:
 
 
 def get_or_start_simulado_attempt(
-    profile_id: int, simulado_id: int, force_new: bool = False
+    profile_id: int,
+    simulado_id: int,
+    force_new: bool = False,
+    clear_annotations: bool = False,
 ) -> dict[str, Any]:
     sim = get_simulado(profile_id, simulado_id)
     if not sim:
         raise ValueError("Simulado não encontrado.")
     with get_conn() as conn:
+        if clear_annotations:
+            conn.execute(
+                "DELETE FROM pdf_annotations WHERE profile_id = ? AND source_kind = 'simulado' AND source_id = ?",
+                (profile_id, simulado_id),
+            )
         if not force_new:
             row = conn.execute(
                 """
@@ -2900,6 +3195,20 @@ def get_or_start_simulado_attempt(
         )
         row = conn.execute("SELECT * FROM simulado_attempts WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _decode_attempt(row)  # type: ignore[return-value]
+
+
+def delete_simulado_attempt(profile_id: int, attempt_id: int) -> bool:
+    """Deletes a specific simulado attempt (and its classified error reviews) while keeping the imported simulado PDF intact."""
+    with get_conn() as conn:
+        conn.execute(
+            "DELETE FROM simulado_error_reviews WHERE profile_id = ? AND attempt_id = ?",
+            (profile_id, attempt_id),
+        )
+        cur = conn.execute(
+            "DELETE FROM simulado_attempts WHERE id = ? AND profile_id = ?",
+            (attempt_id, profile_id),
+        )
+        return cur.rowcount > 0
 
 
 def get_simulado_attempt(profile_id: int, attempt_id: int) -> dict[str, Any] | None:
@@ -3005,47 +3314,54 @@ def update_simulado_attempt(
     result = _decode_attempt(updated_row)
     if result and status == "finalizado":
         acc = (correct / graded * 100.0) if (corrected and graded > 0) else None
-        # Only increment elapsed average once when transitioning to finalizado or updating accuracy
         was_finished = current["status"] == "finalizado"
-        upsert_exam_time_memory(
-            profile_id=profile_id,
-            exam_type=sim["exam_type"],
-            exam_category=sim["exam_category"],
-            preferred_minutes=sim["duration_minutes"],
-            default_questions=sim["total_questions"],
-            elapsed_seconds=None if was_finished else elapsed,
-            accuracy_pct=acc,
-        )
+        is_exercise_list = str(sim.get("kind") or "simulado") == "lista_exercicios"
+        if not is_exercise_list:
+            upsert_exam_time_memory(
+                profile_id=profile_id,
+                exam_type=sim["exam_type"],
+                exam_category=sim["exam_category"],
+                preferred_minutes=sim["duration_minutes"],
+                default_questions=sim["total_questions"],
+                elapsed_seconds=None if was_finished else elapsed,
+                accuracy_pct=acc,
+            )
         if not was_finished:
-            bonus = int(round((acc or 0) * 0.5)) if acc is not None else 0
+            base_xp = 60 if is_exercise_list else 120
+            bonus = int(round((acc or 0) * (0.3 if is_exercise_list else 0.5))) if acc is not None else 0
+            label_prefix = "Lista de Exercícios finalizada" if is_exercise_list else "Simulado finalizado"
             award_xp(
                 profile_id,
                 "simulado",
-                120 + bonus,
-                f"Simulado finalizado: {sim['title'][:60]}",
+                base_xp + bonus,
+                f"{label_prefix}: {sim['title'][:60]}",
                 ref_key=f"simulado_finish:{attempt_id}",
             )
     return result
 
 
 def list_simulado_attempts(
-    profile_id: int, simulado_id: int | None = None, categories: list[str] | None = None
+    profile_id: int,
+    simulado_id: int | None = None,
+    categories: list[str] | None = None,
+    kind: str = "simulado",
 ) -> list[dict[str, Any]]:
     query = """
-        SELECT a.*, s.title AS simulado_title, s.total_questions, s.exam_category
+        SELECT a.*, s.title AS simulado_title, s.total_questions, s.exam_category,
+               COALESCE(s.kind, 'simulado') AS simulado_kind, COALESCE(s.subject, '') AS simulado_subject
         FROM simulado_attempts a
         JOIN simulados s ON s.id = a.simulado_id
-        WHERE a.profile_id = ?
+        WHERE a.profile_id = ? AND COALESCE(s.kind, 'simulado') = ?
     """
-    params: list[Any] = [profile_id]
+    params: list[Any] = [profile_id, kind or "simulado"]
     if simulado_id is not None:
         query += " AND a.simulado_id = ?"
         params.append(simulado_id)
-    if categories:
+    if categories and kind == "simulado":
         placeholders = ",".join("?" for _ in categories)
         query += f" AND s.exam_category IN ({placeholders})"
         params.extend(categories)
-    query += " ORDER BY a.id DESC LIMIT 30"
+    query += " ORDER BY a.id DESC LIMIT 40"
     with get_conn() as conn:
         rows = conn.execute(query, params).fetchall()
     return [_decode_attempt(r) for r in rows if r is not None]  # type: ignore[misc]
@@ -3109,9 +3425,9 @@ def create_flashcard(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
             """
             INSERT INTO flashcards (
                 profile_id, course_id, lesson_id, front, back, hint,
-                source_type, source_label, ease_factor, interval_days,
+                card_type, source_type, source_label, ease_factor, interval_days,
                 repetitions, due_date, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, ?)
             """,
             (
                 profile_id,
@@ -3120,6 +3436,7 @@ def create_flashcard(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
                 str(data["front"]).strip(),
                 str(data["back"]).strip(),
                 str(data.get("hint") or "").strip(),
+                str(data.get("card_type") or "qa").strip().lower() or "qa",
                 str(data.get("source_type") or "manual").strip(),
                 str(data.get("source_label") or "").strip(),
                 str(data.get("due_date") or today_str),
@@ -3170,7 +3487,7 @@ def create_flashcards_bulk(profile_id: int, items: list[dict[str, Any]]) -> list
 
 
 def update_flashcard(profile_id: int, card_id: int, data: dict[str, Any]) -> dict[str, Any] | None:
-    allowed = {"front", "back", "hint", "due_date"}
+    allowed = {"front", "back", "hint", "due_date", "card_type"}
     updates = {k: str(v).strip() for k, v in data.items() if k in allowed and v is not None}
     with get_conn() as conn:
         if updates:
@@ -3688,13 +4005,287 @@ def get_xp_summary(profile_id: int) -> dict[str, Any]:
 # Question Bank (Banco de Questões), Error Notebook & Lists
 # ---------------------------------------------------------------------------
 
+import html as _html
+
+# Adobe Symbol / Wingdings PDF Private-Use Area (U+F000..U+F0FF & U+E000..U+E0FF) mapping
+_PUA_SYMBOL_MAP: dict[str, str] = {
+    "\uf020": " ",
+    "\uf022": "∀",
+    "\uf024": "∃",
+    "\uf027": "∋",
+    "\uf02a": "∗",
+    "\uf02b": "+",
+    "\uf02d": "−",
+    "\uf03d": "=",
+    "\uf040": "≅",
+    "\uf041": "Α",
+    "\uf042": "Β",
+    "\uf043": "Χ",
+    "\uf044": "Δ",
+    "\uf045": "Ε",
+    "\uf046": "Φ",
+    "\uf047": "Γ",
+    "\uf048": "Η",
+    "\uf049": "Ι",
+    "\uf04b": "Κ",
+    "\uf04c": "Λ",
+    "\uf04d": "Μ",
+    "\uf04e": "Ν",
+    "\uf04f": "Ο",
+    "\uf050": "Π",
+    "\uf051": "Θ",
+    "\uf052": "Ρ",
+    "\uf053": "Σ",
+    "\uf054": "Τ",
+    "\uf055": "Υ",
+    "\uf057": "Ω",
+    "\uf058": "Ξ",
+    "\uf059": "Ψ",
+    "\uf05a": "Ζ",
+    "\uf05c": "∴",
+    "\uf05e": "⊥",
+    "\uf061": "α",
+    "\uf062": "β",
+    "\uf063": "γ",
+    "\uf064": "δ",
+    "\uf065": "ε",
+    "\uf066": "φ",
+    "\uf067": "γ",
+    "\uf068": "η",
+    "\uf069": "ι",
+    "\uf06b": "κ",
+    "\uf06c": "ℓ",
+    "\uf06d": "μ",
+    "\uf06e": "ν",
+    "\uf06f": "ο",
+    "\uf070": "π",
+    "\uf071": "θ",
+    "\uf072": "→",
+    "\uf073": "σ",
+    "\uf074": "τ",
+    "\uf075": "υ",
+    "\uf077": "ω",
+    "\uf078": "ξ",
+    "\uf079": "ψ",
+    "\uf07a": "ζ",
+    "\uf07e": "~",
+    "\uf0a3": "≤",
+    "\uf0a5": "∞",
+    "\uf0a7": "•",
+    "\uf0ab": "↔",
+    "\uf0ac": "←",
+    "\uf0ad": "↑",
+    "\uf0ae": "→",
+    "\uf0af": "↓",
+    "\uf0b0": "°",
+    "\uf0b1": "±",
+    "\uf0b3": "≥",
+    "\uf0b4": "×",
+    "\uf0b5": "∝",
+    "\uf0b6": "∂",
+    "\uf0b7": "•",
+    "\uf0b8": "÷",
+    "\uf0b9": "≠",
+    "\uf0ba": "≡",
+    "\uf0bb": "≈",
+    "\uf0bc": "…",
+    "\uf0c5": "⊕",
+    "\uf0c6": "∅",
+    "\uf0c7": "∩",
+    "\uf0c8": "∪",
+    "\uf0c9": "⊃",
+    "\uf0ca": "⊇",
+    "\uf0cb": "⊄",
+    "\uf0cc": "⊂",
+    "\uf0cd": "⊆",
+    "\uf0ce": "∈",
+    "\uf0cf": "∉",
+    "\uf0d0": "∠",
+    "\uf0d1": "∇",
+    "\uf0d6": "√",
+    "\uf0d7": "·",
+    "\uf0d8": "•",
+    "\uf0d9": "∧",
+    "\uf0da": "∨",
+    "\uf0db": "⇔",
+    "\uf0dc": "⇐",
+    "\uf0de": "⇒",
+    "\uf0e0": "◊",
+    "\uf0e5": "∑",
+    "\uf0e8": "→",
+    "\uf0f2": "∫",
+    "\ue000": " ",
+    "\ue001": "−",
+    "\ue002": "=",
+    "\ue003": "+",
+    "\ue004": "×",
+    # Cambria Math shifted Greek digits (U+0372..U+037B -> 0..9) & Greek question mark
+    **{chr(0x0372 + i): str(i) for i in range(10)},
+    "\u037e": ";",
+    # Cambria Math shifted punctuation & set symbols
+    "\u01e1": ",",
+    "\u01e2": ";",
+    "\u01e4": "·",
+    "\u0200": "/",
+    "\u0522": "'",
+    "\u0526": "⃗",
+    "\u0539": "ℝ",
+    "\u05d0": "∈",
+    # Cambria Math shifted Syriac italic Latin letters (A-Z, a-z)
+    **{chr(0x0723 + i): chr(ord("A") + i) for i in range(26)},
+    **{chr(0x073d + i): chr(ord("a") + i) for i in range(26)},
+    # Cambria Math shifted NKo Greek letters
+    "\u07d9": "α", "\u07da": "β", "\u07db": "γ", "\u07dc": "δ", "\u07dd": "ε",
+    "\u07de": "ζ", "\u07df": "η", "\u07e0": "θ", "\u07e1": "ι", "\u07e2": "κ",
+    "\u07e3": "λ", "\u07e4": "μ", "\u07e5": "ν", "\u07e6": "ξ", "\u07e7": "ο",
+    "\u07e8": "π", "\u07e9": "ρ", "\u07ea": "ς", "\u07eb": "σ", "\u07ec": "τ",
+    "\u07ed": "υ", "\u07ee": "φ", "\u07ef": "χ", "\u07f0": "ψ", "\u07f1": "ω",
+    # Cambria Math shifted Oriya/Tamil superscripts & subscripts
+    **{chr(0x0b34 + i): ch for i, ch in enumerate("⁰¹²³⁴⁵⁶⁷⁸⁹")},
+    "\u0b3e": "⁺", "\u0b3f": "⁻", "\u0b40": "=",
+    **{chr(0x0b45 + i): chr(ord("A") + i) for i in range(26)},
+    **{chr(0x0b5f + i): chr(ord("a") + i) for i in range(26)},
+    **{chr(0x0bba + i): chr(ord("A") + i) for i in range(26)},
+    "\u0b91": "α", "\u0b98": "θ", "\u0ba0": "π",
+    # Cambria Math shifted Malayalam/Sinhala operators, roots & brackets
+    "\u0d1e": "√", "\u0da5": "√", "\u0da7": "√", "\u0daa": "√",
+    "\u0d45": "+", "\u0d46": "−", "\u0d47": "±", "\u0d48": "×",
+    "\u0d4c": "=", "\u0d4d": "≠", "\u0d4e": "≈", "\u0d4f": "<",
+    "\u0d50": ">", "\u0d51": "≤", "\u0d52": "≥", "\u0d57": "/",
+    "\u0d5c": "{", "\u0d5d": "{", "\u0d5e": "{", "\u0d60": "}",
+    "\u0d63": "[", "\u0d64": "[", "\u0d65": "[", "\u0d66": "[",
+    "\u0d68": "]", "\u0d69": "]", "\u0d6a": "]",
+    "\u0d6b": "(", "\u0d6c": "(", "\u0d6d": "(", "\u0d6e": "(",
+    "\u0d6f": ")", "\u0d70": ")", "\u0d71": ")", "\u0d72": ")",
+    # Cambria Math shifted Thai determinant/abs bars
+    "\u0e2b": "|", "\u0e2c": "|", "\u0e2d": "|",
+    # Cambria Math shifted Ethiopic math delimiters & accents
+    "\u1218": "̂", "\u122c": "⃗", "\u122e": "→", "\u1231": "→",
+    "\u123a": "(", "\u123b": ")", "\u123c": "{", "\u123d": "}",
+    "\u123e": "[", "\u123f": "]", "\u1240": "(", "\u1241": ")",
+    "\u1242": "[", "\u1243": "]", "\u1244": "{", "\u1245": "}",
+    "\u1246": "(", "\u1247": ")", "\u1248": "[", "\u1249": "]",
+    "\u124a": "{", "\u124e": "(", "\u124f": ")", "\u1250": "{",
+    "\u125a": "|",
+    # Supplementary PUA math glyphs (UFRJ / LaTeX PDF extraction)
+    **{chr(0x10006d + i): ch for i, ch in enumerate("⁰¹²³⁴⁵⁶⁷⁸⁹")},
+    "\U00100078": "²", "\U00100079": "²", "\U0010007a": "³",
+    "\U001001f2": "∫", "\U001001f5": "∫", "\U001001f8": "∫", "\U00100227": "∫",
+    "\U001001fc": "√", "\U0010025f": "|",
+    "\U00100282": "[", "\U00100284": "[", "\U00100285": "]", "\U00100287": "]",
+    "\U00100288": "{", "\U0010028b": "}",
+    # Typography & box-drawing normalizations
+    "\u2015": "—", "\u2500": "—", "\u2e3a": "—", "\u2550": "=", "\u2794": "→",
+    "\u210e": "h", "\u22c5": "·", "\u23d0": "|", "\ua7f7": "-", "\u20dd": "",
+}
+_PUA_TRANS = str.maketrans(_PUA_SYMBOL_MAP)
+
+
+def sanitize_question_text(text: str) -> str:
+    """Clean PDF-scraped unadapted chars (Symbol PUA, Cambria Math CID, ¬, #####, U+FFFD, math italic, tall brackets) for crisp reading."""
+    if not text:
+        return ""
+    s = _html.unescape(str(text))
+    # Remove invisible control characters, soft hyphens, bidi/math invisible operators except \n and \t
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", s)
+    s = re.sub(r"[\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]", "", s)
+    s = s.replace("\u00a0", " ")
+
+    # Remove FUVEST / exam-scrape question delimiters ("#####") and soft line-break markers ("¬")
+    s = re.sub(r"\s*#{3,}\s*", " ", s)
+    s = re.sub(r"¬(?=\s|$)", "", s)
+    s = s.replace("¬", "")
+
+    # Strip duplicated leading question numbers/headers at start of statement ("{56}\n...", "QUESTÃO 04\n...", "05\n...", "11.\n...")
+    s = re.sub(r"^\s*\{\s*\d{1,3}\s*\}\s*\n+", "", s)
+    s = re.sub(r"^\s*(?:QUEST[ÃA]O|Quest[ãa]o|Q\.)\s*\d{1,3}\s*[-–.)]?\s*\n+", "", s)
+    s = re.sub(r"^\s*\d{1,3}\.?\s*\n+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ\"'“‘(])", "", s)
+
+    # Vector arrow sitting on its own line above a single letter (\uf072\nF -> F⃗)
+    s = re.sub(r"\uf072\s*\n\s*([A-Za-z])\b", r"\1⃗", s)
+    # Collapse Cambria Math overline sequences (തതത -> ̄) before translation
+    s = re.sub(r"\u0d24+", "\u0304", s)
+    # Option bullet glyphs at start of line (\uf061..\uf064 followed by space/text, not Greek sequence)
+    s = re.sub(r"(?m)^[\t ]*\uf061(?=\s*[A-Za-zÀ-ÿ])", "a) ", s)
+    s = re.sub(r"(?m)^[\t ]*\uf062(?=\s*[A-Za-zÀ-ÿ])", "b) ", s)
+    s = re.sub(r"(?m)^[\t ]*\uf063(?=\s*[A-Za-zÀ-ÿ])", "c) ", s)
+    s = re.sub(r"(?m)^[\t ]*\uf064(?=\s*[A-Za-zÀ-ÿ])", "d) ", s)
+    s = re.sub(r"(?m)^[\t ]*\uf065(?=\s*[A-Za-zÀ-ÿ])", "e) ", s)
+
+    # Translate Adobe Symbol PUA & Cambria Math shifted glyphs
+    s = s.translate(_PUA_TRANS)
+    # Collapse duplicate combining vector arrows / overlines (E⃗⃗ -> E⃗, MN̅̅̅ -> MN̅)
+    s = re.sub(r"\u20d7{2,}", "\u20d7", s)
+    s = re.sub(r"\u0305{2,}", "\u0305", s)
+    s = re.sub(r"\u0304{2,}", "\u0304", s)
+    # Strip any remaining unknown PUA / Supplementary PUA boxes
+    s = re.sub(r"[\ue000-\uf8ff\U000f0000-\U0010ffff]", "", s)
+
+    # Recover 16-bit truncated Mathematical Alphanumeric Symbols stored in Hangul range (U+D400..U+D7FF -> U+1D400..U+1D7FF)
+    s = re.sub(
+        r"[\ud400-\ud7ff]",
+        lambda m: unicodedata.normalize("NFKC", chr(ord(m.group(0)) + 0x10000)),
+        s,
+    )
+    # Normalize Mathematical Alphanumeric Symbols (𝑥, 𝑎, 𝐴, 𝑓, etc.) to standard ASCII so PDFs never show tofu boxes
+    s = re.sub(
+        r"[\U0001d400-\U0001d7ff]",
+        lambda m: unicodedata.normalize("NFKC", m.group(0)),
+        s,
+    )
+    # Strip remaining unmapped CID scrape leaks from non-Latin scripts & ZapfDingbats noise
+    s = re.sub(r"[\u06d6-\u0eff\u1200-\u137f\u260e\u2701-\u2727\u2729-\u274f\u2751-\u2757]", "", s)
+
+    # Recover common replacement characters (U+FFFD) in Brazilian math/exam contexts
+    if "\ufffd" in s:
+        s = re.sub(r"(∈|∉|⊂|⊃|⊆|⊇|:|→|⇒)\s*\ufffd", r"\1 ℝ", s)
+        s = re.sub(r"\ufffd(\s*(?:→|⇒|\+|\*|²|³|\^|\-))", r"ℝ\1", s)
+        s = re.sub(r"\b([A-Za-z])\s*:\s*\ufffd", r"\1 : ℝ", s)
+        s = s.replace("\ufffd", "")
+
+    # Combine decomposed Portuguese diacritics (ç -> ç, ã -> ã) and fix acute-as-apostrophe (d´água -> d'água)
+    s = unicodedata.normalize("NFC", s)
+    s = re.sub(r"(?<=[A-Za-zÀ-ÿ])´(?=[A-Za-zÀ-ÿ])", "'", s)
+
+    # Adapt degree circle (◦C -> °C, 30◦ -> 30°), em-dash bar (⎯ -> —), dot (∙ -> ·), [h] ellipsis
+    s = re.sub(r"◦(?=[CFK\b])", "°", s)
+    s = re.sub(r"(\d)\s*◦", r"\1°", s)
+    s = s.replace("⎯", "—").replace("∙", "·")
+    s = re.sub(r"\[h\]", "[...]", s)
+
+    # Normalize fragmented PDF tall math parentheses/brackets/braces into clean standard delimiters
+    s = re.sub(r"[⎛⎜⎝]+", "(", s)
+    s = re.sub(r"[⎞⎟⎠]+", ")", s)
+    s = re.sub(r"[⎡⎢⎣]+", "[", s)
+    s = re.sub(r"[⎤⎥⎦]+", "]", s)
+    s = re.sub(r"[⎧⎨⎩]+", "{", s)
+    s = s.replace("⎪", "|")
+    # Remove isolated redundant delimiter-only lines caused by tall multi-line PDF glyphs
+    s = re.sub(r"(?m)^[\t ]*[()\[\]{}|]{1,2}[\t ]*$", "", s)
+
+    # Clean broken whitespace & excessive blank lines
+    s = re.sub(r"[ \t]+\n", "\n", s)
+    s = re.sub(r"\n[ \t]+", "\n", s)
+    s = re.sub(r"[ \t]{2,}", " ", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
 
 def _decode_question_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
+    d["statement"] = sanitize_question_text(d.get("statement") or "")
     try:
-        d["options"] = json.loads(d.pop("options_json", "{}"))
+        raw_opts = json.loads(d.pop("options_json", "{}"))
+        if isinstance(raw_opts, dict):
+            d["options"] = {k: sanitize_question_text(v) for k, v in raw_opts.items()}
+        else:
+            d["options"] = {}
     except json.JSONDecodeError:
         d["options"] = {}
+    if d.get("bizu_solution"):
+        d["bizu_solution"] = sanitize_question_text(d["bizu_solution"])
+    if d.get("detailed_solution"):
+        d["detailed_solution"] = sanitize_question_text(d["detailed_solution"])
     return d
 
 
@@ -3893,8 +4484,8 @@ def list_questions(
         where.append("q.exam_category = ?")
         params.append(exam_category.strip().lower())
     if exam_name:
-        where.append("LOWER(q.exam_name) LIKE ?")
-        params.append(f"%{exam_name.strip().lower()}%")
+        where.append("LOWER(q.exam_name) = ?")
+        params.append(exam_name.strip().lower())
     if exam_edition:
         where.append("LOWER(q.exam_edition) LIKE ?")
         params.append(f"%{exam_edition.strip().lower()}%")
@@ -3908,17 +4499,38 @@ def list_questions(
         where.append("LOWER(q.topic) LIKE ?")
         params.append(f"%{topic.strip().lower()}%")
 
-    clean_topics = [t.strip().lower() for t in (topics or []) if t and t.strip()]
+    raw_topics = [t.strip() for t in (topics or []) if t and t.strip()]
+    paired_clauses: list[str] = []
+    paired_params: list[Any] = []
+    plain_topics: list[str] = []
+    for entry in raw_topics:
+        if "::" in entry:
+            t_part, s_part = [p.strip().lower() for p in entry.split("::", 1)]
+            if t_part and s_part:
+                paired_clauses.append("(LOWER(q.topic) = ? AND LOWER(q.subtopic) = ?)")
+                paired_params.extend([t_part, s_part])
+            elif t_part:
+                paired_clauses.append("(LOWER(q.topic) = ?)")
+                paired_params.append(t_part)
+        else:
+            plain_topics.append(entry.lower())
+
     clean_subtopics = [s.strip().lower() for s in (subtopics or []) if s and s.strip()]
-    if clean_topics and clean_subtopics:
-        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in clean_topics)
+    if paired_clauses:
+        for pt in plain_topics:
+            paired_clauses.append("(LOWER(q.topic) = ?)")
+            paired_params.append(pt)
+        where.append("(" + " OR ".join(paired_clauses) + ")")
+        params.extend(paired_params)
+    elif plain_topics and clean_subtopics:
+        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in plain_topics)
         s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
         where.append(f"(({t_conds}) AND ({s_conds}))")
-        params.extend(clean_topics + clean_subtopics)
-    elif clean_topics:
-        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in clean_topics)
+        params.extend(plain_topics + clean_subtopics)
+    elif plain_topics:
+        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in plain_topics)
         where.append(f"({t_conds})")
-        params.extend(clean_topics)
+        params.extend(plain_topics)
     elif clean_subtopics:
         s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
         where.append(f"({s_conds})")
@@ -4169,6 +4781,281 @@ def get_question_bank_facets(profile_id: int) -> dict[str, Any]:
     }
 
 
+def _sync_question_error_review(
+    conn: sqlite3.Connection,
+    profile_id: int,
+    question_id: int,
+    is_correct: int,
+    selected_option: str,
+) -> dict[str, Any] | None:
+    """
+    Automatic Ebbinghaus spaced-repetition engine for every missed question:
+    - Any wrong answer enters/resets at stage 0 ('horas' / today) so the student must redo it.
+    - Each correct redo advances along the Ebbinghaus graph:
+      horas (0d) -> 24h (+1d) -> 1_semana (+7d) -> 1_mes (+30d) -> concluida (Dominada!).
+    """
+    now_iso = utc_now()
+    today = datetime.now().date()
+    today_str = today.isoformat()
+    existing = conn.execute(
+        "SELECT * FROM question_error_reviews WHERE profile_id = ? AND question_id = ?",
+        (profile_id, question_id),
+    ).fetchone()
+
+    if not is_correct:
+        first_stage, _order, first_days, first_label = EBBINGHAUS_STAGES[0]
+        due_str = (today + timedelta(days=first_days)).isoformat()
+        if existing:
+            conn.execute(
+                """
+                UPDATE question_error_reviews
+                SET stage = ?, stage_index = 0, due_date = ?, status = 'pendente',
+                    error_count = error_count + 1, correct_streak = 0,
+                    last_selected_option = ?, last_error_at = ?, last_reviewed_at = ?
+                WHERE id = ?
+                """,
+                (first_stage, due_str, selected_option, now_iso, now_iso, existing["id"]),
+            )
+            err_cnt = int(existing["error_count"]) + 1
+        else:
+            conn.execute(
+                """
+                INSERT INTO question_error_reviews (
+                    profile_id, question_id, stage, stage_index, due_date, status,
+                    error_count, correct_streak, last_selected_option, last_error_at, created_at
+                ) VALUES (?, ?, ?, 0, ?, 'pendente', 1, 0, ?, ?, ?)
+                """,
+                (profile_id, question_id, first_stage, due_str, selected_option, now_iso, now_iso),
+            )
+            err_cnt = 1
+        return {
+            "action": "scheduled",
+            "stage": first_stage,
+            "stage_index": 0,
+            "stage_label": first_label,
+            "due_date": due_str,
+            "status": "pendente",
+            "error_count": err_cnt,
+            "message": f"Erro salvo na Revisão Espaçada ({first_label}) — refaça esta questão na aba Revisão para avançar na Curva de Ebbinghaus.",
+        }
+
+    # Correct answer: advance if this question was scheduled in spaced error review!
+    if existing and existing["status"] == "pendente":
+        cur_idx = int(existing["stage_index"] or 0)
+        next_idx = cur_idx + 1
+        new_streak = int(existing["correct_streak"] or 0) + 1
+        if next_idx < len(EBBINGHAUS_STAGES):
+            next_stage, _order, next_days, next_label = EBBINGHAUS_STAGES[next_idx]
+            next_due = (today + timedelta(days=next_days)).isoformat()
+            conn.execute(
+                """
+                UPDATE question_error_reviews
+                SET stage = ?, stage_index = ?, due_date = ?, status = 'pendente',
+                    correct_streak = ?, last_selected_option = ?, last_reviewed_at = ?
+                WHERE id = ?
+                """,
+                (next_stage, next_idx, next_due, new_streak, selected_option, now_iso, existing["id"]),
+            )
+            return {
+                "action": "advanced",
+                "stage": next_stage,
+                "stage_index": next_idx,
+                "stage_label": next_label,
+                "due_date": next_due,
+                "status": "pendente",
+                "correct_streak": new_streak,
+                "message": f"Acertou na revisão! Avançou na Curva de Ebbinghaus → próximo marco: {next_label} ({next_due}).",
+            }
+        else:
+            conn.execute(
+                """
+                UPDATE question_error_reviews
+                SET stage = '1_mes', stage_index = 4, due_date = ?, status = 'concluida',
+                    correct_streak = ?, last_selected_option = ?, last_reviewed_at = ?
+                WHERE id = ?
+                """,
+                (today_str, new_streak, selected_option, now_iso, existing["id"]),
+            )
+            return {
+                "action": "mastered",
+                "stage": "concluida",
+                "stage_index": 4,
+                "stage_label": "Dominada",
+                "due_date": today_str,
+                "status": "concluida",
+                "correct_streak": new_streak,
+                "message": "Questão dominada em todos os 4 marcos da Curva de Ebbinghaus (Horas → 24h → 1 Sem → 1 Mês)!",
+            }
+    return None
+
+
+def rate_question_error_review(
+    profile_id: int,
+    question_id: int,
+    rating: str,
+) -> dict[str, Any]:
+    """
+    Anki-style spaced-repetition scheduling for missed questions in 'Banco de questões - erros':
+    - 'errei'   -> resets to 'horas' (today, 0d)
+    - 'dificil' -> schedules '24h' (+1d)
+    - 'medio'   -> schedules '1_semana' (+7d)
+    - 'facil'   -> schedules '1_mes' (+30d), or marks 'concluida' (Dominada) if already at '1_mes'
+    """
+    r = (rating or "medio").strip().lower()
+    if r not in ("errei", "dificil", "medio", "facil"):
+        r = "medio"
+
+    now_iso = utc_now()
+    today = datetime.now().date()
+    today_str = today.isoformat()
+
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT * FROM question_error_reviews WHERE profile_id = ? AND question_id = ?",
+            (profile_id, question_id),
+        ).fetchone()
+        if not existing:
+            conn.execute(
+                """
+                INSERT INTO question_error_reviews (
+                    profile_id, question_id, stage, stage_index, due_date, status,
+                    error_count, correct_streak, last_selected_option, last_error_at, created_at
+                ) VALUES (?, ?, 'horas', 0, ?, 'pendente', 1, 0, '', ?, ?)
+                """,
+                (profile_id, question_id, today_str, now_iso, now_iso),
+            )
+            existing = conn.execute(
+                "SELECT * FROM question_error_reviews WHERE profile_id = ? AND question_id = ?",
+                (profile_id, question_id),
+            ).fetchone()
+
+        cur_idx = int(existing["stage_index"] or 0)
+        cur_streak = int(existing["correct_streak"] or 0)
+
+        if r == "errei":
+            stage, s_idx, days, label, status = "horas", 0, 0, "Horas depois (Refazer Hoje)", "pendente"
+            new_streak = 0
+        elif r == "dificil":
+            stage, s_idx, days, label, status = "24h", 1, 1, "24 horas", "pendente"
+            new_streak = cur_streak + 1
+        elif r == "medio":
+            stage, s_idx, days, label, status = "1_semana", 2, 7, "1 semana", "pendente"
+            new_streak = cur_streak + 1
+        else:  # 'facil'
+            if cur_idx >= 3:
+                stage, s_idx, days, label, status = "1_mes", 4, 0, "Dominada", "concluida"
+            else:
+                stage, s_idx, days, label, status = "1_mes", 3, 30, "1 mês", "pendente"
+            new_streak = cur_streak + 1
+
+        due_str = (today + timedelta(days=days)).isoformat()
+        conn.execute(
+            """
+            UPDATE question_error_reviews
+            SET stage = ?, stage_index = ?, due_date = ?, status = ?,
+                correct_streak = ?, last_reviewed_at = ?
+            WHERE id = ?
+            """,
+            (stage, s_idx, due_str, status, new_streak, now_iso, existing["id"]),
+        )
+        updated = conn.execute("SELECT * FROM question_error_reviews WHERE id = ?", (existing["id"],)).fetchone()
+
+    if r != "errei":
+        try:
+            award_xp(profile_id, "question_error_review", 12, f"Revisão de erro ({label})")
+        except Exception:
+            pass
+
+    return {
+        "review": dict(updated),
+        "rating": r,
+        "stage": stage,
+        "stage_index": s_idx,
+        "stage_label": label,
+        "due_date": due_str,
+        "status": status,
+        "message": (
+            "Questão dominada na revisão espaçada!"
+            if status == "concluida"
+            else f"Agendada para revisão: {label} ({due_str})."
+        ),
+    }
+
+
+def list_question_error_reviews(
+    profile_id: int,
+    status: str | None = None,
+    stage: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Lists all missed questions tracked in Ebbinghaus spaced repetition.
+    Automatically backfills any historical missed questions from `question_attempts`
+    that were recorded before this table existed.
+    """
+    today_str = datetime.now().date().isoformat()
+    now_iso = utc_now()
+    with get_conn() as conn:
+        # Backfill historical unresolved wrong answers (latest attempt is_correct = 0)
+        missing = conn.execute(
+            """
+            SELECT qa.question_id, qa.selected_option, qa.created_at
+            FROM question_attempts qa
+            INNER JOIN (
+                SELECT question_id, MAX(id) AS max_id
+                FROM question_attempts
+                WHERE profile_id = ?
+                GROUP BY question_id
+            ) latest ON latest.max_id = qa.id
+            LEFT JOIN question_error_reviews qer
+                   ON qer.profile_id = qa.profile_id AND qer.question_id = qa.question_id
+            WHERE qa.profile_id = ? AND qa.is_correct = 0 AND qer.id IS NULL
+            """,
+            (profile_id, profile_id),
+        ).fetchall()
+        for m in missing:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO question_error_reviews (
+                    profile_id, question_id, stage, stage_index, due_date, status,
+                    error_count, correct_streak, last_selected_option, last_error_at, created_at
+                ) VALUES (?, ?, 'horas', 0, ?, 'pendente', 1, 0, ?, ?, ?)
+                """,
+                (profile_id, m["question_id"], today_str, m["selected_option"] or "", m["created_at"] or now_iso, now_iso),
+            )
+
+        query = """
+            SELECT qer.id AS review_id, qer.stage, qer.stage_index, qer.due_date, qer.status,
+                   qer.error_count, qer.correct_streak, qer.last_selected_option,
+                   qer.last_error_at, qer.last_reviewed_at,
+                   q.*
+            FROM question_error_reviews qer
+            JOIN questions q ON q.id = qer.question_id
+            WHERE qer.profile_id = ?
+        """
+        params: list[Any] = [profile_id]
+        if status:
+            query += " AND qer.status = ?"
+            params.append(status)
+        if stage:
+            query += " AND qer.stage = ?"
+            params.append(stage)
+        query += " ORDER BY CASE WHEN qer.status = 'pendente' THEN 0 ELSE 1 END, qer.due_date ASC, qer.stage_index ASC, qer.error_count DESC"
+        rows = conn.execute(query, params).fetchall()
+
+    stage_labels = {s: lbl for s, _o, _d, lbl in EBBINGHAUS_STAGES}
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = _decode_question_row(r)
+        d["question_id"] = int(d["id"])
+        d["review_id"] = int(d["review_id"])
+        d["stage_label"] = "Dominada" if d["status"] == "concluida" else stage_labels.get(d["stage"], d["stage"])
+        d["is_overdue"] = d["status"] == "pendente" and d["due_date"] < today_str
+        d["is_due_today"] = d["status"] == "pendente" and d["due_date"] == today_str
+        d["is_due"] = d["status"] == "pendente" and d["due_date"] <= today_str
+        out.append(d)
+    return out
+
+
 def record_question_attempt(
     profile_id: int,
     question_id: int,
@@ -4195,6 +5082,8 @@ def record_question_attempt(
         )
         attempt_id = int(cur.lastrowid)
 
+        spaced_review = _sync_question_error_review(conn, profile_id, question_id, is_correct, sel)
+
         # Differentiated XP: correct pays higher by difficulty, wrong still gives effort XP!
         diff = str(q.get("difficulty") or "facil").lower()
         xp_map_correct = {"facil": 20, "medio": 30, "dificil": 40}
@@ -4215,6 +5104,7 @@ def record_question_attempt(
         "bizu_solution": q["bizu_solution"],
         "detailed_solution": q["detailed_solution"],
         "in_error_notebook": bool(in_err),
+        "spaced_review": spaced_review,
         "xp_gained": xp_gain,
         "xp_summary": get_xp_summary(profile_id),
     }
@@ -4707,6 +5597,863 @@ def delete_app_feedback(feedback_id: int) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM app_feedback WHERE id = ?", (feedback_id,))
         return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Concurseiros: Profile Editais & Role-Filtered Subjects
+# ---------------------------------------------------------------------------
+
+
+def _decode_edital_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    for src, dst in (
+        ("basic_subjects_json", "basic_subjects"),
+        ("roles_json", "roles"),
+        ("selected_subjects_json", "selected_subjects"),
+    ):
+        try:
+            d[dst] = json.loads(d.pop(src, "[]") or "[]")
+        except (json.JSONDecodeError, TypeError):
+            d[dst] = []
+    d["is_active"] = bool(d.get("is_active"))
+    return d
+
+
+def save_profile_edital(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    roles = data.get("roles") or []
+    first_role = roles[0] if roles else {}
+    sel_role = str(data.get("selected_role") or first_role.get("name") or "").strip()
+    sel_subjs = data.get("selected_subjects") or first_role.get("subjects") or []
+    with get_conn() as conn:
+        conn.execute("UPDATE profile_editais SET is_active = 0 WHERE profile_id = ?", (profile_id,))
+        cur = conn.execute(
+            """
+            INSERT INTO profile_editais (
+                profile_id, title, organ, banca, source_name,
+                basic_subjects_json, roles_json, selected_role,
+                selected_subjects_json, is_active, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (
+                profile_id,
+                str(data.get("title") or "Edital de Concurso").strip()[:160],
+                str(data.get("organ") or "").strip()[:140],
+                str(data.get("banca") or "").strip()[:80],
+                str(data.get("source_name") or "").strip()[:140],
+                json.dumps(data.get("basic_subjects") or [], ensure_ascii=False),
+                json.dumps(roles, ensure_ascii=False),
+                sel_role[:140],
+                json.dumps(sel_subjs, ensure_ascii=False),
+                utc_now(),
+            ),
+        )
+        row = conn.execute("SELECT * FROM profile_editais WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _decode_edital_row(row)
+
+
+def list_profile_editais(profile_id: int) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM profile_editais WHERE profile_id = ? ORDER BY is_active DESC, id DESC",
+            (profile_id,),
+        ).fetchall()
+    return [_decode_edital_row(r) for r in rows]
+
+
+def get_active_edital(profile_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM profile_editais WHERE profile_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+    return _decode_edital_row(row) if row else None
+
+
+def select_edital_role(
+    profile_id: int,
+    edital_id: int,
+    role_name: str,
+    custom_subjects: list[str] | None = None,
+) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM profile_editais WHERE id = ? AND profile_id = ?",
+            (edital_id, profile_id),
+        ).fetchone()
+        if not row:
+            return None
+        ed = _decode_edital_row(row)
+        chosen_role = role_name.strip()
+        subjects: list[str] = []
+        if custom_subjects is not None and len(custom_subjects) > 0:
+            subjects = list(dict.fromkeys(str(s).strip() for s in custom_subjects if str(s).strip()))
+        else:
+            for r in ed.get("roles") or []:
+                if r.get("name") == chosen_role:
+                    subjects = list(r.get("subjects") or [])
+                    break
+            if not subjects:
+                subjects = list(ed.get("selected_subjects") or [])
+
+        conn.execute("UPDATE profile_editais SET is_active = 0 WHERE profile_id = ?", (profile_id,))
+        conn.execute(
+            """
+            UPDATE profile_editais
+            SET selected_role = ?, selected_subjects_json = ?, is_active = 1
+            WHERE id = ? AND profile_id = ?
+            """,
+            (chosen_role[:140], json.dumps(subjects, ensure_ascii=False), edital_id, profile_id),
+        )
+        updated_row = conn.execute("SELECT * FROM profile_editais WHERE id = ?", (edital_id,)).fetchone()
+    return _decode_edital_row(updated_row)
+
+
+def delete_profile_edital(profile_id: int, edital_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM profile_editais WHERE id = ? AND profile_id = ?",
+            (edital_id, profile_id),
+        )
+        return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Lesson Post-Class Gaps Comment
+# ---------------------------------------------------------------------------
+
+
+def save_lesson_post_gaps(profile_id: int, lesson_id: int, gaps_text: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE lessons SET post_lesson_gaps = ? WHERE id = ? AND profile_id = ?",
+            (str(gaps_text or "").strip(), lesson_id, profile_id),
+        )
+    return get_lesson(profile_id, lesson_id)
+
+
+# ---------------------------------------------------------------------------
+# Study Cycles (1h Blocks) + Routine Phase Persistence
+# ---------------------------------------------------------------------------
+
+
+def _decode_cycle(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["config"] = json.loads(d.pop("config_json", "{}") or "{}")
+    except json.JSONDecodeError:
+        d["config"] = {}
+    d["enable_post_date_review"] = bool(d.get("enable_post_date_review", 1))
+    subj_rows = conn.execute(
+        """
+        SELECT s.*, a.name AS course_name, a.color AS course_color
+        FROM study_cycle_subjects s
+        LEFT JOIN areas a ON a.id = s.course_id
+        WHERE s.cycle_id = ?
+        ORDER BY s.is_mastered_deferred ASC, s.order_index ASC, s.id ASC
+        """,
+        (d["id"],),
+    ).fetchall()
+    subjects: list[dict[str, Any]] = []
+    active_total = 0
+    active_done = 0
+    for sr in subj_rows:
+        sd = dict(sr)
+        sd["is_mastered_deferred"] = bool(sd.get("is_mastered_deferred"))
+        sd["is_prioritized"] = bool(sd.get("is_prioritized"))
+        st = max(0, int(sd.get("sessions_total") or 0))
+        sc = max(0, min(st, int(sd.get("sessions_completed") or 0)))
+        sd["sessions_total"] = st
+        sd["sessions_completed"] = sc
+        sd["progress_percent"] = round((sc / st) * 100) if st > 0 else 0
+        if not sd["is_mastered_deferred"] or d.get("phase") == "review":
+            active_total += st
+            active_done += sc
+        subjects.append(sd)
+    d["subjects"] = subjects
+    d["total_sessions"] = active_total
+    d["completed_sessions"] = active_done
+    d["progress_percent"] = round((active_done / active_total) * 100) if active_total > 0 else 0
+    return d
+
+
+def get_active_study_cycle(profile_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM study_cycles WHERE profile_id = ? ORDER BY id DESC LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+        if not row:
+            return None
+        return _decode_cycle(conn, row)
+
+
+def save_study_cycle(
+    profile_id: int,
+    cycle_meta: dict[str, Any],
+    subjects: list[dict[str, Any]],
+) -> dict[str, Any]:
+    now_iso = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id, round_number FROM study_cycles WHERE profile_id = ? ORDER BY id DESC LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+        if existing:
+            cycle_id = int(existing["id"])
+            round_num = int(cycle_meta.get("round_number") or existing["round_number"] or 1)
+            conn.execute(
+                """
+                UPDATE study_cycles
+                SET mode = ?, phase = ?, weekly_hours = ?, block_minutes = ?,
+                    content_end_date = ?, exam_date = ?, enable_post_date_review = ?,
+                    review_weekly_hours = ?, round_number = ?, config_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    str(cycle_meta.get("mode") or "ciclo"),
+                    str(cycle_meta.get("phase") or "annual"),
+                    float(cycle_meta.get("weekly_hours") or 20.0),
+                    int(cycle_meta.get("block_minutes") or 60),
+                    str(cycle_meta.get("content_end_date") or ""),
+                    str(cycle_meta.get("exam_date") or ""),
+                    1 if cycle_meta.get("enable_post_date_review", True) else 0,
+                    float(cycle_meta.get("review_weekly_hours") or 28.0),
+                    round_num,
+                    json.dumps(cycle_meta.get("config") or {}, ensure_ascii=False),
+                    now_iso,
+                    cycle_id,
+                ),
+            )
+            conn.execute("DELETE FROM study_cycle_subjects WHERE cycle_id = ?", (cycle_id,))
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO study_cycles (
+                    profile_id, mode, phase, weekly_hours, block_minutes,
+                    content_end_date, exam_date, enable_post_date_review,
+                    review_weekly_hours, round_number, config_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile_id,
+                    str(cycle_meta.get("mode") or "ciclo"),
+                    str(cycle_meta.get("phase") or "annual"),
+                    float(cycle_meta.get("weekly_hours") or 20.0),
+                    int(cycle_meta.get("block_minutes") or 60),
+                    str(cycle_meta.get("content_end_date") or ""),
+                    str(cycle_meta.get("exam_date") or ""),
+                    1 if cycle_meta.get("enable_post_date_review", True) else 0,
+                    float(cycle_meta.get("review_weekly_hours") or 28.0),
+                    int(cycle_meta.get("round_number") or 1),
+                    json.dumps(cycle_meta.get("config") or {}, ensure_ascii=False),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            cycle_id = int(cur.lastrowid)
+
+        for idx, s in enumerate(subjects):
+            conn.execute(
+                """
+                INSERT INTO study_cycle_subjects (
+                    cycle_id, profile_id, subject_name, course_id, weight, difficulty,
+                    course_hours, sessions_total, sessions_completed,
+                    is_mastered_deferred, is_prioritized, order_index
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cycle_id,
+                    profile_id,
+                    str(s.get("subject_name") or "Matéria").strip()[:120],
+                    int(s["course_id"]) if s.get("course_id") else None,
+                    max(1, min(5, int(s.get("weight") or 3))),
+                    max(1, min(5, int(s.get("difficulty") or 3))),
+                    round(float(s.get("course_hours") or 0.0), 1),
+                    max(0, int(s.get("sessions_total") or 0)),
+                    max(0, int(s.get("sessions_completed") or 0)),
+                    1 if s.get("is_mastered_deferred") else 0,
+                    1 if s.get("is_prioritized") else 0,
+                    idx,
+                ),
+            )
+        row = conn.execute("SELECT * FROM study_cycles WHERE id = ?", (cycle_id,)).fetchone()
+        return _decode_cycle(conn, row)
+
+
+def toggle_cycle_subject_session(
+    profile_id: int,
+    subject_id: int,
+    session_index: int | None = None,
+) -> dict[str, Any] | None:
+    now_iso = utc_now()
+    with get_conn() as conn:
+        sr = conn.execute(
+            "SELECT * FROM study_cycle_subjects WHERE id = ? AND profile_id = ?",
+            (subject_id, profile_id),
+        ).fetchone()
+        if not sr:
+            return None
+        total = max(0, int(sr["sessions_total"] or 0))
+        cur_done = max(0, int(sr["sessions_completed"] or 0))
+        if session_index is None:
+            new_done = min(total, cur_done + 1)
+        else:
+            idx1 = max(1, min(total, int(session_index) + 1))
+            # Clicking the last filled block unchecks it; clicking any other sets completed count to idx1
+            new_done = idx1 - 1 if idx1 == cur_done else idx1
+        conn.execute(
+            "UPDATE study_cycle_subjects SET sessions_completed = ? WHERE id = ?",
+            (new_done, subject_id),
+        )
+        conn.execute(
+            "UPDATE study_cycles SET updated_at = ? WHERE id = ?",
+            (now_iso, sr["cycle_id"]),
+        )
+        row = conn.execute("SELECT * FROM study_cycles WHERE id = ?", (sr["cycle_id"],)).fetchone()
+        res = _decode_cycle(conn, row)
+    if new_done > cur_done:
+        try:
+            award_xp(profile_id, "cycle_session", 15, f"Bloco de 1h concluído ({sr['subject_name']})")
+        except Exception:
+            pass
+    return res
+
+
+def advance_study_cycle_round(profile_id: int) -> dict[str, Any] | None:
+    now_iso = utc_now()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM study_cycles WHERE profile_id = ? ORDER BY id DESC LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+        if not row:
+            return None
+        cycle_id = int(row["id"])
+        next_round = int(row["round_number"] or 1) + 1
+        conn.execute(
+            "UPDATE study_cycles SET round_number = ?, updated_at = ? WHERE id = ?",
+            (next_round, now_iso, cycle_id),
+        )
+        conn.execute(
+            "UPDATE study_cycle_subjects SET sessions_completed = 0 WHERE cycle_id = ?",
+            (cycle_id,),
+        )
+        updated = conn.execute("SELECT * FROM study_cycles WHERE id = ?", (cycle_id,)).fetchone()
+        res = _decode_cycle(conn, updated)
+    try:
+        award_xp(profile_id, "cycle_round", 60, f"Volta #{next_round - 1} do Ciclo de Estudos concluída")
+    except Exception:
+        pass
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Methods: Feynman Notes & Pomodoro Sessions
+# ---------------------------------------------------------------------------
+
+
+def list_feynman_notes(profile_id: int, lesson_id: int | None = None) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        if lesson_id is not None:
+            rows = conn.execute(
+                "SELECT * FROM feynman_notes WHERE profile_id = ? AND lesson_id = ? ORDER BY updated_at DESC, id DESC",
+                (profile_id, lesson_id),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM feynman_notes WHERE profile_id = ? ORDER BY updated_at DESC, id DESC LIMIT 60",
+                (profile_id,),
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def save_feynman_note(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    now_iso = utc_now()
+    note_id = data.get("id")
+    with get_conn() as conn:
+        if note_id:
+            conn.execute(
+                """
+                UPDATE feynman_notes
+                SET concept_title = ?, subject = ?, simple_explanation = ?,
+                    gaps_text = ?, analogy_text = ?, flashcards_generated = ?, updated_at = ?
+                WHERE id = ? AND profile_id = ?
+                """,
+                (
+                    str(data.get("concept_title") or "Conceito").strip()[:180],
+                    str(data.get("subject") or "").strip()[:100],
+                    str(data.get("simple_explanation") or "").strip(),
+                    str(data.get("gaps_text") or "").strip(),
+                    str(data.get("analogy_text") or "").strip(),
+                    int(data.get("flashcards_generated") or 0),
+                    now_iso,
+                    int(note_id),
+                    profile_id,
+                ),
+            )
+            nid = int(note_id)
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO feynman_notes (
+                    profile_id, lesson_id, question_id, concept_title, subject,
+                    simple_explanation, gaps_text, analogy_text, flashcards_generated,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile_id,
+                    int(data["lesson_id"]) if data.get("lesson_id") else None,
+                    int(data["question_id"]) if data.get("question_id") else None,
+                    str(data.get("concept_title") or "Conceito").strip()[:180],
+                    str(data.get("subject") or "").strip()[:100],
+                    str(data.get("simple_explanation") or "").strip(),
+                    str(data.get("gaps_text") or "").strip(),
+                    str(data.get("analogy_text") or "").strip(),
+                    int(data.get("flashcards_generated") or 0),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            nid = int(cur.lastrowid)
+        row = conn.execute("SELECT * FROM feynman_notes WHERE id = ?", (nid,)).fetchone()
+    if not note_id:
+        try:
+            award_xp(profile_id, "feynman_note", 20, f"Técnica Feynman: {str(data.get('concept_title') or '')[:45]}")
+        except Exception:
+            pass
+    return dict(row)
+
+
+def delete_feynman_note(profile_id: int, note_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM feynman_notes WHERE id = ? AND profile_id = ?",
+            (note_id, profile_id),
+        )
+        return cur.rowcount > 0
+
+
+def record_pomodoro_session(
+    profile_id: int,
+    focus_minutes: int = 25,
+    context_kind: str = "methods",
+    context_title: str = "",
+) -> dict[str, Any]:
+    now_iso = utc_now()
+    mins = max(1, min(180, int(focus_minutes or 25)))
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO pomodoro_sessions (profile_id, context_kind, context_title, focus_minutes, completed_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (profile_id, str(context_kind or "methods")[:40], str(context_title or "")[:160], mins, now_iso),
+        )
+        sid = int(cur.lastrowid)
+        row = conn.execute("SELECT * FROM pomodoro_sessions WHERE id = ?", (sid,)).fetchone()
+    try:
+        award_xp(profile_id, "pomodoro", 15, f"Pomodoro concluído ({mins} min)")
+    except Exception:
+        pass
+    return dict(row)
+
+
+def get_pomodoro_summary(profile_id: int) -> dict[str, Any]:
+    today_prefix = utc_now()[:10]
+    with get_conn() as conn:
+        today_rows = conn.execute(
+            "SELECT focus_minutes FROM pomodoro_sessions WHERE profile_id = ? AND completed_at LIKE ?",
+            (profile_id, f"{today_prefix}%"),
+        ).fetchall()
+        total_row = conn.execute(
+            "SELECT COUNT(*) AS cnt, COALESCE(SUM(focus_minutes), 0) AS mins FROM pomodoro_sessions WHERE profile_id = ?",
+            (profile_id,),
+        ).fetchone()
+        recent = conn.execute(
+            "SELECT * FROM pomodoro_sessions WHERE profile_id = ? ORDER BY id DESC LIMIT 12",
+            (profile_id,),
+        ).fetchall()
+    return {
+        "today_count": len(today_rows),
+        "today_minutes": sum(int(r["focus_minutes"] or 0) for r in today_rows),
+        "total_count": int(total_row["cnt"] or 0),
+        "total_minutes": int(total_row["mins"] or 0),
+        "recent": [dict(r) for r in recent],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Library Books (PDF & EPUB) with Progress & Series/Chapter Grouping
+# ---------------------------------------------------------------------------
+
+
+def _normalize_library_section(raw: str | None) -> str:
+    val = str(raw or "").strip().lower()
+    if val in ("estudos", "apostilas", "leitura"):
+        return val
+    return "estudos"
+
+
+def create_or_update_library_book(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    now_iso = utc_now()
+    tg_chat = str(data.get("telegram_chat_id") or "").strip()
+    tg_msg = int(data["telegram_message_id"]) if data.get("telegram_message_id") is not None else None
+    local_path = str(data.get("local_path") or "").strip()
+    catalog_id = str(data.get("catalog_id") or "").strip()[:64]
+    remote_url = str(data.get("remote_url") or "").strip()[:1000]
+    cover_url = str(data.get("cover_url") or "").strip()[:1000]
+    release_tag = str(data.get("release_tag") or "").strip()[:80]
+    is_shared = 1 if (data.get("is_shared") or remote_url) else 0
+    total_pages = max(1, int(data.get("total_pages") or 1))
+    current_page = max(1, min(total_pages, int(data.get("current_page") or 1)))
+    progress_pct = round(float(data.get("progress_percent") or ((current_page / total_pages) * 100.0 if current_page > 1 else 0.0)), 1)
+    sec_clean = _normalize_library_section(data.get("section"))
+
+    with get_conn() as conn:
+        existing = None
+        if catalog_id:
+            existing = conn.execute(
+                "SELECT * FROM library_books WHERE profile_id = ? AND catalog_id = ?",
+                (profile_id, catalog_id),
+            ).fetchone()
+        if not existing and tg_chat and tg_msg is not None:
+            existing = conn.execute(
+                "SELECT * FROM library_books WHERE profile_id = ? AND telegram_chat_id = ? AND telegram_message_id = ?",
+                (profile_id, tg_chat, tg_msg),
+            ).fetchone()
+        if not existing and local_path:
+            existing = conn.execute(
+                "SELECT * FROM library_books WHERE profile_id = ? AND local_path = ?",
+                (profile_id, local_path),
+            ).fetchone()
+
+        if existing:
+            bid = int(existing["id"])
+            eff_local = local_path or str(existing["local_path"] or "")
+            eff_cat_id = catalog_id or str(existing["catalog_id"] or "")
+            eff_remote = remote_url or str(existing["remote_url"] or "")
+            eff_cover_url = cover_url or str(existing["cover_url"] or "")
+            eff_rel_tag = release_tag or str(existing["release_tag"] or "")
+            eff_shared = 1 if (is_shared or int(existing["is_shared"] or 0) or eff_remote) else 0
+            eff_size = int(data.get("file_size") or 0) or int(existing["file_size"] or 0)
+            eff_pages = total_pages if int(data.get("total_pages") or 0) > 0 else max(1, int(existing["total_pages"] or 1))
+            conn.execute(
+                """
+                UPDATE library_books
+                SET title = ?, author = ?, section = ?, category = ?,
+                    series_name = ?, chapter_number = ?, chapter_label = ?,
+                    file_format = ?, local_path = ?, file_size = ?, total_pages = ?,
+                    catalog_id = ?, remote_url = ?, cover_url = ?, release_tag = ?, is_shared = ?
+                WHERE id = ?
+                """,
+                (
+                    str(data.get("title") or existing["title"] or "Livro").strip()[:220],
+                    str(data.get("author") or existing["author"] or "Autor desconhecido").strip()[:160],
+                    sec_clean,
+                    str(data.get("category") or existing["category"] or "Geral").strip()[:80],
+                    str(data.get("series_name") or "").strip()[:180],
+                    float(data.get("chapter_number") or 0),
+                    str(data.get("chapter_label") or "").strip()[:60],
+                    "epub" if str(data.get("file_format") or existing["file_format"] or "").lower() == "epub" else "pdf",
+                    eff_local,
+                    eff_size,
+                    eff_pages,
+                    eff_cat_id,
+                    eff_remote,
+                    eff_cover_url,
+                    eff_rel_tag,
+                    eff_shared,
+                    bid,
+                ),
+            )
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO library_books (
+                    profile_id, title, author, section, category,
+                    series_name, chapter_number, chapter_label,
+                    file_format, source_type, local_path,
+                    telegram_chat_id, telegram_message_id, telegram_topic_id,
+                    file_size, total_pages, current_page, current_chapter,
+                    progress_percent, last_read_at, created_at,
+                    catalog_id, remote_url, cover_url, release_tag, is_shared
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile_id,
+                    str(data.get("title") or "Livro").strip()[:220],
+                    str(data.get("author") or "Autor desconhecido").strip()[:160],
+                    sec_clean,
+                    str(data.get("category") or "Geral").strip()[:80],
+                    str(data.get("series_name") or "").strip()[:180],
+                    float(data.get("chapter_number") or 0),
+                    str(data.get("chapter_label") or "").strip()[:60],
+                    "epub" if str(data.get("file_format") or "").lower() == "epub" else "pdf",
+                    str(data.get("source_type") or ("acervo" if is_shared else "local")).strip()[:30],
+                    local_path,
+                    tg_chat,
+                    tg_msg,
+                    int(data["telegram_topic_id"]) if data.get("telegram_topic_id") is not None else None,
+                    int(data.get("file_size") or 0),
+                    total_pages,
+                    current_page,
+                    int(data.get("current_chapter") or 0),
+                    progress_pct,
+                    None,
+                    now_iso,
+                    catalog_id,
+                    remote_url,
+                    cover_url,
+                    release_tag,
+                    is_shared,
+                ),
+            )
+            bid = int(cur.lastrowid)
+        row = conn.execute("SELECT * FROM library_books WHERE id = ?", (bid,)).fetchone()
+    return dict(row)
+
+
+def get_library_book(profile_id: int, book_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM library_books WHERE id = ? AND profile_id = ?",
+            (book_id, profile_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_library_books(
+    profile_id: int,
+    section: str | None = None,
+    category: str | None = None,
+    author: str | None = None,
+    search: str | None = None,
+    file_format: str | None = None,
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        all_rows = conn.execute(
+            """
+            SELECT * FROM library_books
+            WHERE profile_id = ?
+            ORDER BY
+                CASE WHEN series_name != '' THEN lower(series_name) ELSE lower(title) END ASC,
+                chapter_number ASC,
+                id ASC
+            """,
+            (profile_id,),
+        ).fetchall()
+
+    all_books = []
+    for r in all_rows:
+        item = dict(r)
+        lp = str(item.get("local_path") or "").strip()
+        item["is_cached_locally"] = bool(lp and Path(lp).exists())
+        item["is_shared"] = bool(int(item.get("is_shared") or 0) or str(item.get("remote_url") or "").strip())
+        all_books.append(item)
+    authors_set = sorted({b["author"] for b in all_books if b.get("author") and b["author"] != "Autor desconhecido"})
+    cats_estudos = sorted({b["category"] for b in all_books if b.get("section") == "estudos" and b.get("category")})
+    cats_apostilas = sorted({b["category"] for b in all_books if b.get("section") == "apostilas" and b.get("category")})
+    cats_leitura = sorted({b["category"] for b in all_books if b.get("section") == "leitura" and b.get("category")})
+
+    q_norm = _normalize_text(search or "")
+    author_norm = _normalize_text(author or "")
+    cat_norm = _normalize_text(category or "")
+    sec_norm = (section or "").strip().lower()
+    fmt_norm = (file_format or "").strip().lower()
+
+    filtered: list[dict[str, Any]] = []
+    for b in all_books:
+        if sec_norm in ("estudos", "apostilas", "leitura") and b.get("section") != sec_norm:
+            continue
+        if cat_norm and _normalize_text(b.get("category") or "") != cat_norm:
+            continue
+        if fmt_norm in ("pdf", "epub") and b.get("file_format") != fmt_norm:
+            continue
+        if author_norm and author_norm not in _normalize_text(b.get("author") or ""):
+            continue
+        if q_norm:
+            hay = _normalize_text(
+                f"{b.get('title', '')} {b.get('author', '')} {b.get('series_name', '')} {b.get('category', '')} {b.get('chapter_label', '')}"
+            )
+            if q_norm not in hay:
+                continue
+        filtered.append(b)
+
+    return {
+        "total": len(all_books),
+        "filtered_count": len(filtered),
+        "estudos_count": sum(1 for b in all_books if b.get("section") == "estudos"),
+        "apostilas_count": sum(1 for b in all_books if b.get("section") == "apostilas"),
+        "leitura_count": sum(1 for b in all_books if b.get("section") == "leitura"),
+        "authors": authors_set,
+        "categories_estudos": cats_estudos,
+        "categories_apostilas": cats_apostilas,
+        "categories_leitura": cats_leitura,
+        "books": filtered,
+    }
+
+
+def update_library_book_progress(
+    profile_id: int,
+    book_id: int,
+    current_page: int | None = None,
+    total_pages: int | None = None,
+    current_chapter: int | None = None,
+    progress_percent: float | None = None,
+    title: str | None = None,
+    author: str | None = None,
+    section: str | None = None,
+    category: str | None = None,
+    series_name: str | None = None,
+) -> dict[str, Any] | None:
+    now_iso = utc_now()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM library_books WHERE id = ? AND profile_id = ?",
+            (book_id, profile_id),
+        ).fetchone()
+        if not row:
+            return None
+        cur_tot = max(1, int(total_pages if total_pages is not None else row["total_pages"] or 1))
+        cur_pg = max(1, min(cur_tot, int(current_page if current_page is not None else row["current_page"] or 1)))
+        cur_ch = max(0, int(current_chapter if current_chapter is not None else row["current_chapter"] or 0))
+        if progress_percent is not None:
+            pct = max(0.0, min(100.0, round(float(progress_percent), 1)))
+        else:
+            pct = round((cur_pg / cur_tot) * 100.0, 1) if cur_tot > 0 else 0.0
+
+        conn.execute(
+            """
+            UPDATE library_books
+            SET total_pages = ?, current_page = ?, current_chapter = ?, progress_percent = ?,
+                title = COALESCE(?, title),
+                author = COALESCE(?, author),
+                section = COALESCE(?, section),
+                category = COALESCE(?, category),
+                series_name = COALESCE(?, series_name),
+                last_read_at = ?
+            WHERE id = ? AND profile_id = ?
+            """,
+            (
+                cur_tot,
+                cur_pg,
+                cur_ch,
+                pct,
+                title.strip()[:220] if title is not None and title.strip() else None,
+                author.strip()[:160] if author is not None and author.strip() else None,
+                _normalize_library_section(section) if section else None,
+                category.strip()[:80] if category is not None and category.strip() else None,
+                series_name.strip()[:180] if series_name is not None else None,
+                now_iso,
+                book_id,
+                profile_id,
+            ),
+        )
+        updated = conn.execute("SELECT * FROM library_books WHERE id = ?", (book_id,)).fetchone()
+    return dict(updated)
+
+
+def get_dismissed_library_catalog_ids(profile_id: int) -> set[str]:
+    raw = get_app_setting(f"dismissed_lib_catalog:{int(profile_id)}") or "[]"
+    try:
+        arr = json.loads(raw or "[]")
+        if isinstance(arr, list):
+            return {str(x).strip() for x in arr if str(x).strip()}
+    except Exception:
+        pass
+    return set()
+
+
+def add_dismissed_library_catalog_id(profile_id: int, catalog_id: str) -> None:
+    cid = str(catalog_id or "").strip()
+    if not cid:
+        return
+    cur = get_dismissed_library_catalog_ids(profile_id)
+    cur.add(cid)
+    set_app_setting(f"dismissed_lib_catalog:{int(profile_id)}", json.dumps(sorted(cur), ensure_ascii=False))
+
+
+def clear_dismissed_library_catalog_ids(profile_id: int) -> None:
+    set_app_setting(f"dismissed_lib_catalog:{int(profile_id)}", "[]")
+
+
+def set_library_book_local_path(
+    profile_id: int, book_id: int, local_path: str, file_size: int | None = None
+) -> None:
+    with get_conn() as conn:
+        if file_size is not None and int(file_size) > 0:
+            conn.execute(
+                "UPDATE library_books SET local_path = ?, file_size = ? WHERE id = ? AND profile_id = ?",
+                (str(local_path or "").strip(), int(file_size), book_id, profile_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE library_books SET local_path = ? WHERE id = ? AND profile_id = ?",
+                (str(local_path or "").strip(), book_id, profile_id),
+            )
+
+
+def set_library_book_shared_release(
+    profile_id: int,
+    book_id: int,
+    catalog_id: str,
+    remote_url: str,
+    cover_url: str = "",
+    release_tag: str = "",
+) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE library_books
+            SET catalog_id = ?, remote_url = ?, cover_url = ?, release_tag = ?, is_shared = 1
+            WHERE id = ? AND profile_id = ?
+            """,
+            (
+                str(catalog_id or "").strip()[:64],
+                str(remote_url or "").strip()[:1000],
+                str(cover_url or "").strip()[:1000],
+                str(release_tag or "").strip()[:80],
+                book_id,
+                profile_id,
+            ),
+        )
+
+
+def delete_library_book(profile_id: int, book_id: int) -> bool:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT catalog_id FROM library_books WHERE id = ? AND profile_id = ?",
+            (book_id, profile_id),
+        ).fetchone()
+        if not row:
+            return False
+        cid = str(row["catalog_id"] or "").strip()
+        cur = conn.execute(
+            "DELETE FROM library_books WHERE id = ? AND profile_id = ?",
+            (book_id, profile_id),
+        )
+    if cur.rowcount > 0 and cid:
+        add_dismissed_library_catalog_id(profile_id, cid)
+    return cur.rowcount > 0
+
+
+def set_library_book_cover_path(profile_id: int, book_id: int, cover_path: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE library_books SET cover_path = ? WHERE id = ? AND profile_id = ?",
+            (str(cover_path or "").strip(), book_id, profile_id),
+        )
+
+
+def set_lesson_thumb_path(profile_id: int, lesson_id: int, thumb_path: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE lessons SET thumb_path = ? WHERE id = ? AND profile_id = ?",
+            (str(thumb_path or "").strip(), lesson_id, profile_id),
+        )
+
 
 
 def get_simulado_correction_details(
@@ -4924,7 +6671,9 @@ def list_simulado_error_reviews(
 ) -> list[dict[str, Any]]:
     today_str = datetime.now().date().isoformat()
     query = """
-        SELECT e.*, s.title AS simulado_title, s.exam_type, s.exam_category, a.exam_color
+        SELECT e.*, s.title AS simulado_title, s.exam_type, s.exam_category,
+               COALESCE(s.kind, 'simulado') AS source_kind, COALESCE(s.subject, '') AS source_subject,
+               a.exam_color
         FROM simulado_error_reviews e
         JOIN simulados s ON s.id = e.simulado_id
         JOIN simulado_attempts a ON a.id = e.attempt_id
@@ -5064,9 +6813,9 @@ def create_flashcard(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
             """
             INSERT INTO flashcards (
                 profile_id, course_id, lesson_id, front, back, hint,
-                source_type, source_label, ease_factor, interval_days,
+                card_type, source_type, source_label, ease_factor, interval_days,
                 repetitions, due_date, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, ?, ?)
             """,
             (
                 profile_id,
@@ -5075,6 +6824,7 @@ def create_flashcard(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
                 str(data["front"]).strip(),
                 str(data["back"]).strip(),
                 str(data.get("hint") or "").strip(),
+                str(data.get("card_type") or "qa").strip().lower() or "qa",
                 str(data.get("source_type") or "manual").strip(),
                 str(data.get("source_label") or "").strip(),
                 str(data.get("due_date") or today_str),
@@ -5125,7 +6875,7 @@ def create_flashcards_bulk(profile_id: int, items: list[dict[str, Any]]) -> list
 
 
 def update_flashcard(profile_id: int, card_id: int, data: dict[str, Any]) -> dict[str, Any] | None:
-    allowed = {"front", "back", "hint", "due_date"}
+    allowed = {"front", "back", "hint", "due_date", "card_type"}
     updates = {k: str(v).strip() for k, v in data.items() if k in allowed and v is not None}
     with get_conn() as conn:
         if updates:
@@ -5643,13 +7393,287 @@ def get_xp_summary(profile_id: int) -> dict[str, Any]:
 # Question Bank (Banco de Questões), Error Notebook & Lists
 # ---------------------------------------------------------------------------
 
+import html as _html
+
+# Adobe Symbol / Wingdings PDF Private-Use Area (U+F000..U+F0FF & U+E000..U+E0FF) mapping
+_PUA_SYMBOL_MAP: dict[str, str] = {
+    "\uf020": " ",
+    "\uf022": "∀",
+    "\uf024": "∃",
+    "\uf027": "∋",
+    "\uf02a": "∗",
+    "\uf02b": "+",
+    "\uf02d": "−",
+    "\uf03d": "=",
+    "\uf040": "≅",
+    "\uf041": "Α",
+    "\uf042": "Β",
+    "\uf043": "Χ",
+    "\uf044": "Δ",
+    "\uf045": "Ε",
+    "\uf046": "Φ",
+    "\uf047": "Γ",
+    "\uf048": "Η",
+    "\uf049": "Ι",
+    "\uf04b": "Κ",
+    "\uf04c": "Λ",
+    "\uf04d": "Μ",
+    "\uf04e": "Ν",
+    "\uf04f": "Ο",
+    "\uf050": "Π",
+    "\uf051": "Θ",
+    "\uf052": "Ρ",
+    "\uf053": "Σ",
+    "\uf054": "Τ",
+    "\uf055": "Υ",
+    "\uf057": "Ω",
+    "\uf058": "Ξ",
+    "\uf059": "Ψ",
+    "\uf05a": "Ζ",
+    "\uf05c": "∴",
+    "\uf05e": "⊥",
+    "\uf061": "α",
+    "\uf062": "β",
+    "\uf063": "γ",
+    "\uf064": "δ",
+    "\uf065": "ε",
+    "\uf066": "φ",
+    "\uf067": "γ",
+    "\uf068": "η",
+    "\uf069": "ι",
+    "\uf06b": "κ",
+    "\uf06c": "ℓ",
+    "\uf06d": "μ",
+    "\uf06e": "ν",
+    "\uf06f": "ο",
+    "\uf070": "π",
+    "\uf071": "θ",
+    "\uf072": "→",
+    "\uf073": "σ",
+    "\uf074": "τ",
+    "\uf075": "υ",
+    "\uf077": "ω",
+    "\uf078": "ξ",
+    "\uf079": "ψ",
+    "\uf07a": "ζ",
+    "\uf07e": "~",
+    "\uf0a3": "≤",
+    "\uf0a5": "∞",
+    "\uf0a7": "•",
+    "\uf0ab": "↔",
+    "\uf0ac": "←",
+    "\uf0ad": "↑",
+    "\uf0ae": "→",
+    "\uf0af": "↓",
+    "\uf0b0": "°",
+    "\uf0b1": "±",
+    "\uf0b3": "≥",
+    "\uf0b4": "×",
+    "\uf0b5": "∝",
+    "\uf0b6": "∂",
+    "\uf0b7": "•",
+    "\uf0b8": "÷",
+    "\uf0b9": "≠",
+    "\uf0ba": "≡",
+    "\uf0bb": "≈",
+    "\uf0bc": "…",
+    "\uf0c5": "⊕",
+    "\uf0c6": "∅",
+    "\uf0c7": "∩",
+    "\uf0c8": "∪",
+    "\uf0c9": "⊃",
+    "\uf0ca": "⊇",
+    "\uf0cb": "⊄",
+    "\uf0cc": "⊂",
+    "\uf0cd": "⊆",
+    "\uf0ce": "∈",
+    "\uf0cf": "∉",
+    "\uf0d0": "∠",
+    "\uf0d1": "∇",
+    "\uf0d6": "√",
+    "\uf0d7": "·",
+    "\uf0d8": "•",
+    "\uf0d9": "∧",
+    "\uf0da": "∨",
+    "\uf0db": "⇔",
+    "\uf0dc": "⇐",
+    "\uf0de": "⇒",
+    "\uf0e0": "◊",
+    "\uf0e5": "∑",
+    "\uf0e8": "→",
+    "\uf0f2": "∫",
+    "\ue000": " ",
+    "\ue001": "−",
+    "\ue002": "=",
+    "\ue003": "+",
+    "\ue004": "×",
+    # Cambria Math shifted Greek digits (U+0372..U+037B -> 0..9) & Greek question mark
+    **{chr(0x0372 + i): str(i) for i in range(10)},
+    "\u037e": ";",
+    # Cambria Math shifted punctuation & set symbols
+    "\u01e1": ",",
+    "\u01e2": ";",
+    "\u01e4": "·",
+    "\u0200": "/",
+    "\u0522": "'",
+    "\u0526": "⃗",
+    "\u0539": "ℝ",
+    "\u05d0": "∈",
+    # Cambria Math shifted Syriac italic Latin letters (A-Z, a-z)
+    **{chr(0x0723 + i): chr(ord("A") + i) for i in range(26)},
+    **{chr(0x073d + i): chr(ord("a") + i) for i in range(26)},
+    # Cambria Math shifted NKo Greek letters
+    "\u07d9": "α", "\u07da": "β", "\u07db": "γ", "\u07dc": "δ", "\u07dd": "ε",
+    "\u07de": "ζ", "\u07df": "η", "\u07e0": "θ", "\u07e1": "ι", "\u07e2": "κ",
+    "\u07e3": "λ", "\u07e4": "μ", "\u07e5": "ν", "\u07e6": "ξ", "\u07e7": "ο",
+    "\u07e8": "π", "\u07e9": "ρ", "\u07ea": "ς", "\u07eb": "σ", "\u07ec": "τ",
+    "\u07ed": "υ", "\u07ee": "φ", "\u07ef": "χ", "\u07f0": "ψ", "\u07f1": "ω",
+    # Cambria Math shifted Oriya/Tamil superscripts & subscripts
+    **{chr(0x0b34 + i): ch for i, ch in enumerate("⁰¹²³⁴⁵⁶⁷⁸⁹")},
+    "\u0b3e": "⁺", "\u0b3f": "⁻", "\u0b40": "=",
+    **{chr(0x0b45 + i): chr(ord("A") + i) for i in range(26)},
+    **{chr(0x0b5f + i): chr(ord("a") + i) for i in range(26)},
+    **{chr(0x0bba + i): chr(ord("A") + i) for i in range(26)},
+    "\u0b91": "α", "\u0b98": "θ", "\u0ba0": "π",
+    # Cambria Math shifted Malayalam/Sinhala operators, roots & brackets
+    "\u0d1e": "√", "\u0da5": "√", "\u0da7": "√", "\u0daa": "√",
+    "\u0d45": "+", "\u0d46": "−", "\u0d47": "±", "\u0d48": "×",
+    "\u0d4c": "=", "\u0d4d": "≠", "\u0d4e": "≈", "\u0d4f": "<",
+    "\u0d50": ">", "\u0d51": "≤", "\u0d52": "≥", "\u0d57": "/",
+    "\u0d5c": "{", "\u0d5d": "{", "\u0d5e": "{", "\u0d60": "}",
+    "\u0d63": "[", "\u0d64": "[", "\u0d65": "[", "\u0d66": "[",
+    "\u0d68": "]", "\u0d69": "]", "\u0d6a": "]",
+    "\u0d6b": "(", "\u0d6c": "(", "\u0d6d": "(", "\u0d6e": "(",
+    "\u0d6f": ")", "\u0d70": ")", "\u0d71": ")", "\u0d72": ")",
+    # Cambria Math shifted Thai determinant/abs bars
+    "\u0e2b": "|", "\u0e2c": "|", "\u0e2d": "|",
+    # Cambria Math shifted Ethiopic math delimiters & accents
+    "\u1218": "̂", "\u122c": "⃗", "\u122e": "→", "\u1231": "→",
+    "\u123a": "(", "\u123b": ")", "\u123c": "{", "\u123d": "}",
+    "\u123e": "[", "\u123f": "]", "\u1240": "(", "\u1241": ")",
+    "\u1242": "[", "\u1243": "]", "\u1244": "{", "\u1245": "}",
+    "\u1246": "(", "\u1247": ")", "\u1248": "[", "\u1249": "]",
+    "\u124a": "{", "\u124e": "(", "\u124f": ")", "\u1250": "{",
+    "\u125a": "|",
+    # Supplementary PUA math glyphs (UFRJ / LaTeX PDF extraction)
+    **{chr(0x10006d + i): ch for i, ch in enumerate("⁰¹²³⁴⁵⁶⁷⁸⁹")},
+    "\U00100078": "²", "\U00100079": "²", "\U0010007a": "³",
+    "\U001001f2": "∫", "\U001001f5": "∫", "\U001001f8": "∫", "\U00100227": "∫",
+    "\U001001fc": "√", "\U0010025f": "|",
+    "\U00100282": "[", "\U00100284": "[", "\U00100285": "]", "\U00100287": "]",
+    "\U00100288": "{", "\U0010028b": "}",
+    # Typography & box-drawing normalizations
+    "\u2015": "—", "\u2500": "—", "\u2e3a": "—", "\u2550": "=", "\u2794": "→",
+    "\u210e": "h", "\u22c5": "·", "\u23d0": "|", "\ua7f7": "-", "\u20dd": "",
+}
+_PUA_TRANS = str.maketrans(_PUA_SYMBOL_MAP)
+
+
+def sanitize_question_text(text: str) -> str:
+    """Clean PDF-scraped unadapted chars (Symbol PUA, Cambria Math CID, ¬, #####, U+FFFD, math italic, tall brackets) for crisp reading."""
+    if not text:
+        return ""
+    s = _html.unescape(str(text))
+    # Remove invisible control characters, soft hyphens, bidi/math invisible operators except \n and \t
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", s)
+    s = re.sub(r"[\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]", "", s)
+    s = s.replace("\u00a0", " ")
+
+    # Remove FUVEST / exam-scrape question delimiters ("#####") and soft line-break markers ("¬")
+    s = re.sub(r"\s*#{3,}\s*", " ", s)
+    s = re.sub(r"¬(?=\s|$)", "", s)
+    s = s.replace("¬", "")
+
+    # Strip duplicated leading question numbers/headers at start of statement ("{56}\n...", "QUESTÃO 04\n...", "05\n...", "11.\n...")
+    s = re.sub(r"^\s*\{\s*\d{1,3}\s*\}\s*\n+", "", s)
+    s = re.sub(r"^\s*(?:QUEST[ÃA]O|Quest[ãa]o|Q\.)\s*\d{1,3}\s*[-–.)]?\s*\n+", "", s)
+    s = re.sub(r"^\s*\d{1,3}\.?\s*\n+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ\"'“‘(])", "", s)
+
+    # Vector arrow sitting on its own line above a single letter (\uf072\nF -> F⃗)
+    s = re.sub(r"\uf072\s*\n\s*([A-Za-z])\b", r"\1⃗", s)
+    # Collapse Cambria Math overline sequences (തതത -> ̄) before translation
+    s = re.sub(r"\u0d24+", "\u0304", s)
+    # Option bullet glyphs at start of line (\uf061..\uf064 followed by space/text, not Greek sequence)
+    s = re.sub(r"(?m)^[\t ]*\uf061(?=\s*[A-Za-zÀ-ÿ])", "a) ", s)
+    s = re.sub(r"(?m)^[\t ]*\uf062(?=\s*[A-Za-zÀ-ÿ])", "b) ", s)
+    s = re.sub(r"(?m)^[\t ]*\uf063(?=\s*[A-Za-zÀ-ÿ])", "c) ", s)
+    s = re.sub(r"(?m)^[\t ]*\uf064(?=\s*[A-Za-zÀ-ÿ])", "d) ", s)
+    s = re.sub(r"(?m)^[\t ]*\uf065(?=\s*[A-Za-zÀ-ÿ])", "e) ", s)
+
+    # Translate Adobe Symbol PUA & Cambria Math shifted glyphs
+    s = s.translate(_PUA_TRANS)
+    # Collapse duplicate combining vector arrows / overlines (E⃗⃗ -> E⃗, MN̅̅̅ -> MN̅)
+    s = re.sub(r"\u20d7{2,}", "\u20d7", s)
+    s = re.sub(r"\u0305{2,}", "\u0305", s)
+    s = re.sub(r"\u0304{2,}", "\u0304", s)
+    # Strip any remaining unknown PUA / Supplementary PUA boxes
+    s = re.sub(r"[\ue000-\uf8ff\U000f0000-\U0010ffff]", "", s)
+
+    # Recover 16-bit truncated Mathematical Alphanumeric Symbols stored in Hangul range (U+D400..U+D7FF -> U+1D400..U+1D7FF)
+    s = re.sub(
+        r"[\ud400-\ud7ff]",
+        lambda m: unicodedata.normalize("NFKC", chr(ord(m.group(0)) + 0x10000)),
+        s,
+    )
+    # Normalize Mathematical Alphanumeric Symbols (𝑥, 𝑎, 𝐴, 𝑓, etc.) to standard ASCII so PDFs never show tofu boxes
+    s = re.sub(
+        r"[\U0001d400-\U0001d7ff]",
+        lambda m: unicodedata.normalize("NFKC", m.group(0)),
+        s,
+    )
+    # Strip remaining unmapped CID scrape leaks from non-Latin scripts & ZapfDingbats noise
+    s = re.sub(r"[\u06d6-\u0eff\u1200-\u137f\u260e\u2701-\u2727\u2729-\u274f\u2751-\u2757]", "", s)
+
+    # Recover common replacement characters (U+FFFD) in Brazilian math/exam contexts
+    if "\ufffd" in s:
+        s = re.sub(r"(∈|∉|⊂|⊃|⊆|⊇|:|→|⇒)\s*\ufffd", r"\1 ℝ", s)
+        s = re.sub(r"\ufffd(\s*(?:→|⇒|\+|\*|²|³|\^|\-))", r"ℝ\1", s)
+        s = re.sub(r"\b([A-Za-z])\s*:\s*\ufffd", r"\1 : ℝ", s)
+        s = s.replace("\ufffd", "")
+
+    # Combine decomposed Portuguese diacritics (ç -> ç, ã -> ã) and fix acute-as-apostrophe (d´água -> d'água)
+    s = unicodedata.normalize("NFC", s)
+    s = re.sub(r"(?<=[A-Za-zÀ-ÿ])´(?=[A-Za-zÀ-ÿ])", "'", s)
+
+    # Adapt degree circle (◦C -> °C, 30◦ -> 30°), em-dash bar (⎯ -> —), dot (∙ -> ·), [h] ellipsis
+    s = re.sub(r"◦(?=[CFK\b])", "°", s)
+    s = re.sub(r"(\d)\s*◦", r"\1°", s)
+    s = s.replace("⎯", "—").replace("∙", "·")
+    s = re.sub(r"\[h\]", "[...]", s)
+
+    # Normalize fragmented PDF tall math parentheses/brackets/braces into clean standard delimiters
+    s = re.sub(r"[⎛⎜⎝]+", "(", s)
+    s = re.sub(r"[⎞⎟⎠]+", ")", s)
+    s = re.sub(r"[⎡⎢⎣]+", "[", s)
+    s = re.sub(r"[⎤⎥⎦]+", "]", s)
+    s = re.sub(r"[⎧⎨⎩]+", "{", s)
+    s = s.replace("⎪", "|")
+    # Remove isolated redundant delimiter-only lines caused by tall multi-line PDF glyphs
+    s = re.sub(r"(?m)^[\t ]*[()\[\]{}|]{1,2}[\t ]*$", "", s)
+
+    # Clean broken whitespace & excessive blank lines
+    s = re.sub(r"[ \t]+\n", "\n", s)
+    s = re.sub(r"\n[ \t]+", "\n", s)
+    s = re.sub(r"[ \t]{2,}", " ", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
 
 def _decode_question_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
+    d["statement"] = sanitize_question_text(d.get("statement") or "")
     try:
-        d["options"] = json.loads(d.pop("options_json", "{}"))
+        raw_opts = json.loads(d.pop("options_json", "{}"))
+        if isinstance(raw_opts, dict):
+            d["options"] = {k: sanitize_question_text(v) for k, v in raw_opts.items()}
+        else:
+            d["options"] = {}
     except json.JSONDecodeError:
         d["options"] = {}
+    if d.get("bizu_solution"):
+        d["bizu_solution"] = sanitize_question_text(d["bizu_solution"])
+    if d.get("detailed_solution"):
+        d["detailed_solution"] = sanitize_question_text(d["detailed_solution"])
     return d
 
 
@@ -5848,8 +7872,8 @@ def list_questions(
         where.append("q.exam_category = ?")
         params.append(exam_category.strip().lower())
     if exam_name:
-        where.append("LOWER(q.exam_name) LIKE ?")
-        params.append(f"%{exam_name.strip().lower()}%")
+        where.append("LOWER(q.exam_name) = ?")
+        params.append(exam_name.strip().lower())
     if exam_edition:
         where.append("LOWER(q.exam_edition) LIKE ?")
         params.append(f"%{exam_edition.strip().lower()}%")
@@ -5863,17 +7887,38 @@ def list_questions(
         where.append("LOWER(q.topic) LIKE ?")
         params.append(f"%{topic.strip().lower()}%")
 
-    clean_topics = [t.strip().lower() for t in (topics or []) if t and t.strip()]
+    raw_topics = [t.strip() for t in (topics or []) if t and t.strip()]
+    paired_clauses: list[str] = []
+    paired_params: list[Any] = []
+    plain_topics: list[str] = []
+    for entry in raw_topics:
+        if "::" in entry:
+            t_part, s_part = [p.strip().lower() for p in entry.split("::", 1)]
+            if t_part and s_part:
+                paired_clauses.append("(LOWER(q.topic) = ? AND LOWER(q.subtopic) = ?)")
+                paired_params.extend([t_part, s_part])
+            elif t_part:
+                paired_clauses.append("(LOWER(q.topic) = ?)")
+                paired_params.append(t_part)
+        else:
+            plain_topics.append(entry.lower())
+
     clean_subtopics = [s.strip().lower() for s in (subtopics or []) if s and s.strip()]
-    if clean_topics and clean_subtopics:
-        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in clean_topics)
+    if paired_clauses:
+        for pt in plain_topics:
+            paired_clauses.append("(LOWER(q.topic) = ?)")
+            paired_params.append(pt)
+        where.append("(" + " OR ".join(paired_clauses) + ")")
+        params.extend(paired_params)
+    elif plain_topics and clean_subtopics:
+        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in plain_topics)
         s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
         where.append(f"(({t_conds}) AND ({s_conds}))")
-        params.extend(clean_topics + clean_subtopics)
-    elif clean_topics:
-        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in clean_topics)
+        params.extend(plain_topics + clean_subtopics)
+    elif plain_topics:
+        t_conds = " OR ".join("LOWER(q.topic) = ?" for _ in plain_topics)
         where.append(f"({t_conds})")
-        params.extend(clean_topics)
+        params.extend(plain_topics)
     elif clean_subtopics:
         s_conds = " OR ".join("LOWER(q.subtopic) = ?" for _ in clean_subtopics)
         where.append(f"({s_conds})")
@@ -6124,6 +8169,281 @@ def get_question_bank_facets(profile_id: int) -> dict[str, Any]:
     }
 
 
+def _sync_question_error_review(
+    conn: sqlite3.Connection,
+    profile_id: int,
+    question_id: int,
+    is_correct: int,
+    selected_option: str,
+) -> dict[str, Any] | None:
+    """
+    Automatic Ebbinghaus spaced-repetition engine for every missed question:
+    - Any wrong answer enters/resets at stage 0 ('horas' / today) so the student must redo it.
+    - Each correct redo advances along the Ebbinghaus graph:
+      horas (0d) -> 24h (+1d) -> 1_semana (+7d) -> 1_mes (+30d) -> concluida (Dominada!).
+    """
+    now_iso = utc_now()
+    today = datetime.now().date()
+    today_str = today.isoformat()
+    existing = conn.execute(
+        "SELECT * FROM question_error_reviews WHERE profile_id = ? AND question_id = ?",
+        (profile_id, question_id),
+    ).fetchone()
+
+    if not is_correct:
+        first_stage, _order, first_days, first_label = EBBINGHAUS_STAGES[0]
+        due_str = (today + timedelta(days=first_days)).isoformat()
+        if existing:
+            conn.execute(
+                """
+                UPDATE question_error_reviews
+                SET stage = ?, stage_index = 0, due_date = ?, status = 'pendente',
+                    error_count = error_count + 1, correct_streak = 0,
+                    last_selected_option = ?, last_error_at = ?, last_reviewed_at = ?
+                WHERE id = ?
+                """,
+                (first_stage, due_str, selected_option, now_iso, now_iso, existing["id"]),
+            )
+            err_cnt = int(existing["error_count"]) + 1
+        else:
+            conn.execute(
+                """
+                INSERT INTO question_error_reviews (
+                    profile_id, question_id, stage, stage_index, due_date, status,
+                    error_count, correct_streak, last_selected_option, last_error_at, created_at
+                ) VALUES (?, ?, ?, 0, ?, 'pendente', 1, 0, ?, ?, ?)
+                """,
+                (profile_id, question_id, first_stage, due_str, selected_option, now_iso, now_iso),
+            )
+            err_cnt = 1
+        return {
+            "action": "scheduled",
+            "stage": first_stage,
+            "stage_index": 0,
+            "stage_label": first_label,
+            "due_date": due_str,
+            "status": "pendente",
+            "error_count": err_cnt,
+            "message": f"Erro salvo na Revisão Espaçada ({first_label}) — refaça esta questão na aba Revisão para avançar na Curva de Ebbinghaus.",
+        }
+
+    # Correct answer: advance if this question was scheduled in spaced error review!
+    if existing and existing["status"] == "pendente":
+        cur_idx = int(existing["stage_index"] or 0)
+        next_idx = cur_idx + 1
+        new_streak = int(existing["correct_streak"] or 0) + 1
+        if next_idx < len(EBBINGHAUS_STAGES):
+            next_stage, _order, next_days, next_label = EBBINGHAUS_STAGES[next_idx]
+            next_due = (today + timedelta(days=next_days)).isoformat()
+            conn.execute(
+                """
+                UPDATE question_error_reviews
+                SET stage = ?, stage_index = ?, due_date = ?, status = 'pendente',
+                    correct_streak = ?, last_selected_option = ?, last_reviewed_at = ?
+                WHERE id = ?
+                """,
+                (next_stage, next_idx, next_due, new_streak, selected_option, now_iso, existing["id"]),
+            )
+            return {
+                "action": "advanced",
+                "stage": next_stage,
+                "stage_index": next_idx,
+                "stage_label": next_label,
+                "due_date": next_due,
+                "status": "pendente",
+                "correct_streak": new_streak,
+                "message": f"Acertou na revisão! Avançou na Curva de Ebbinghaus → próximo marco: {next_label} ({next_due}).",
+            }
+        else:
+            conn.execute(
+                """
+                UPDATE question_error_reviews
+                SET stage = '1_mes', stage_index = 4, due_date = ?, status = 'concluida',
+                    correct_streak = ?, last_selected_option = ?, last_reviewed_at = ?
+                WHERE id = ?
+                """,
+                (today_str, new_streak, selected_option, now_iso, existing["id"]),
+            )
+            return {
+                "action": "mastered",
+                "stage": "concluida",
+                "stage_index": 4,
+                "stage_label": "Dominada",
+                "due_date": today_str,
+                "status": "concluida",
+                "correct_streak": new_streak,
+                "message": "Questão dominada em todos os 4 marcos da Curva de Ebbinghaus (Horas → 24h → 1 Sem → 1 Mês)!",
+            }
+    return None
+
+
+def rate_question_error_review(
+    profile_id: int,
+    question_id: int,
+    rating: str,
+) -> dict[str, Any]:
+    """
+    Anki-style spaced-repetition scheduling for missed questions in 'Banco de questões - erros':
+    - 'errei'   -> resets to 'horas' (today, 0d)
+    - 'dificil' -> schedules '24h' (+1d)
+    - 'medio'   -> schedules '1_semana' (+7d)
+    - 'facil'   -> schedules '1_mes' (+30d), or marks 'concluida' (Dominada) if already at '1_mes'
+    """
+    r = (rating or "medio").strip().lower()
+    if r not in ("errei", "dificil", "medio", "facil"):
+        r = "medio"
+
+    now_iso = utc_now()
+    today = datetime.now().date()
+    today_str = today.isoformat()
+
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT * FROM question_error_reviews WHERE profile_id = ? AND question_id = ?",
+            (profile_id, question_id),
+        ).fetchone()
+        if not existing:
+            conn.execute(
+                """
+                INSERT INTO question_error_reviews (
+                    profile_id, question_id, stage, stage_index, due_date, status,
+                    error_count, correct_streak, last_selected_option, last_error_at, created_at
+                ) VALUES (?, ?, 'horas', 0, ?, 'pendente', 1, 0, '', ?, ?)
+                """,
+                (profile_id, question_id, today_str, now_iso, now_iso),
+            )
+            existing = conn.execute(
+                "SELECT * FROM question_error_reviews WHERE profile_id = ? AND question_id = ?",
+                (profile_id, question_id),
+            ).fetchone()
+
+        cur_idx = int(existing["stage_index"] or 0)
+        cur_streak = int(existing["correct_streak"] or 0)
+
+        if r == "errei":
+            stage, s_idx, days, label, status = "horas", 0, 0, "Horas depois (Refazer Hoje)", "pendente"
+            new_streak = 0
+        elif r == "dificil":
+            stage, s_idx, days, label, status = "24h", 1, 1, "24 horas", "pendente"
+            new_streak = cur_streak + 1
+        elif r == "medio":
+            stage, s_idx, days, label, status = "1_semana", 2, 7, "1 semana", "pendente"
+            new_streak = cur_streak + 1
+        else:  # 'facil'
+            if cur_idx >= 3:
+                stage, s_idx, days, label, status = "1_mes", 4, 0, "Dominada", "concluida"
+            else:
+                stage, s_idx, days, label, status = "1_mes", 3, 30, "1 mês", "pendente"
+            new_streak = cur_streak + 1
+
+        due_str = (today + timedelta(days=days)).isoformat()
+        conn.execute(
+            """
+            UPDATE question_error_reviews
+            SET stage = ?, stage_index = ?, due_date = ?, status = ?,
+                correct_streak = ?, last_reviewed_at = ?
+            WHERE id = ?
+            """,
+            (stage, s_idx, due_str, status, new_streak, now_iso, existing["id"]),
+        )
+        updated = conn.execute("SELECT * FROM question_error_reviews WHERE id = ?", (existing["id"],)).fetchone()
+
+    if r != "errei":
+        try:
+            award_xp(profile_id, "question_error_review", 12, f"Revisão de erro ({label})")
+        except Exception:
+            pass
+
+    return {
+        "review": dict(updated),
+        "rating": r,
+        "stage": stage,
+        "stage_index": s_idx,
+        "stage_label": label,
+        "due_date": due_str,
+        "status": status,
+        "message": (
+            "Questão dominada na revisão espaçada!"
+            if status == "concluida"
+            else f"Agendada para revisão: {label} ({due_str})."
+        ),
+    }
+
+
+def list_question_error_reviews(
+    profile_id: int,
+    status: str | None = None,
+    stage: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Lists all missed questions tracked in Ebbinghaus spaced repetition.
+    Automatically backfills any historical missed questions from `question_attempts`
+    that were recorded before this table existed.
+    """
+    today_str = datetime.now().date().isoformat()
+    now_iso = utc_now()
+    with get_conn() as conn:
+        # Backfill historical unresolved wrong answers (latest attempt is_correct = 0)
+        missing = conn.execute(
+            """
+            SELECT qa.question_id, qa.selected_option, qa.created_at
+            FROM question_attempts qa
+            INNER JOIN (
+                SELECT question_id, MAX(id) AS max_id
+                FROM question_attempts
+                WHERE profile_id = ?
+                GROUP BY question_id
+            ) latest ON latest.max_id = qa.id
+            LEFT JOIN question_error_reviews qer
+                   ON qer.profile_id = qa.profile_id AND qer.question_id = qa.question_id
+            WHERE qa.profile_id = ? AND qa.is_correct = 0 AND qer.id IS NULL
+            """,
+            (profile_id, profile_id),
+        ).fetchall()
+        for m in missing:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO question_error_reviews (
+                    profile_id, question_id, stage, stage_index, due_date, status,
+                    error_count, correct_streak, last_selected_option, last_error_at, created_at
+                ) VALUES (?, ?, 'horas', 0, ?, 'pendente', 1, 0, ?, ?, ?)
+                """,
+                (profile_id, m["question_id"], today_str, m["selected_option"] or "", m["created_at"] or now_iso, now_iso),
+            )
+
+        query = """
+            SELECT qer.id AS review_id, qer.stage, qer.stage_index, qer.due_date, qer.status,
+                   qer.error_count, qer.correct_streak, qer.last_selected_option,
+                   qer.last_error_at, qer.last_reviewed_at,
+                   q.*
+            FROM question_error_reviews qer
+            JOIN questions q ON q.id = qer.question_id
+            WHERE qer.profile_id = ?
+        """
+        params: list[Any] = [profile_id]
+        if status:
+            query += " AND qer.status = ?"
+            params.append(status)
+        if stage:
+            query += " AND qer.stage = ?"
+            params.append(stage)
+        query += " ORDER BY CASE WHEN qer.status = 'pendente' THEN 0 ELSE 1 END, qer.due_date ASC, qer.stage_index ASC, qer.error_count DESC"
+        rows = conn.execute(query, params).fetchall()
+
+    stage_labels = {s: lbl for s, _o, _d, lbl in EBBINGHAUS_STAGES}
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = _decode_question_row(r)
+        d["question_id"] = int(d["id"])
+        d["review_id"] = int(d["review_id"])
+        d["stage_label"] = "Dominada" if d["status"] == "concluida" else stage_labels.get(d["stage"], d["stage"])
+        d["is_overdue"] = d["status"] == "pendente" and d["due_date"] < today_str
+        d["is_due_today"] = d["status"] == "pendente" and d["due_date"] == today_str
+        d["is_due"] = d["status"] == "pendente" and d["due_date"] <= today_str
+        out.append(d)
+    return out
+
+
 def record_question_attempt(
     profile_id: int,
     question_id: int,
@@ -6150,6 +8470,8 @@ def record_question_attempt(
         )
         attempt_id = int(cur.lastrowid)
 
+        spaced_review = _sync_question_error_review(conn, profile_id, question_id, is_correct, sel)
+
         # Differentiated XP: correct pays higher by difficulty, wrong still gives effort XP!
         diff = str(q.get("difficulty") or "facil").lower()
         xp_map_correct = {"facil": 20, "medio": 30, "dificil": 40}
@@ -6170,6 +8492,7 @@ def record_question_attempt(
         "bizu_solution": q["bizu_solution"],
         "detailed_solution": q["detailed_solution"],
         "in_error_notebook": bool(in_err),
+        "spaced_review": spaced_review,
         "xp_gained": xp_gain,
         "xp_summary": get_xp_summary(profile_id),
     }
@@ -6662,4 +8985,861 @@ def delete_app_feedback(feedback_id: int) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM app_feedback WHERE id = ?", (feedback_id,))
         return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Concurseiros: Profile Editais & Role-Filtered Subjects
+# ---------------------------------------------------------------------------
+
+
+def _decode_edital_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    for src, dst in (
+        ("basic_subjects_json", "basic_subjects"),
+        ("roles_json", "roles"),
+        ("selected_subjects_json", "selected_subjects"),
+    ):
+        try:
+            d[dst] = json.loads(d.pop(src, "[]") or "[]")
+        except (json.JSONDecodeError, TypeError):
+            d[dst] = []
+    d["is_active"] = bool(d.get("is_active"))
+    return d
+
+
+def save_profile_edital(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    roles = data.get("roles") or []
+    first_role = roles[0] if roles else {}
+    sel_role = str(data.get("selected_role") or first_role.get("name") or "").strip()
+    sel_subjs = data.get("selected_subjects") or first_role.get("subjects") or []
+    with get_conn() as conn:
+        conn.execute("UPDATE profile_editais SET is_active = 0 WHERE profile_id = ?", (profile_id,))
+        cur = conn.execute(
+            """
+            INSERT INTO profile_editais (
+                profile_id, title, organ, banca, source_name,
+                basic_subjects_json, roles_json, selected_role,
+                selected_subjects_json, is_active, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (
+                profile_id,
+                str(data.get("title") or "Edital de Concurso").strip()[:160],
+                str(data.get("organ") or "").strip()[:140],
+                str(data.get("banca") or "").strip()[:80],
+                str(data.get("source_name") or "").strip()[:140],
+                json.dumps(data.get("basic_subjects") or [], ensure_ascii=False),
+                json.dumps(roles, ensure_ascii=False),
+                sel_role[:140],
+                json.dumps(sel_subjs, ensure_ascii=False),
+                utc_now(),
+            ),
+        )
+        row = conn.execute("SELECT * FROM profile_editais WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _decode_edital_row(row)
+
+
+def list_profile_editais(profile_id: int) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM profile_editais WHERE profile_id = ? ORDER BY is_active DESC, id DESC",
+            (profile_id,),
+        ).fetchall()
+    return [_decode_edital_row(r) for r in rows]
+
+
+def get_active_edital(profile_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM profile_editais WHERE profile_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+    return _decode_edital_row(row) if row else None
+
+
+def select_edital_role(
+    profile_id: int,
+    edital_id: int,
+    role_name: str,
+    custom_subjects: list[str] | None = None,
+) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM profile_editais WHERE id = ? AND profile_id = ?",
+            (edital_id, profile_id),
+        ).fetchone()
+        if not row:
+            return None
+        ed = _decode_edital_row(row)
+        chosen_role = role_name.strip()
+        subjects: list[str] = []
+        if custom_subjects is not None and len(custom_subjects) > 0:
+            subjects = list(dict.fromkeys(str(s).strip() for s in custom_subjects if str(s).strip()))
+        else:
+            for r in ed.get("roles") or []:
+                if r.get("name") == chosen_role:
+                    subjects = list(r.get("subjects") or [])
+                    break
+            if not subjects:
+                subjects = list(ed.get("selected_subjects") or [])
+
+        conn.execute("UPDATE profile_editais SET is_active = 0 WHERE profile_id = ?", (profile_id,))
+        conn.execute(
+            """
+            UPDATE profile_editais
+            SET selected_role = ?, selected_subjects_json = ?, is_active = 1
+            WHERE id = ? AND profile_id = ?
+            """,
+            (chosen_role[:140], json.dumps(subjects, ensure_ascii=False), edital_id, profile_id),
+        )
+        updated_row = conn.execute("SELECT * FROM profile_editais WHERE id = ?", (edital_id,)).fetchone()
+    return _decode_edital_row(updated_row)
+
+
+def delete_profile_edital(profile_id: int, edital_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM profile_editais WHERE id = ? AND profile_id = ?",
+            (edital_id, profile_id),
+        )
+        return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Lesson Post-Class Gaps Comment
+# ---------------------------------------------------------------------------
+
+
+def save_lesson_post_gaps(profile_id: int, lesson_id: int, gaps_text: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE lessons SET post_lesson_gaps = ? WHERE id = ? AND profile_id = ?",
+            (str(gaps_text or "").strip(), lesson_id, profile_id),
+        )
+    return get_lesson(profile_id, lesson_id)
+
+
+# ---------------------------------------------------------------------------
+# Study Cycles (1h Blocks) + Routine Phase Persistence
+# ---------------------------------------------------------------------------
+
+
+def _decode_cycle(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["config"] = json.loads(d.pop("config_json", "{}") or "{}")
+    except json.JSONDecodeError:
+        d["config"] = {}
+    d["enable_post_date_review"] = bool(d.get("enable_post_date_review", 1))
+    subj_rows = conn.execute(
+        """
+        SELECT s.*, a.name AS course_name, a.color AS course_color
+        FROM study_cycle_subjects s
+        LEFT JOIN areas a ON a.id = s.course_id
+        WHERE s.cycle_id = ?
+        ORDER BY s.is_mastered_deferred ASC, s.order_index ASC, s.id ASC
+        """,
+        (d["id"],),
+    ).fetchall()
+    subjects: list[dict[str, Any]] = []
+    active_total = 0
+    active_done = 0
+    for sr in subj_rows:
+        sd = dict(sr)
+        sd["is_mastered_deferred"] = bool(sd.get("is_mastered_deferred"))
+        sd["is_prioritized"] = bool(sd.get("is_prioritized"))
+        st = max(0, int(sd.get("sessions_total") or 0))
+        sc = max(0, min(st, int(sd.get("sessions_completed") or 0)))
+        sd["sessions_total"] = st
+        sd["sessions_completed"] = sc
+        sd["progress_percent"] = round((sc / st) * 100) if st > 0 else 0
+        if not sd["is_mastered_deferred"] or d.get("phase") == "review":
+            active_total += st
+            active_done += sc
+        subjects.append(sd)
+    d["subjects"] = subjects
+    d["total_sessions"] = active_total
+    d["completed_sessions"] = active_done
+    d["progress_percent"] = round((active_done / active_total) * 100) if active_total > 0 else 0
+    return d
+
+
+def get_active_study_cycle(profile_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM study_cycles WHERE profile_id = ? ORDER BY id DESC LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+        if not row:
+            return None
+        return _decode_cycle(conn, row)
+
+
+def save_study_cycle(
+    profile_id: int,
+    cycle_meta: dict[str, Any],
+    subjects: list[dict[str, Any]],
+) -> dict[str, Any]:
+    now_iso = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id, round_number FROM study_cycles WHERE profile_id = ? ORDER BY id DESC LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+        if existing:
+            cycle_id = int(existing["id"])
+            round_num = int(cycle_meta.get("round_number") or existing["round_number"] or 1)
+            conn.execute(
+                """
+                UPDATE study_cycles
+                SET mode = ?, phase = ?, weekly_hours = ?, block_minutes = ?,
+                    content_end_date = ?, exam_date = ?, enable_post_date_review = ?,
+                    review_weekly_hours = ?, round_number = ?, config_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    str(cycle_meta.get("mode") or "ciclo"),
+                    str(cycle_meta.get("phase") or "annual"),
+                    float(cycle_meta.get("weekly_hours") or 20.0),
+                    int(cycle_meta.get("block_minutes") or 60),
+                    str(cycle_meta.get("content_end_date") or ""),
+                    str(cycle_meta.get("exam_date") or ""),
+                    1 if cycle_meta.get("enable_post_date_review", True) else 0,
+                    float(cycle_meta.get("review_weekly_hours") or 28.0),
+                    round_num,
+                    json.dumps(cycle_meta.get("config") or {}, ensure_ascii=False),
+                    now_iso,
+                    cycle_id,
+                ),
+            )
+            conn.execute("DELETE FROM study_cycle_subjects WHERE cycle_id = ?", (cycle_id,))
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO study_cycles (
+                    profile_id, mode, phase, weekly_hours, block_minutes,
+                    content_end_date, exam_date, enable_post_date_review,
+                    review_weekly_hours, round_number, config_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile_id,
+                    str(cycle_meta.get("mode") or "ciclo"),
+                    str(cycle_meta.get("phase") or "annual"),
+                    float(cycle_meta.get("weekly_hours") or 20.0),
+                    int(cycle_meta.get("block_minutes") or 60),
+                    str(cycle_meta.get("content_end_date") or ""),
+                    str(cycle_meta.get("exam_date") or ""),
+                    1 if cycle_meta.get("enable_post_date_review", True) else 0,
+                    float(cycle_meta.get("review_weekly_hours") or 28.0),
+                    int(cycle_meta.get("round_number") or 1),
+                    json.dumps(cycle_meta.get("config") or {}, ensure_ascii=False),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            cycle_id = int(cur.lastrowid)
+
+        for idx, s in enumerate(subjects):
+            conn.execute(
+                """
+                INSERT INTO study_cycle_subjects (
+                    cycle_id, profile_id, subject_name, course_id, weight, difficulty,
+                    course_hours, sessions_total, sessions_completed,
+                    is_mastered_deferred, is_prioritized, order_index
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cycle_id,
+                    profile_id,
+                    str(s.get("subject_name") or "Matéria").strip()[:120],
+                    int(s["course_id"]) if s.get("course_id") else None,
+                    max(1, min(5, int(s.get("weight") or 3))),
+                    max(1, min(5, int(s.get("difficulty") or 3))),
+                    round(float(s.get("course_hours") or 0.0), 1),
+                    max(0, int(s.get("sessions_total") or 0)),
+                    max(0, int(s.get("sessions_completed") or 0)),
+                    1 if s.get("is_mastered_deferred") else 0,
+                    1 if s.get("is_prioritized") else 0,
+                    idx,
+                ),
+            )
+        row = conn.execute("SELECT * FROM study_cycles WHERE id = ?", (cycle_id,)).fetchone()
+        return _decode_cycle(conn, row)
+
+
+def toggle_cycle_subject_session(
+    profile_id: int,
+    subject_id: int,
+    session_index: int | None = None,
+) -> dict[str, Any] | None:
+    now_iso = utc_now()
+    with get_conn() as conn:
+        sr = conn.execute(
+            "SELECT * FROM study_cycle_subjects WHERE id = ? AND profile_id = ?",
+            (subject_id, profile_id),
+        ).fetchone()
+        if not sr:
+            return None
+        total = max(0, int(sr["sessions_total"] or 0))
+        cur_done = max(0, int(sr["sessions_completed"] or 0))
+        if session_index is None:
+            new_done = min(total, cur_done + 1)
+        else:
+            idx1 = max(1, min(total, int(session_index) + 1))
+            # Clicking the last filled block unchecks it; clicking any other sets completed count to idx1
+            new_done = idx1 - 1 if idx1 == cur_done else idx1
+        conn.execute(
+            "UPDATE study_cycle_subjects SET sessions_completed = ? WHERE id = ?",
+            (new_done, subject_id),
+        )
+        conn.execute(
+            "UPDATE study_cycles SET updated_at = ? WHERE id = ?",
+            (now_iso, sr["cycle_id"]),
+        )
+        row = conn.execute("SELECT * FROM study_cycles WHERE id = ?", (sr["cycle_id"],)).fetchone()
+        res = _decode_cycle(conn, row)
+    if new_done > cur_done:
+        try:
+            award_xp(profile_id, "cycle_session", 15, f"Bloco de 1h concluído ({sr['subject_name']})")
+        except Exception:
+            pass
+    return res
+
+
+def advance_study_cycle_round(profile_id: int) -> dict[str, Any] | None:
+    now_iso = utc_now()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM study_cycles WHERE profile_id = ? ORDER BY id DESC LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+        if not row:
+            return None
+        cycle_id = int(row["id"])
+        next_round = int(row["round_number"] or 1) + 1
+        conn.execute(
+            "UPDATE study_cycles SET round_number = ?, updated_at = ? WHERE id = ?",
+            (next_round, now_iso, cycle_id),
+        )
+        conn.execute(
+            "UPDATE study_cycle_subjects SET sessions_completed = 0 WHERE cycle_id = ?",
+            (cycle_id,),
+        )
+        updated = conn.execute("SELECT * FROM study_cycles WHERE id = ?", (cycle_id,)).fetchone()
+        res = _decode_cycle(conn, updated)
+    try:
+        award_xp(profile_id, "cycle_round", 60, f"Volta #{next_round - 1} do Ciclo de Estudos concluída")
+    except Exception:
+        pass
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Methods: Feynman Notes & Pomodoro Sessions
+# ---------------------------------------------------------------------------
+
+
+def list_feynman_notes(profile_id: int, lesson_id: int | None = None) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        if lesson_id is not None:
+            rows = conn.execute(
+                "SELECT * FROM feynman_notes WHERE profile_id = ? AND lesson_id = ? ORDER BY updated_at DESC, id DESC",
+                (profile_id, lesson_id),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM feynman_notes WHERE profile_id = ? ORDER BY updated_at DESC, id DESC LIMIT 60",
+                (profile_id,),
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def save_feynman_note(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    now_iso = utc_now()
+    note_id = data.get("id")
+    with get_conn() as conn:
+        if note_id:
+            conn.execute(
+                """
+                UPDATE feynman_notes
+                SET concept_title = ?, subject = ?, simple_explanation = ?,
+                    gaps_text = ?, analogy_text = ?, flashcards_generated = ?, updated_at = ?
+                WHERE id = ? AND profile_id = ?
+                """,
+                (
+                    str(data.get("concept_title") or "Conceito").strip()[:180],
+                    str(data.get("subject") or "").strip()[:100],
+                    str(data.get("simple_explanation") or "").strip(),
+                    str(data.get("gaps_text") or "").strip(),
+                    str(data.get("analogy_text") or "").strip(),
+                    int(data.get("flashcards_generated") or 0),
+                    now_iso,
+                    int(note_id),
+                    profile_id,
+                ),
+            )
+            nid = int(note_id)
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO feynman_notes (
+                    profile_id, lesson_id, question_id, concept_title, subject,
+                    simple_explanation, gaps_text, analogy_text, flashcards_generated,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile_id,
+                    int(data["lesson_id"]) if data.get("lesson_id") else None,
+                    int(data["question_id"]) if data.get("question_id") else None,
+                    str(data.get("concept_title") or "Conceito").strip()[:180],
+                    str(data.get("subject") or "").strip()[:100],
+                    str(data.get("simple_explanation") or "").strip(),
+                    str(data.get("gaps_text") or "").strip(),
+                    str(data.get("analogy_text") or "").strip(),
+                    int(data.get("flashcards_generated") or 0),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            nid = int(cur.lastrowid)
+        row = conn.execute("SELECT * FROM feynman_notes WHERE id = ?", (nid,)).fetchone()
+    if not note_id:
+        try:
+            award_xp(profile_id, "feynman_note", 20, f"Técnica Feynman: {str(data.get('concept_title') or '')[:45]}")
+        except Exception:
+            pass
+    return dict(row)
+
+
+def delete_feynman_note(profile_id: int, note_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM feynman_notes WHERE id = ? AND profile_id = ?",
+            (note_id, profile_id),
+        )
+        return cur.rowcount > 0
+
+
+def record_pomodoro_session(
+    profile_id: int,
+    focus_minutes: int = 25,
+    context_kind: str = "methods",
+    context_title: str = "",
+) -> dict[str, Any]:
+    now_iso = utc_now()
+    mins = max(1, min(180, int(focus_minutes or 25)))
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO pomodoro_sessions (profile_id, context_kind, context_title, focus_minutes, completed_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (profile_id, str(context_kind or "methods")[:40], str(context_title or "")[:160], mins, now_iso),
+        )
+        sid = int(cur.lastrowid)
+        row = conn.execute("SELECT * FROM pomodoro_sessions WHERE id = ?", (sid,)).fetchone()
+    try:
+        award_xp(profile_id, "pomodoro", 15, f"Pomodoro concluído ({mins} min)")
+    except Exception:
+        pass
+    return dict(row)
+
+
+def get_pomodoro_summary(profile_id: int) -> dict[str, Any]:
+    today_prefix = utc_now()[:10]
+    with get_conn() as conn:
+        today_rows = conn.execute(
+            "SELECT focus_minutes FROM pomodoro_sessions WHERE profile_id = ? AND completed_at LIKE ?",
+            (profile_id, f"{today_prefix}%"),
+        ).fetchall()
+        total_row = conn.execute(
+            "SELECT COUNT(*) AS cnt, COALESCE(SUM(focus_minutes), 0) AS mins FROM pomodoro_sessions WHERE profile_id = ?",
+            (profile_id,),
+        ).fetchone()
+        recent = conn.execute(
+            "SELECT * FROM pomodoro_sessions WHERE profile_id = ? ORDER BY id DESC LIMIT 12",
+            (profile_id,),
+        ).fetchall()
+    return {
+        "today_count": len(today_rows),
+        "today_minutes": sum(int(r["focus_minutes"] or 0) for r in today_rows),
+        "total_count": int(total_row["cnt"] or 0),
+        "total_minutes": int(total_row["mins"] or 0),
+        "recent": [dict(r) for r in recent],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Library Books (PDF & EPUB) with Progress & Series/Chapter Grouping
+# ---------------------------------------------------------------------------
+
+
+def _normalize_library_section(raw: str | None) -> str:
+    val = str(raw or "").strip().lower()
+    if val in ("estudos", "apostilas", "leitura"):
+        return val
+    return "estudos"
+
+
+def create_or_update_library_book(profile_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    now_iso = utc_now()
+    tg_chat = str(data.get("telegram_chat_id") or "").strip()
+    tg_msg = int(data["telegram_message_id"]) if data.get("telegram_message_id") is not None else None
+    local_path = str(data.get("local_path") or "").strip()
+    catalog_id = str(data.get("catalog_id") or "").strip()[:64]
+    remote_url = str(data.get("remote_url") or "").strip()[:1000]
+    cover_url = str(data.get("cover_url") or "").strip()[:1000]
+    release_tag = str(data.get("release_tag") or "").strip()[:80]
+    is_shared = 1 if (data.get("is_shared") or remote_url) else 0
+    total_pages = max(1, int(data.get("total_pages") or 1))
+    current_page = max(1, min(total_pages, int(data.get("current_page") or 1)))
+    progress_pct = round(float(data.get("progress_percent") or ((current_page / total_pages) * 100.0 if current_page > 1 else 0.0)), 1)
+    sec_clean = _normalize_library_section(data.get("section"))
+
+    with get_conn() as conn:
+        existing = None
+        if catalog_id:
+            existing = conn.execute(
+                "SELECT * FROM library_books WHERE profile_id = ? AND catalog_id = ?",
+                (profile_id, catalog_id),
+            ).fetchone()
+        if not existing and tg_chat and tg_msg is not None:
+            existing = conn.execute(
+                "SELECT * FROM library_books WHERE profile_id = ? AND telegram_chat_id = ? AND telegram_message_id = ?",
+                (profile_id, tg_chat, tg_msg),
+            ).fetchone()
+        if not existing and local_path:
+            existing = conn.execute(
+                "SELECT * FROM library_books WHERE profile_id = ? AND local_path = ?",
+                (profile_id, local_path),
+            ).fetchone()
+
+        if existing:
+            bid = int(existing["id"])
+            eff_local = local_path or str(existing["local_path"] or "")
+            eff_cat_id = catalog_id or str(existing["catalog_id"] or "")
+            eff_remote = remote_url or str(existing["remote_url"] or "")
+            eff_cover_url = cover_url or str(existing["cover_url"] or "")
+            eff_rel_tag = release_tag or str(existing["release_tag"] or "")
+            eff_shared = 1 if (is_shared or int(existing["is_shared"] or 0) or eff_remote) else 0
+            eff_size = int(data.get("file_size") or 0) or int(existing["file_size"] or 0)
+            eff_pages = total_pages if int(data.get("total_pages") or 0) > 0 else max(1, int(existing["total_pages"] or 1))
+            conn.execute(
+                """
+                UPDATE library_books
+                SET title = ?, author = ?, section = ?, category = ?,
+                    series_name = ?, chapter_number = ?, chapter_label = ?,
+                    file_format = ?, local_path = ?, file_size = ?, total_pages = ?,
+                    catalog_id = ?, remote_url = ?, cover_url = ?, release_tag = ?, is_shared = ?
+                WHERE id = ?
+                """,
+                (
+                    str(data.get("title") or existing["title"] or "Livro").strip()[:220],
+                    str(data.get("author") or existing["author"] or "Autor desconhecido").strip()[:160],
+                    sec_clean,
+                    str(data.get("category") or existing["category"] or "Geral").strip()[:80],
+                    str(data.get("series_name") or "").strip()[:180],
+                    float(data.get("chapter_number") or 0),
+                    str(data.get("chapter_label") or "").strip()[:60],
+                    "epub" if str(data.get("file_format") or existing["file_format"] or "").lower() == "epub" else "pdf",
+                    eff_local,
+                    eff_size,
+                    eff_pages,
+                    eff_cat_id,
+                    eff_remote,
+                    eff_cover_url,
+                    eff_rel_tag,
+                    eff_shared,
+                    bid,
+                ),
+            )
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO library_books (
+                    profile_id, title, author, section, category,
+                    series_name, chapter_number, chapter_label,
+                    file_format, source_type, local_path,
+                    telegram_chat_id, telegram_message_id, telegram_topic_id,
+                    file_size, total_pages, current_page, current_chapter,
+                    progress_percent, last_read_at, created_at,
+                    catalog_id, remote_url, cover_url, release_tag, is_shared
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile_id,
+                    str(data.get("title") or "Livro").strip()[:220],
+                    str(data.get("author") or "Autor desconhecido").strip()[:160],
+                    sec_clean,
+                    str(data.get("category") or "Geral").strip()[:80],
+                    str(data.get("series_name") or "").strip()[:180],
+                    float(data.get("chapter_number") or 0),
+                    str(data.get("chapter_label") or "").strip()[:60],
+                    "epub" if str(data.get("file_format") or "").lower() == "epub" else "pdf",
+                    str(data.get("source_type") or ("acervo" if is_shared else "local")).strip()[:30],
+                    local_path,
+                    tg_chat,
+                    tg_msg,
+                    int(data["telegram_topic_id"]) if data.get("telegram_topic_id") is not None else None,
+                    int(data.get("file_size") or 0),
+                    total_pages,
+                    current_page,
+                    int(data.get("current_chapter") or 0),
+                    progress_pct,
+                    None,
+                    now_iso,
+                    catalog_id,
+                    remote_url,
+                    cover_url,
+                    release_tag,
+                    is_shared,
+                ),
+            )
+            bid = int(cur.lastrowid)
+        row = conn.execute("SELECT * FROM library_books WHERE id = ?", (bid,)).fetchone()
+    return dict(row)
+
+
+def get_library_book(profile_id: int, book_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM library_books WHERE id = ? AND profile_id = ?",
+            (book_id, profile_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_library_books(
+    profile_id: int,
+    section: str | None = None,
+    category: str | None = None,
+    author: str | None = None,
+    search: str | None = None,
+    file_format: str | None = None,
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        all_rows = conn.execute(
+            """
+            SELECT * FROM library_books
+            WHERE profile_id = ?
+            ORDER BY
+                CASE WHEN series_name != '' THEN lower(series_name) ELSE lower(title) END ASC,
+                chapter_number ASC,
+                id ASC
+            """,
+            (profile_id,),
+        ).fetchall()
+
+    all_books = []
+    for r in all_rows:
+        item = dict(r)
+        lp = str(item.get("local_path") or "").strip()
+        item["is_cached_locally"] = bool(lp and Path(lp).exists())
+        item["is_shared"] = bool(int(item.get("is_shared") or 0) or str(item.get("remote_url") or "").strip())
+        all_books.append(item)
+    authors_set = sorted({b["author"] for b in all_books if b.get("author") and b["author"] != "Autor desconhecido"})
+    cats_estudos = sorted({b["category"] for b in all_books if b.get("section") == "estudos" and b.get("category")})
+    cats_apostilas = sorted({b["category"] for b in all_books if b.get("section") == "apostilas" and b.get("category")})
+    cats_leitura = sorted({b["category"] for b in all_books if b.get("section") == "leitura" and b.get("category")})
+
+    q_norm = _normalize_text(search or "")
+    author_norm = _normalize_text(author or "")
+    cat_norm = _normalize_text(category or "")
+    sec_norm = (section or "").strip().lower()
+    fmt_norm = (file_format or "").strip().lower()
+
+    filtered: list[dict[str, Any]] = []
+    for b in all_books:
+        if sec_norm in ("estudos", "apostilas", "leitura") and b.get("section") != sec_norm:
+            continue
+        if cat_norm and _normalize_text(b.get("category") or "") != cat_norm:
+            continue
+        if fmt_norm in ("pdf", "epub") and b.get("file_format") != fmt_norm:
+            continue
+        if author_norm and author_norm not in _normalize_text(b.get("author") or ""):
+            continue
+        if q_norm:
+            hay = _normalize_text(
+                f"{b.get('title', '')} {b.get('author', '')} {b.get('series_name', '')} {b.get('category', '')} {b.get('chapter_label', '')}"
+            )
+            if q_norm not in hay:
+                continue
+        filtered.append(b)
+
+    return {
+        "total": len(all_books),
+        "filtered_count": len(filtered),
+        "estudos_count": sum(1 for b in all_books if b.get("section") == "estudos"),
+        "apostilas_count": sum(1 for b in all_books if b.get("section") == "apostilas"),
+        "leitura_count": sum(1 for b in all_books if b.get("section") == "leitura"),
+        "authors": authors_set,
+        "categories_estudos": cats_estudos,
+        "categories_apostilas": cats_apostilas,
+        "categories_leitura": cats_leitura,
+        "books": filtered,
+    }
+
+
+def update_library_book_progress(
+    profile_id: int,
+    book_id: int,
+    current_page: int | None = None,
+    total_pages: int | None = None,
+    current_chapter: int | None = None,
+    progress_percent: float | None = None,
+    title: str | None = None,
+    author: str | None = None,
+    section: str | None = None,
+    category: str | None = None,
+    series_name: str | None = None,
+) -> dict[str, Any] | None:
+    now_iso = utc_now()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM library_books WHERE id = ? AND profile_id = ?",
+            (book_id, profile_id),
+        ).fetchone()
+        if not row:
+            return None
+        cur_tot = max(1, int(total_pages if total_pages is not None else row["total_pages"] or 1))
+        cur_pg = max(1, min(cur_tot, int(current_page if current_page is not None else row["current_page"] or 1)))
+        cur_ch = max(0, int(current_chapter if current_chapter is not None else row["current_chapter"] or 0))
+        if progress_percent is not None:
+            pct = max(0.0, min(100.0, round(float(progress_percent), 1)))
+        else:
+            pct = round((cur_pg / cur_tot) * 100.0, 1) if cur_tot > 0 else 0.0
+
+        conn.execute(
+            """
+            UPDATE library_books
+            SET total_pages = ?, current_page = ?, current_chapter = ?, progress_percent = ?,
+                title = COALESCE(?, title),
+                author = COALESCE(?, author),
+                section = COALESCE(?, section),
+                category = COALESCE(?, category),
+                series_name = COALESCE(?, series_name),
+                last_read_at = ?
+            WHERE id = ? AND profile_id = ?
+            """,
+            (
+                cur_tot,
+                cur_pg,
+                cur_ch,
+                pct,
+                title.strip()[:220] if title is not None and title.strip() else None,
+                author.strip()[:160] if author is not None and author.strip() else None,
+                _normalize_library_section(section) if section else None,
+                category.strip()[:80] if category is not None and category.strip() else None,
+                series_name.strip()[:180] if series_name is not None else None,
+                now_iso,
+                book_id,
+                profile_id,
+            ),
+        )
+        updated = conn.execute("SELECT * FROM library_books WHERE id = ?", (book_id,)).fetchone()
+    return dict(updated)
+
+
+def get_dismissed_library_catalog_ids(profile_id: int) -> set[str]:
+    raw = get_app_setting(f"dismissed_lib_catalog:{int(profile_id)}") or "[]"
+    try:
+        arr = json.loads(raw or "[]")
+        if isinstance(arr, list):
+            return {str(x).strip() for x in arr if str(x).strip()}
+    except Exception:
+        pass
+    return set()
+
+
+def add_dismissed_library_catalog_id(profile_id: int, catalog_id: str) -> None:
+    cid = str(catalog_id or "").strip()
+    if not cid:
+        return
+    cur = get_dismissed_library_catalog_ids(profile_id)
+    cur.add(cid)
+    set_app_setting(f"dismissed_lib_catalog:{int(profile_id)}", json.dumps(sorted(cur), ensure_ascii=False))
+
+
+def clear_dismissed_library_catalog_ids(profile_id: int) -> None:
+    set_app_setting(f"dismissed_lib_catalog:{int(profile_id)}", "[]")
+
+
+def set_library_book_local_path(
+    profile_id: int, book_id: int, local_path: str, file_size: int | None = None
+) -> None:
+    with get_conn() as conn:
+        if file_size is not None and int(file_size) > 0:
+            conn.execute(
+                "UPDATE library_books SET local_path = ?, file_size = ? WHERE id = ? AND profile_id = ?",
+                (str(local_path or "").strip(), int(file_size), book_id, profile_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE library_books SET local_path = ? WHERE id = ? AND profile_id = ?",
+                (str(local_path or "").strip(), book_id, profile_id),
+            )
+
+
+def set_library_book_shared_release(
+    profile_id: int,
+    book_id: int,
+    catalog_id: str,
+    remote_url: str,
+    cover_url: str = "",
+    release_tag: str = "",
+) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE library_books
+            SET catalog_id = ?, remote_url = ?, cover_url = ?, release_tag = ?, is_shared = 1
+            WHERE id = ? AND profile_id = ?
+            """,
+            (
+                str(catalog_id or "").strip()[:64],
+                str(remote_url or "").strip()[:1000],
+                str(cover_url or "").strip()[:1000],
+                str(release_tag or "").strip()[:80],
+                book_id,
+                profile_id,
+            ),
+        )
+
+
+def delete_library_book(profile_id: int, book_id: int) -> bool:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT catalog_id FROM library_books WHERE id = ? AND profile_id = ?",
+            (book_id, profile_id),
+        ).fetchone()
+        if not row:
+            return False
+        cid = str(row["catalog_id"] or "").strip()
+        cur = conn.execute(
+            "DELETE FROM library_books WHERE id = ? AND profile_id = ?",
+            (book_id, profile_id),
+        )
+    if cur.rowcount > 0 and cid:
+        add_dismissed_library_catalog_id(profile_id, cid)
+    return cur.rowcount > 0
+
+
+def set_library_book_cover_path(profile_id: int, book_id: int, cover_path: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE library_books SET cover_path = ? WHERE id = ? AND profile_id = ?",
+            (str(cover_path or "").strip(), book_id, profile_id),
+        )
+
+
+def set_lesson_thumb_path(profile_id: int, lesson_id: int, thumb_path: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE lessons SET thumb_path = ? WHERE id = ? AND profile_id = ?",
+            (str(thumb_path or "").strip(), lesson_id, profile_id),
+        )
+
 

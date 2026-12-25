@@ -5,17 +5,34 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Legacy — Plataforma Inteligente de Estudos</title>
   <link rel="icon" type="image/png" href="/static/img/favicon-legacy.png?v=20261221h" />
-  <link rel="stylesheet" href="/static/css/style.css?v=20261222f" />
+  <link rel="stylesheet" href="/static/css/style.css?v=20261224f" />
   <!-- PDF.js for on-demand range-loading of large PDFs -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
 </head>
 <body>
+  <!-- Legacy Entry Intro Animation (shown on launch before profile/questionnaire) -->
+  <div id="legacy-intro-splash" class="legacy-intro-splash" aria-hidden="true" title="Clique para pular">
+    <div class="legacy-intro-aura"></div>
+    <div class="legacy-intro-core">
+      <div class="legacy-intro-emblem">
+        <img src="/static/img/logo-legacy.png?v=20261221h" alt="Legacy" />
+        <svg class="legacy-intro-star" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.5 14.6 9.4 22.5 12l-7.9 2.6L12 22.5l-2.6-7.9L1.5 12l7.9-2.6Z"/></svg>
+      </div>
+      <div class="legacy-intro-title"><span>Leg</span><span class="brand-accent">acy</span></div>
+      <div class="legacy-intro-line"></div>
+      <div class="legacy-intro-sub">Plataforma Inteligente de Estudos • Alta Performance</div>
+    </div>
+  </div>
+
   <!-- Profile Selector Gate -->
   <div id="profile-gate" class="profile-gate">
     <div class="gate-container">
       <div class="gate-header">
         <div class="gate-logo-hero">
-          <img src="/static/img/logo-legacy.png?v=20261221h" alt="Logo Legacy" />
+          <div class="brand-logo-wrap" title="Legacy">
+            <img src="/static/img/logo-legacy.png?v=20261221h" alt="Logo Legacy" />
+            <svg class="legacy-star-spark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.5 14.6 9.4 22.5 12l-7.9 2.6L12 22.5l-2.6-7.9L1.5 12l7.9-2.6Z"/></svg>
+          </div>
           <div style="text-align:left;">
             <div class="brand-wordmark"><span>Leg</span><span class="brand-accent">acy</span></div>
             <small class="muted block" style="font-size:0.78rem;">Estudos Inteligentes • Alta Performance</small>
@@ -38,7 +55,10 @@
     <aside class="sidebar">
       <div class="sidebar-top">
         <div class="brand">
-          <img src="/static/img/logo-legacy.png?v=20261221h" alt="Legacy" class="brand-logo-img" />
+          <div class="brand-logo-wrap" id="sidebar-brand-emblem" title="Legacy">
+            <img src="/static/img/logo-legacy.png?v=20261221h" alt="Legacy" class="brand-logo-img" />
+            <svg class="legacy-star-spark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.5 14.6 9.4 22.5 12l-7.9 2.6L12 22.5l-2.6-7.9L1.5 12l7.9-2.6Z"/></svg>
+          </div>
           <div>
             <div class="brand-wordmark"><span>Leg</span><span class="brand-accent">acy</span></div>
             <small id="sidebar-server-origin" class="muted block" style="font-size:0.74rem;">Servidor local</small>
@@ -69,6 +89,10 @@
             <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
             <span>Hoje &amp; Resumo</span>
           </button>
+          <button class="nav-item" data-view="methods">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/><path d="M9 2h6"/></svg>
+            <span>Métodos</span>
+          </button>
           <button class="nav-item" data-view="courses">
             <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
             <span>Meus Cursos</span>
@@ -89,6 +113,14 @@
           <button class="nav-item" data-view="simulados">
             <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><path d="M10 2h4"/></svg>
             <span>Simulados</span>
+          </button>
+          <button class="nav-item" data-view="exercise-lists">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/><line x1="9" y1="11" x2="13" y2="11"/></svg>
+            <span>Listas de Exercícios</span>
+          </button>
+          <button class="nav-item" data-view="library">
+            <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="8" y1="7" x2="16" y2="7"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+            <span>Biblioteca</span>
           </button>
           <button class="nav-item" data-view="metas">
             <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
@@ -291,7 +323,11 @@
             </div>
 
             <div class="course-toolbar">
-              <input type="search" id="course-lesson-search" class="input input-sm" style="flex:1;min-width:200px;" placeholder="Buscar aula..." />
+              <div class="segmented" id="course-nav-mode-toggle">
+                <button type="button" class="seg-btn active" data-course-nav="hierarchy">Frentes &amp; Módulos</button>
+                <button type="button" class="seg-btn" data-course-nav="all">Todas as Aulas</button>
+              </div>
+              <input type="search" id="course-lesson-search" class="input input-sm" style="flex:1;min-width:180px;" placeholder="Buscar aula..." />
               <div class="row gap-xs wrap" id="course-filter-pills">
                 <button type="button" class="chip chip-sm active" data-lesson-filter="all">Todas</button>
                 <button type="button" class="chip chip-sm" data-lesson-filter="pending">Pendentes</button>
@@ -304,6 +340,7 @@
             </div>
           </div>
 
+          <div id="course-hierarchy-breadcrumb" class="course-breadcrumb hidden"></div>
           <div id="course-modules-container" class="stack gap-md" style="margin-top:16px;"></div>
         </div>
       </section>
@@ -312,10 +349,11 @@
       <section id="view-schedule" class="view">
         <header class="view-header">
           <div>
-            <h1>Cronograma Sob Demanda</h1>
-            <p class="muted">Adaptado ao tamanho dos seus cursos, incidência da prova e sua rotina real.</p>
+            <h1>Cronograma &amp; Ciclos de Estudo</h1>
+            <p class="muted">Escolha entre Ciclo de Estudos em blocos de 1h ou Cronograma Geral com data-alvo e fase de revisão final.</p>
           </div>
           <div class="header-actions wrap">
+            <button id="btn-sched-edital" class="btn btn-secondary">Edital do Concurso</button>
             <button id="btn-sched-survey" class="btn btn-secondary">Personalizar Plano</button>
             <button id="btn-sched-reschedule" class="btn btn-ghost">↻ Reagendar Atrasadas</button>
             <button id="btn-sched-add-item" class="btn btn-ghost">+ Bloco Manual</button>
@@ -323,22 +361,264 @@
           </div>
         </header>
 
-        <div id="schedule-viability-panel" class="card hidden" style="margin-bottom:16px;"></div>
-
-        <div class="filter-bar">
-          <select id="sched-filter-course" class="input input-sm">
-            <option value="">Todos os Cursos</option>
-          </select>
-          <select id="sched-filter-status" class="input input-sm">
-            <option value="">Todos os Status</option>
-            <option value="pendente">Pendentes</option>
-            <option value="em_andamento">Em andamento</option>
-            <option value="concluida">Concluídas</option>
-          </select>
-          <button id="btn-sched-ask-agent" class="btn btn-sm btn-ghost">Adequar com Agente IA</button>
+        <div class="row space-between align-center wrap gap-sm" style="margin-bottom:16px;">
+          <div class="segmented" id="sched-mode-tabs">
+            <button type="button" class="seg-btn active" data-sched-mode="ciclo">Ciclo de Estudos (Blocos 1h)</button>
+            <button type="button" class="seg-btn" data-sched-mode="rotina">Cronograma Geral (Rotina)</button>
+          </div>
+          <div class="row gap-xs wrap">
+            <button type="button" id="btn-open-cycle-builder" class="btn btn-primary btn-sm">Configurar Ciclo / Rotina</button>
+            <button type="button" id="btn-cycle-switch-review" class="btn btn-secondary btn-sm hidden">Ativar Revisão de Fim de Ano</button>
+            <button type="button" id="btn-cycle-next-round" class="btn btn-ghost btn-sm hidden">Nova Volta do Ciclo</button>
+          </div>
         </div>
 
-        <div id="schedule-timeline" class="stack gap-md"></div>
+        <!-- MODE 1: STUDY CYCLE (1h BLOCKS) -->
+        <div id="schedule-cycle-panel" class="stack gap-md" style="margin-bottom:18px;"></div>
+
+        <!-- MODE 2: GENERAL ROUTINE TIMELINE -->
+        <div id="schedule-routine-panel" class="hidden">
+          <div id="schedule-viability-panel" class="card hidden" style="margin-bottom:16px;"></div>
+
+          <div class="filter-bar">
+            <select id="sched-filter-course" class="input input-sm">
+              <option value="">Todos os Cursos</option>
+            </select>
+            <select id="sched-filter-status" class="input input-sm">
+              <option value="">Todos os Status</option>
+              <option value="pendente">Pendentes</option>
+              <option value="em_andamento">Em andamento</option>
+              <option value="concluida">Concluídas</option>
+            </select>
+            <button id="btn-sched-ask-agent" class="btn btn-sm btn-ghost">Adequar com Agente IA</button>
+          </div>
+
+          <div id="schedule-timeline" class="stack gap-md"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: MÉTODOS DE ESTUDO (POMODORO & FEYNMAN) -->
+      <section id="view-methods" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Métodos de Estudo</h1>
+            <p class="muted">Aplique a Técnica Pomodoro para manter foco profundo e a Técnica Feynman para fechar lacunas reais de compreensão.</p>
+          </div>
+          <div class="header-actions wrap">
+            <button type="button" id="btn-methods-toggle-dock" class="btn btn-secondary btn-sm">Mostrar Mini-Pomodoro Flutuante</button>
+          </div>
+        </header>
+
+        <div class="methods-grid">
+          <!-- POMODORO CARD -->
+          <div class="card methods-card">
+            <div class="row space-between align-center wrap gap-xs" style="margin-bottom:12px;">
+              <div>
+                <span class="badge badge-success">Foco &amp; Ritmo</span>
+                <h2 style="margin:6px 0 2px;">Técnica Pomodoro</h2>
+                <small class="muted">Blocos de alta concentração seguidos de pausas estratégicas para evitar fadiga mental.</small>
+              </div>
+              <div id="pomo-today-stats" class="badge">Hoje: 0 blocos (0 min)</div>
+            </div>
+
+            <div class="pomo-presets row gap-xs wrap" style="margin-bottom:12px;">
+              <button type="button" class="chip chip-sm active" data-pomo-preset="25-5-15">Clássico (25 / 5 / 15)</button>
+              <button type="button" class="chip chip-sm" data-pomo-preset="50-10-20">Bloco Longo (50 / 10 / 20)</button>
+              <button type="button" class="chip chip-sm" data-pomo-preset="60-10-20">Ciclo 1h (60 / 10 / 20)</button>
+            </div>
+
+            <div class="pomo-stage">
+              <div id="pomo-phase-label" class="pomo-phase-label">FOCO PROFUNDO • BLOCO 1 DE 4</div>
+              <div id="pomo-clock" class="pomo-clock">25:00</div>
+              <div class="pomo-dots" id="pomo-cycle-dots">
+                <span class="pomo-dot"></span><span class="pomo-dot"></span><span class="pomo-dot"></span><span class="pomo-dot"></span>
+              </div>
+              <input type="text" id="pomo-task-input" class="input input-sm" style="max-width:360px;margin:10px auto 0;text-align:center;" placeholder="Tarefa deste Pomodoro (ex: Aula de Dinâmica / 10 questões)" />
+              <div class="row gap-xs center wrap" style="margin-top:14px;">
+                <button type="button" id="btn-pomo-start" class="btn btn-primary">Iniciar Foco</button>
+                <button type="button" id="btn-pomo-pause" class="btn btn-secondary hidden">Pausar</button>
+                <button type="button" id="btn-pomo-reset" class="btn btn-ghost">Reiniciar</button>
+                <button type="button" id="btn-pomo-skip" class="btn btn-ghost">Próxima Etapa</button>
+              </div>
+            </div>
+
+            <div class="methods-guide-box">
+              <strong>Como aplicar na prática:</strong>
+              <ol>
+                <li>Defina uma única tarefa (uma aula ou um bloco de questões) e elimine distrações.</li>
+                <li>Trabalhe focado durante todo o bloco (25 min) até o sinal sonoro.</li>
+                <li>Faça uma pausa curta real (5 min): levante, beba água e descanse os olhos.</li>
+                <li>Após 4 blocos seguidos, faça uma pausa longa (15 a 30 min) para consolidar a memória.</li>
+              </ol>
+            </div>
+          </div>
+
+          <!-- FEYNMAN CARD -->
+          <div class="card methods-card">
+            <div class="row space-between align-center wrap gap-xs" style="margin-bottom:12px;">
+              <div>
+                <span class="badge">Compreensão Real</span>
+                <h2 style="margin:6px 0 2px;">Técnica Feynman (4 Passos)</h2>
+                <small class="muted">Você só domina um conteúdo quando consegue explicá-lo de forma simples, sem jargões.</small>
+              </div>
+            </div>
+
+            <form id="form-feynman-main" class="form-grid">
+              <div class="grid-2">
+                <label>1. Escolha o conceito específico
+                  <input type="text" id="feyn-concept" class="input" required placeholder="Ex: Segunda Lei de Newton, Crase, Inflação..." />
+                </label>
+                <label>Matéria (opcional)
+                  <input type="text" id="feyn-subject" class="input" placeholder="Ex: Física, Português, Direito..." />
+                </label>
+              </div>
+              <label>2. Explique com suas palavras (como se ensinasse a alguém de 12 anos)
+                <textarea id="feyn-explanation" class="input" rows="4" placeholder="Sem copiar do livro e sem jargões difíceis. Se precisar de um termo técnico, explique o que ele significa na prática..."></textarea>
+              </label>
+              <label>3. Onde você travou? (Identifique suas lacunas)
+                <textarea id="feyn-gaps" class="input" rows="3" placeholder="Liste o que ficou confuso, o passo que esqueceu ou o termo que não conseguiu explicar simples (1 por linha). Ex:&#10;Confundo força normal com peso no plano inclinado&#10;A fórmula da aceleração centrípeta é {{a = v² / R}}"></textarea>
+              </label>
+              <label>4. Simplifique e crie uma analogia do dia a dia
+                <textarea id="feyn-analogy" class="input" rows="2" placeholder="Ex: Tensão elétrica é como a pressão da água na mangueira; corrente é o fluxo de água passando..."></textarea>
+              </label>
+              <div class="row space-between align-center wrap gap-xs">
+                <label class="row gap-xs align-center" style="font-size:0.82rem;cursor:pointer;">
+                  <input type="checkbox" id="feyn-use-ai" />
+                  <span>Usar IA Gemini ao criar flashcards (opcional)</span>
+                </label>
+                <div class="row gap-xs wrap">
+                  <button type="button" id="btn-feyn-gaps-fc" class="btn btn-secondary btn-sm">Gerar Flashcards das Lacunas</button>
+                  <button type="submit" class="btn btn-primary btn-sm">Salvar Ficha Feynman</button>
+                </div>
+              </div>
+            </form>
+
+            <div style="margin-top:16px;">
+              <strong style="font-size:0.9rem;">Minhas Fichas Feynman Salvas</strong>
+              <div id="feynman-history-list" class="stack gap-xs" style="margin-top:8px;"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: BIBLIOTECA (PDF & EPUB) -->
+      <section id="view-library" class="view">
+        <div id="library-home-panel">
+          <header class="view-header">
+            <div>
+              <h1>Biblioteca</h1>
+              <p class="muted">Estude e leia livros em PDF e EPUB diretamente no Legacy com progresso salvo e capítulos organizados lado a lado.</p>
+            </div>
+            <div class="header-actions wrap">
+              <button type="button" id="btn-lib-publish-releases" class="btn btn-secondary hidden">Publicar Acervo (GitHub)</button>
+              <button type="button" id="btn-lib-tg-import" class="btn btn-secondary hidden">Importar do Telegram (PDF/EPUB)</button>
+              <button type="button" id="btn-lib-add-book" class="btn btn-primary">+ Adicionar Livro (PDF/EPUB)</button>
+            </div>
+          </header>
+
+          <!-- Live Background Import Banner (2º plano) -->
+          <div id="lib-bg-import-banner" class="card hidden" style="padding:10px 14px;margin-bottom:14px;"></div>
+
+          <!-- Search with magnifying glass + Sector & Author filters -->
+          <div class="card" style="padding:14px;margin-bottom:16px;">
+            <div class="lib-search-row">
+              <div class="lib-search-box">
+                <svg class="lib-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="text" id="lib-search-input" class="input lib-search-input" placeholder="Pesquisar livro, coleção, capítulo, matéria ou autor..." />
+              </div>
+              <select id="lib-author-filter" class="input input-sm" style="min-width:180px;">
+                <option value="">Todos os Autores</option>
+              </select>
+              <select id="lib-format-filter" class="input input-sm" style="min-width:120px;">
+                <option value="">PDF &amp; EPUB</option>
+                <option value="pdf">Somente PDF</option>
+                <option value="epub">Somente EPUB</option>
+              </select>
+            </div>
+
+            <div class="row space-between align-center wrap gap-sm" style="margin-top:12px;">
+              <div class="segmented" id="lib-section-tabs">
+                <button type="button" class="seg-btn active" data-lib-section="estudos">Livros de Estudo (<span id="lib-count-estudos">0</span>)</button>
+                <button type="button" class="seg-btn" data-lib-section="apostilas">Apostilas (<span id="lib-count-apostilas">0</span>)</button>
+                <button type="button" class="seg-btn" data-lib-section="leitura">Leitura Geral (<span id="lib-count-leitura">0</span>)</button>
+                <button type="button" class="seg-btn" data-lib-section="all">Todos (<span id="lib-count-all">0</span>)</button>
+              </div>
+              <small id="lib-results-hint" class="muted"></small>
+            </div>
+
+            <div id="lib-category-chips" class="row gap-xs wrap" style="margin-top:10px;"></div>
+          </div>
+
+          <div id="lib-books-container" class="stack gap-md"></div>
+        </div>
+
+        <!-- INTEGRATED BOOK READER (PDF & EPUB) -->
+        <div id="library-reader-panel" class="lib-reader-shell hidden">
+          <header class="player-topbar player-topbar-styled lib-reader-topbar">
+            <div class="row gap-sm align-center">
+              <button type="button" id="btn-lib-reader-back" class="btn btn-ghost btn-sm">← Biblioteca</button>
+              <div style="min-width:0;">
+                <div class="row gap-xs align-center wrap">
+                  <span id="lib-reader-format-badge" class="badge">PDF</span>
+                  <span id="lib-reader-author" class="muted" style="font-size:0.78rem;"></span>
+                </div>
+                <h2 id="lib-reader-title" style="margin:1px 0 0;font-size:0.98rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw;">Livro</h2>
+              </div>
+            </div>
+            <div class="row gap-xs align-center wrap">
+              <span id="lib-reader-progress-badge" class="badge badge-success">0%</span>
+              <button type="button" id="btn-lib-reader-fullscreen" class="btn btn-ghost btn-sm" title="Expandir leitor em tela cheia">Tela Cheia</button>
+              <button type="button" id="btn-lib-reader-pomo" class="btn btn-ghost btn-sm">Pomodoro</button>
+              <button type="button" id="btn-lib-reader-feynman" class="btn btn-ghost btn-sm">Feynman</button>
+            </div>
+          </header>
+
+          <!-- PDF Book Reader (Full-Page Fit Without Scroll + Pen/Highlighter/Text/Eraser) -->
+          <div id="lib-pdf-reader-box" class="card lib-reader-box-full hidden">
+            <div class="lib-reader-controls-bar">
+              <div class="row gap-xs align-center">
+                <button type="button" id="lib-pdf-prev" class="btn btn-xs btn-secondary" title="Página anterior (seta ←)">◀</button>
+                <span style="font-size:0.82rem;white-space:nowrap;">Pág. <input type="number" id="lib-pdf-page-input" min="1" value="1" class="input-tiny" /> / <span id="lib-pdf-page-total">1</span></span>
+                <button type="button" id="lib-pdf-next" class="btn btn-xs btn-secondary" title="Próxima página (seta →)">▶</button>
+              </div>
+              <div id="lib-pdf-annot-toolbar" class="pdf-annot-toolbar"></div>
+              <div class="row gap-xs align-center">
+                <button type="button" id="lib-pdf-fit-page" class="annot-tool-btn active" title="Ajustar página inteira na tela sem scroll">Página Inteira</button>
+                <button type="button" id="lib-pdf-zoom-out" class="btn btn-xs btn-ghost" title="Diminuir zoom">−</button>
+                <span id="lib-pdf-zoom-label" class="muted" style="font-size:0.78rem;min-width:38px;text-align:center;">100%</span>
+                <button type="button" id="lib-pdf-zoom-in" class="btn btn-xs btn-ghost" title="Aumentar zoom">+</button>
+              </div>
+            </div>
+            <div id="lib-pdf-scroll" class="lib-pdf-stage-wrap fit-page-mode">
+              <div class="pdf-stage">
+                <canvas id="lib-pdf-canvas"></canvas>
+                <canvas id="lib-pdf-annot-canvas" class="pdf-annot-canvas"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <!-- EPUB Book Reader (With Highlight & Chapter Notes) -->
+          <div id="lib-epub-reader-box" class="card lib-reader-box-full hidden" style="padding:12px;">
+            <div class="lib-reader-controls-bar" style="border-bottom:1px solid var(--border);padding-bottom:8px;margin-bottom:8px;">
+              <div class="row gap-xs align-center wrap">
+                <button type="button" id="lib-epub-prev" class="btn btn-xs btn-secondary">◀ Cap. Anterior</button>
+                <select id="lib-epub-chapter-select" class="input input-sm" style="max-width:260px;"></select>
+                <button type="button" id="lib-epub-next" class="btn btn-xs btn-secondary">Próximo Cap. ▶</button>
+              </div>
+              <div class="row gap-xs align-center wrap">
+                <button type="button" id="lib-epub-hl-btn" class="annot-tool-btn" title="Selecione um trecho do texto e clique para marcar">Marcar Seleção</button>
+                <button type="button" id="lib-epub-note-toggle" class="annot-tool-btn" title="Abrir bloco de notas editável deste capítulo">Escrever Nota</button>
+                <button type="button" id="lib-epub-hl-clear" class="annot-tool-btn" title="Limpar marcações deste capítulo">Limpar</button>
+                <button type="button" id="lib-epub-font-dec" class="btn btn-xs btn-ghost">A−</button>
+                <button type="button" id="lib-epub-font-inc" class="btn btn-xs btn-ghost">A+</button>
+              </div>
+            </div>
+            <div id="lib-epub-note-drawer" class="hidden" style="margin-bottom:8px;">
+              <textarea id="lib-epub-chapter-note" class="input" rows="2" placeholder="Escreva suas anotações, resumos ou observações deste capítulo (salvo automaticamente)..."></textarea>
+            </div>
+            <article id="lib-epub-content" class="epub-reader-article" style="flex:1;min-height:0;overflow:auto;"></article>
+          </div>
+        </div>
       </section>
 
       <!-- VIEW: REVISÃO ESPAÇADA (CURVA DE EBBINGHAUS) -->
@@ -350,6 +630,7 @@
           </div>
           <div class="header-actions wrap">
             <button id="btn-fc-study" class="btn btn-primary btn-sm">Estudar Flashcards</button>
+            <button id="btn-fc-from-gaps" class="btn btn-secondary btn-sm">Flashcards das Lacunas</button>
             <button id="btn-fc-generate" class="btn btn-secondary btn-sm">Gerar Flashcards (PDF / Aula)</button>
             <button id="btn-fc-new" class="btn btn-ghost btn-sm">+ Flashcard Manual</button>
             <button id="btn-reviews-refresh" class="btn btn-ghost btn-sm">↻ Atualizar</button>
@@ -392,9 +673,11 @@
 
         <div class="filter-bar" style="margin-top:16px;" id="reviews-filter-pills">
           <button type="button" class="chip chip-sm active" data-rev-filter="due">Para Hoje &amp; Atrasadas</button>
+          <button type="button" class="chip chip-sm" data-rev-filter="question_errors">Banco de questões - erros</button>
           <button type="button" class="chip chip-sm" data-rev-filter="flashcards">Flashcards</button>
           <button type="button" class="chip chip-sm" data-rev-filter="simulado_errors">Erros de Simulado</button>
           <button type="button" class="chip chip-sm" data-rev-filter="all">Todas Pendentes</button>
+          <span class="muted" style="opacity:0.4;padding:0 2px;">|</span>
           <button type="button" class="chip chip-sm" data-rev-filter="horas">Horas depois</button>
           <button type="button" class="chip chip-sm" data-rev-filter="24h">24 horas</button>
           <button type="button" class="chip chip-sm" data-rev-filter="1_semana">1 semana</button>
@@ -402,6 +685,7 @@
           <button type="button" class="chip chip-sm" data-rev-filter="done">Concluídas</button>
         </div>
 
+        <div id="reviews-question-errors-section" class="stack gap-sm" style="margin-bottom:16px;"></div>
         <div id="reviews-flashcards-section" class="stack gap-sm" style="margin-bottom:16px;"></div>
         <div id="reviews-sim-errors-section" class="stack gap-sm" style="margin-bottom:16px;"></div>
         <div id="reviews-list" class="stack gap-sm"></div>
@@ -539,6 +823,7 @@
 
             <div class="corr-source-tabs" id="corr-source-tabs">
               <button type="button" class="chip chip-sm active" data-key-src="text">Colar / Digitar</button>
+              <button type="button" class="chip chip-sm" data-key-src="self_pdf">Extrair deste PDF</button>
               <button type="button" class="chip chip-sm" data-key-src="url">URL da Internet</button>
               <button type="button" class="chip chip-sm" data-key-src="local">Arquivo Local (PC)</button>
               <button type="button" class="chip chip-sm" data-key-src="telegram">Telegram</button>
@@ -546,6 +831,9 @@
 
             <div id="corr-src-text" class="corr-src-panel">
               <textarea id="corr-key-text" class="input" rows="3" placeholder="Ex: 1:A 2:C 3:B 4:E ... ou sequência direta ABCDEDCBA..."></textarea>
+            </div>
+            <div id="corr-src-self_pdf" class="corr-src-panel hidden">
+              <p class="muted" style="margin:0;font-size:0.84rem;">Lê automaticamente o gabarito embutido na última página do PDF desta lista/simulado (sem precisar digitar ou reimportar).</p>
             </div>
             <div id="corr-src-url" class="corr-src-panel hidden">
               <input type="url" id="corr-key-url" class="input" placeholder="https://.../gabarito-oficial.pdf ou link da página com gabarito" />
@@ -603,6 +891,32 @@
         </div>
       </section>
 
+      <!-- VIEW: LISTAS DE EXERCÍCIOS (PDF) -->
+      <section id="view-exercise-lists" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Listas de Exercícios</h1>
+            <p class="muted">Importe listas em PDF do Telegram, do seu PC ou da Internet (URL), desenhe e faça cálculos por cima do PDF, marque o gabarito, corrija e envie os erros para Revisão Espaçada.</p>
+          </div>
+          <div class="header-actions wrap">
+            <button id="btn-exlist-import-url" class="btn btn-secondary">Importar da Internet (URL)</button>
+            <button id="btn-exlist-import-tg" class="btn btn-ghost">Importar do Telegram</button>
+            <button id="btn-exlist-new" class="btn btn-primary">+ Nova Lista (PDF)</button>
+          </div>
+        </header>
+
+        <div id="exlist-subject-tabs" class="filter-bar" style="margin-bottom:14px;"></div>
+
+        <div id="exlists-grid" class="areas-grid"></div>
+
+        <div class="card" style="margin-top:18px;">
+          <div class="card-header">
+            <h2>Histórico de Listas Feitas</h2>
+          </div>
+          <div id="exlist-attempts-list" class="item-list"></div>
+        </div>
+      </section>
+
       <!-- VIEW: BANCO DE QUESTÕES -->
       <section id="view-questions" class="view">
         <header class="view-header" style="margin-bottom:10px;">
@@ -611,7 +925,8 @@
             <p class="muted" id="qb-subtitle">Explore todas as questões oficiais disponíveis por disciplina, assuntos, banca ou dificuldade e pratique no seu ritmo.</p>
           </div>
           <div class="header-actions wrap">
-            <button id="btn-qb-create" class="btn btn-primary btn-sm">+ Nova Questão</button>
+            <button id="btn-qb-tg-import" class="btn btn-secondary btn-sm hidden">Importar PDFs do Telegram (IA)</button>
+            <button id="btn-qb-create" class="btn btn-primary btn-sm hidden">+ Nova Questão</button>
           </div>
         </header>
 
@@ -766,6 +1081,8 @@
                 <div id="qb-active-filter-tags" class="row gap-xs wrap"></div>
               </div>
               <div class="row gap-xs wrap">
+                <button type="button" id="btn-qb-pomodoro" class="btn btn-ghost btn-sm">Pomodoro</button>
+                <button type="button" id="btn-qb-feynman" class="btn btn-ghost btn-sm">Feynman</button>
                 <button id="btn-qb-new-list" class="btn btn-ghost btn-sm">+ Salvar como Lista</button>
                 <button id="btn-qb-print" class="btn btn-secondary btn-sm">Salvar / Imprimir PDF</button>
               </div>
@@ -805,6 +1122,7 @@
                 <div class="row gap-xs align-center">
                   <button type="button" class="btn btn-xs btn-primary" data-pad-tool="pen">Caneta</button>
                   <button type="button" class="btn btn-xs btn-ghost" data-pad-tool="eraser">Borracha</button>
+                  <button type="button" class="btn btn-xs btn-ghost" id="btn-pad-undo" title="Desfazer último traço (Ctrl+Z)">Desfazer</button>
                   <button type="button" class="btn btn-xs btn-ghost" id="btn-pad-grid" title="Alternar grade">Grade</button>
                   <button type="button" class="btn btn-xs btn-danger-ghost" id="btn-pad-clear">Limpar</button>
                 </div>
@@ -1052,6 +1370,8 @@
               <button class="seg-btn" data-layout="split">Tela Dividida</button>
               <button class="seg-btn" data-layout="pdf">Só Material</button>
             </div>
+            <button type="button" id="btn-player-pomodoro" class="btn btn-ghost btn-sm">Pomodoro</button>
+            <button type="button" id="btn-player-feynman" class="btn btn-ghost btn-sm">Feynman</button>
             <button id="btn-player-flashcards" class="btn btn-secondary btn-sm">Flashcards</button>
             <button id="btn-player-complete" class="btn btn-secondary btn-sm">Marcar Concluída</button>
             <button id="btn-player-agent-drawer" class="btn btn-primary btn-sm">Agente da Aula</button>
@@ -1067,17 +1387,18 @@
             </div>
             <div id="video-wrapper" class="video-wrapper">
               <video id="lesson-video" controls preload="metadata"></video>
+              <div id="video-shortcut-hud" class="video-shortcut-hud hidden"></div>
               <div id="video-empty" class="empty-media hidden">
                 <p>Nenhum vídeo vinculado a esta aula.</p>
                 <button id="btn-player-edit-lesson" class="btn btn-sm btn-secondary">Vincular Vídeo ou PDF</button>
               </div>
             </div>
-            <!-- Legacy Video Quick Controls (-15s / +15s / Speed) -->
+            <!-- Legacy Video Quick Controls (-15s / +15s / Speed / Shortcuts) -->
             <div class="video-controls-bar">
               <div class="row gap-xs align-center wrap">
-                <button type="button" id="btn-video-back15" class="btn btn-xs btn-secondary" title="Voltar 15 segundos (tecla J)">↺ -15s</button>
-                <button type="button" id="btn-video-fwd15" class="btn btn-xs btn-secondary" title="Avançar 15 segundos (tecla L)">+15s ↻</button>
-                <select id="video-speed-select" class="input-speed" title="Velocidade de reprodução">
+                <button type="button" id="btn-video-back15" class="btn btn-xs btn-secondary" title="Voltar 15 segundos (J ou ←)">↺ -15s</button>
+                <button type="button" id="btn-video-fwd15" class="btn btn-xs btn-secondary" title="Avançar 15 segundos (L ou →)">+15s ↻</button>
+                <select id="video-speed-select" class="input-speed" title="Velocidade de reprodução (teclas [ e ])">
                   <option value="0.75">0.75x</option>
                   <option value="1" selected>1.0x</option>
                   <option value="1.25">1.25x</option>
@@ -1086,7 +1407,10 @@
                   <option value="2">2.0x</option>
                 </select>
               </div>
-              <small class="muted" style="font-size:0.76rem;">Atalhos: J (-15s) • L (+15s)</small>
+              <div class="row gap-xs align-center wrap">
+                <small class="muted" style="font-size:0.75rem;">Espaço/K (Play) • ←/→ (-/+15s) • [/] (Vel.) • F (Tela cheia) • M (Mudo)</small>
+                <button type="button" id="btn-video-shortcuts" class="btn btn-xs btn-ghost" title="Ver todos os atalhos de teclado (?)">Atalhos (?)</button>
+              </div>
             </div>
           </div>
 
@@ -1161,6 +1485,27 @@
           <textarea id="lesson-notes" class="input" rows="3" placeholder="Escreva seus resumos, dúvidas ou pontos-chave desta aula..."></textarea>
         </div>
 
+        <!-- Post-Lesson Gaps Comment -> High-Retention Flashcards -->
+        <div id="lesson-post-gaps-card" class="card" style="margin-top:14px;">
+          <div class="row space-between align-center wrap gap-sm" style="margin-bottom:8px;">
+            <div>
+              <strong style="font-size:0.96rem;">Comentário Pós-Aula &amp; Lacunas → Flashcards Eficientes</strong>
+              <div class="muted" style="font-size:0.8rem;">Anote 1 dúvida/lacuna por linha. Use <code>{{termo}}</code> para criar cartão de lacuna [...] ou escreva "Confundo X com Y" / "Termo: definição". Funciona sem IA ou com Gemini!</div>
+            </div>
+          </div>
+          <textarea id="lesson-post-gaps" class="input" rows="3" placeholder="Ex:&#10;A 2ª Lei de Newton é {{F = m · a}}&#10;Confundo energia cinética com trabalho da força resultante&#10;Não entendi como calcular o atrito estático máximo"></textarea>
+          <div class="row space-between align-center wrap gap-sm" style="margin-top:10px;">
+            <label class="row gap-xs align-center" style="font-size:0.82rem;cursor:pointer;">
+              <input type="checkbox" id="lesson-gaps-use-ai" />
+              <span>Aprimorar com IA Gemini (opcional)</span>
+            </label>
+            <div class="row gap-xs wrap">
+              <button type="button" id="btn-lesson-gaps-feynman" class="btn btn-ghost btn-sm">Abrir na Técnica Feynman</button>
+              <button type="button" id="btn-lesson-gaps-generate" class="btn btn-primary btn-sm">Gerar Flashcards das Lacunas</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Lesson Agent Slide-over Drawer -->
         <aside id="lesson-agent-drawer" class="agent-drawer hidden">
           <div class="card-header">
@@ -1197,8 +1542,22 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/js/app.js?v=20261222f"></script>
-  <script src="/static/js/extras.js?v=20261222f"></script>
-  <script src="/static/js/hub.js?v=20261222f"></script>
+  <!-- Floating Mini-Pomodoro Dock (usable during Lessons, Questions, and Library reading) -->
+  <div id="pomodoro-floating-dock" class="pomo-floating-dock hidden">
+    <div class="row space-between align-center gap-xs">
+      <span id="pomo-dock-phase" class="pomo-dock-phase">FOCO</span>
+      <strong id="pomo-dock-clock" class="pomo-dock-clock">25:00</strong>
+      <div class="row gap-xs">
+        <button type="button" id="btn-pomo-dock-toggle" class="btn btn-xs btn-primary">Iniciar</button>
+        <button type="button" id="btn-pomo-dock-close" class="btn btn-xs btn-ghost" title="Ocultar">✕</button>
+      </div>
+    </div>
+    <small id="pomo-dock-task" class="muted block" style="font-size:0.72rem;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></small>
+  </div>
+
+  <script src="/static/js/app.js?v=20261224f"></script>
+  <script src="/static/js/extras.js?v=20261224k"></script>
+  <script src="/static/js/hub.js?v=20261224d"></script>
+  <script src="/static/js/study_suite.js?v=20261224h"></script>
 </body>
 </html>

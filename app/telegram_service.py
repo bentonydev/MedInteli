@@ -12,8 +12,12 @@ from app import database as db
 
 try:
     from telethon import TelegramClient
-    from telethon.errors import SessionPasswordNeededError
-    from telethon.tl.types import DocumentAttributeFilename, DocumentAttributeVideo
+    from telethon.errors import FloodWaitError, SessionPasswordNeededError
+    from telethon.tl.types import (
+        DocumentAttributeAudio,
+        DocumentAttributeFilename,
+        DocumentAttributeVideo,
+    )
 
     try:
         from telethon.tl.functions.messages import GetForumTopicsRequest
@@ -29,6 +33,13 @@ except ImportError:  # pragma: no cover
     TELETHON_AVAILABLE = False
     _FORUM_TOPIC_PARAM = "peer"
     TelegramClient = Any  # type: ignore[misc, assignment]
+
+    class FloodWaitError(Exception):  # type: ignore[no-redef]
+        seconds: int = 1
+
+    DocumentAttributeAudio = None  # type: ignore[misc, assignment]
+    DocumentAttributeFilename = None  # type: ignore[misc, assignment]
+    DocumentAttributeVideo = None  # type: ignore[misc, assignment]
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SESSIONS_DIR = BASE_DIR / "sessions"
@@ -252,37 +263,173 @@ class TelegramManager:
         entity = await client.get_entity(int(chat_id))
         if not getattr(entity, "forum", False):
             return []
-        result = await client(
-            GetForumTopicsRequest(
-                **{
-                    _FORUM_TOPIC_PARAM: entity,
-                    "offset_date": None,
-                    "offset_id": 0,
-                    "offset_topic": 0,
-                    "limit": 100,
-                }
-            )
-        )
+
         refs = db.list_imported_telegram_refs(profile_id)
         imported_topic_map: dict[int, dict[str, Any]] = {}
         for c in refs["courses"]:
             if str(c["telegram_chat_id"]) == str(chat_id) and c.get("telegram_topic_id") is not None:
                 imported_topic_map[int(c["telegram_topic_id"])] = c
 
-        topics = []
-        for t in getattr(result, "topics", []):
-            title = getattr(t, "title", None)
-            if title:
-                linked = imported_topic_map.get(int(t.id))
+        # Full cursor pagination so forums with >100 topics return 100% of topics
+        topics: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
+        offset_date = None
+        offset_id = 0
+        offset_topic = 0
+
+        for _ in range(25):  # up to 2,500 topics safety ceiling
+            try:
+                result = await client(
+                    GetForumTopicsRequest(
+                        **{
+                            _FORUM_TOPIC_PARAM: entity,
+                            "offset_date": offset_date,
+                            "offset_id": offset_id,
+                            "offset_topic": offset_topic,
+                            "limit": 100,
+                        }
+                    )
+                )
+            except FloodWaitError as fw:
+                await asyncio.sleep(min(int(getattr(fw, "seconds", 2)) + 1, 35))
+                continue
+
+            batch = list(getattr(result, "topics", []) or [])
+            if not batch:
+                break
+
+            added_in_batch = 0
+            msg_date_map = {
+                int(getattr(m, "id", 0)): getattr(m, "date", None)
+                for m in (getattr(result, "messages", []) or [])
+            }
+            for t in batch:
+                tid = int(getattr(t, "id", 0))
+                title = getattr(t, "title", None)
+                if not tid or not title or tid in seen_ids:
+                    continue
+                seen_ids.add(tid)
+                added_in_batch += 1
+                linked = imported_topic_map.get(tid)
                 topics.append(
                     {
-                        "topic_id": t.id,
+                        "topic_id": tid,
                         "title": title,
                         "imported_course_id": linked["id"] if linked else None,
                         "imported_lessons_count": linked["lessons_count"] if linked else 0,
                     }
                 )
+
+            if len(batch) < 100 or added_in_batch == 0:
+                break
+            last_t = batch[-1]
+            offset_topic = int(getattr(last_t, "id", 0))
+            offset_id = int(getattr(last_t, "top_message", 0) or 0)
+            offset_date = msg_date_map.get(offset_id) or getattr(last_t, "date", None)
+            await asyncio.sleep(0.08)
+
         return topics
+
+    async def _fetch_messages_resilient(
+        self,
+        client: Any,
+        entity: Any,
+        topic_id: int | None = None,
+        max_messages: int | None = None,
+        fetch_all: bool = False,
+    ) -> list[Any]:
+        """
+        Reliably paginates through 100% of channel or forum-topic messages using offset_id cursor
+        (reverse=False), surviving Telegram FloodWaitError and transient network hiccups without
+        ever wiping already-fetched messages.
+        """
+        safety_cap = 50000 if fetch_all else max(500, int(max_messages or 500))
+        collected_by_id: dict[int, Any] = {}
+        offset_id = 0
+        retries = 0
+
+        while len(collected_by_id) < safety_cap:
+            remaining = safety_cap - len(collected_by_id)
+            batch_limit = min(500, remaining)
+            kwargs: dict[str, Any] = {"limit": batch_limit}
+            if offset_id > 0:
+                kwargs["offset_id"] = offset_id
+            if topic_id is not None:
+                kwargs["reply_to"] = int(topic_id)
+
+            batch: list[Any] = []
+            try:
+                async for msg in client.iter_messages(entity, **kwargs):
+                    batch.append(msg)
+                retries = 0
+            except FloodWaitError as fw:
+                # Preserve anything already received before rate limit hit
+                for m in batch:
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid:
+                        collected_by_id[mid] = m
+                        if offset_id == 0 or mid < offset_id:
+                            offset_id = mid
+                wait_s = min(int(getattr(fw, "seconds", 3)) + 1, 45)
+                await asyncio.sleep(wait_s)
+                retries += 1
+                if retries <= 6:
+                    continue
+                break
+            except Exception:
+                for m in batch:
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid:
+                        collected_by_id[mid] = m
+                        if offset_id == 0 or mid < offset_id:
+                            offset_id = mid
+                retries += 1
+                if retries <= 3:
+                    await asyncio.sleep(1.5 * retries)
+                    continue
+                break
+
+            if not batch:
+                break
+
+            min_id_in_batch = None
+            new_count = 0
+            for m in batch:
+                mid = int(getattr(m, "id", 0) or 0)
+                if not mid:
+                    continue
+                if min_id_in_batch is None or mid < min_id_in_batch:
+                    min_id_in_batch = mid
+                if mid not in collected_by_id:
+                    collected_by_id[mid] = m
+                    new_count += 1
+
+            if min_id_in_batch is None or min_id_in_batch <= 1 or new_count == 0:
+                break
+            if topic_id is not None and min_id_in_batch <= int(topic_id):
+                break
+            if len(batch) < batch_limit:
+                break
+            if min_id_in_batch == offset_id:
+                break
+            offset_id = min_id_in_batch
+            if fetch_all:
+                await asyncio.sleep(0.06)
+
+        # Fallback for Forum "General" topic (topic_id == 1) where GetRepliesRequest can return empty
+        if topic_id == 1 and not collected_by_id:
+            all_msgs = await self._fetch_messages_resilient(
+                client, entity, topic_id=None, max_messages=safety_cap, fetch_all=fetch_all
+            )
+            for m in all_msgs:
+                rto = getattr(m, "reply_to", None)
+                top_id = getattr(rto, "reply_to_top_id", None) if rto else None
+                reply_id = getattr(rto, "reply_to_msg_id", None) if rto else None
+                forum_topic = getattr(rto, "forum_topic", False) if rto else False
+                if (top_id in (None, 1) and (not forum_topic or reply_id in (None, 1))):
+                    collected_by_id[int(m.id)] = m
+
+        return sorted(collected_by_id.values(), key=lambda m: int(m.id))
 
     async def list_media(
         self,
@@ -294,38 +441,19 @@ class TelegramManager:
     ) -> list[dict[str, Any]]:
         client = await self.get_client(profile_id, require_authorized=True)
         entity = await client.get_entity(int(chat_id))
-        effective_limit = max(limit, 10000) if fetch_all else limit
+        effective_limit = None if fetch_all else max(1, int(limit or 500))
 
         refs = db.list_imported_telegram_refs(profile_id)
         imported_msgs = refs["imported_messages"]
         progress_mem = refs["progress_memory"]
 
-        # For full forum-topic imports/syncs (fetch_all=True + topic_id), use reverse=False with
-        # a high limit so Telegram's GetRepliesRequest paginates reliably through 100% of every
-        # message in the topic (avoiding Telethon's GetRepliesRequest reverse=True pagination bug),
-        # then sort strictly by message_id ASC (= exact top-to-bottom Telegram order).
-        # For normal channels or previews, fetch oldest-first (reverse=True) with safe fallback.
-        raw_messages: list[Any] = []
-        use_reverse = not (fetch_all and topic_id is not None)
-        kwargs: dict[str, Any] = {"limit": effective_limit}
-        if use_reverse:
-            kwargs["reverse"] = True
-        if topic_id is not None:
-            kwargs["reply_to"] = int(topic_id)
-
-        try:
-            async for msg in client.iter_messages(entity, **kwargs):
-                raw_messages.append(msg)
-        except Exception:
-            raw_messages = []
-
-        if not raw_messages and use_reverse:
-            # Fallback if Telegram rejected or returned empty for reverse=True + reply_to
-            fallback_kwargs: dict[str, Any] = {"limit": effective_limit}
-            if topic_id is not None:
-                fallback_kwargs["reply_to"] = int(topic_id)
-            async for msg in client.iter_messages(entity, **fallback_kwargs):
-                raw_messages.append(msg)
+        raw_messages = await self._fetch_messages_resilient(
+            client=client,
+            entity=entity,
+            topic_id=topic_id,
+            max_messages=effective_limit,
+            fetch_all=fetch_all,
+        )
 
         items: list[dict[str, Any]] = []
         for msg in raw_messages:
@@ -334,33 +462,45 @@ class TelegramManager:
             doc = getattr(msg, "document", None)
             if not doc:
                 continue
-            mime = getattr(doc, "mime_type", "") or ""
+            mime = (getattr(doc, "mime_type", "") or "").lower()
             if mime in ("application/x-tgsticker",):
                 continue
             filename = ""
             duration_sec = 0
             is_sticker_or_anim = False
+            is_audio_attr = False
+            is_video_attr = False
             for attr in getattr(doc, "attributes", []) or []:
                 attr_name = type(attr).__name__
                 if attr_name in ("DocumentAttributeSticker", "DocumentAttributeAnimated"):
                     is_sticker_or_anim = True
                     break
-                if isinstance(attr, DocumentAttributeFilename):
-                    filename = attr.file_name
-                elif isinstance(attr, DocumentAttributeVideo):
+                if (DocumentAttributeFilename and isinstance(attr, DocumentAttributeFilename)) or attr_name == "DocumentAttributeFilename":
+                    filename = getattr(attr, "file_name", "") or filename
+                elif (DocumentAttributeVideo and isinstance(attr, DocumentAttributeVideo)) or attr_name == "DocumentAttributeVideo":
+                    is_video_attr = True
                     duration_sec = int(getattr(attr, "duration", 0) or 0)
+                elif (DocumentAttributeAudio and isinstance(attr, DocumentAttributeAudio)) or attr_name == "DocumentAttributeAudio":
+                    # Ignore voice notes only if they have no filename & are < 15s; include real audio lessons!
+                    dur = int(getattr(attr, "duration", 0) or 0)
+                    if not getattr(attr, "voice", False) or dur >= 30:
+                        is_audio_attr = True
+                        duration_sec = dur
             if is_sticker_or_anim:
                 continue
 
             lower_name = filename.lower()
             if lower_name in ("sticker.webp", "animatedsticker.tgs") or (mime == "image/webp" and "sticker" in lower_name):
                 continue
-            is_video = mime.startswith("video/") or lower_name.endswith((".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"))
+            video_exts = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".flv", ".ts", ".wmv")
+            audio_exts = (".mp3", ".m4a", ".ogg", ".wav", ".opus", ".aac", ".flac")
             material_exts = (
                 ".pdf", ".docx", ".doc", ".pptx", ".ppt", ".odp", ".odt", ".rtf",
                 ".xlsx", ".xls", ".ods", ".csv", ".txt", ".md", ".epub",
                 ".png", ".jpg", ".jpeg", ".webp", ".zip", ".rar", ".7z",
             )
+            is_video = is_video_attr or mime.startswith("video/") or lower_name.endswith(video_exts)
+            is_audio = (not is_video) and (is_audio_attr or mime.startswith("audio/") or lower_name.endswith(audio_exts))
             is_material = (
                 mime == "application/pdf"
                 or mime.startswith(("text/", "image/"))
@@ -374,7 +514,7 @@ class TelegramManager:
                 )
                 or lower_name.endswith(material_exts)
             )
-            if not (is_material or is_video):
+            if not (is_material or is_video or is_audio):
                 continue
 
             ext = Path(filename).suffix.lower().lstrip(".") if filename else ""
@@ -389,6 +529,8 @@ class TelegramManager:
                     ext = mime.split("/")[-1]
                 elif mime.startswith("text/"):
                     ext = "txt"
+                elif is_audio:
+                    ext = "mp3"
                 elif is_video:
                     ext = "mp4"
 
@@ -397,6 +539,7 @@ class TelegramManager:
             estimated_min = max(5, round(duration_sec / 60)) if duration_sec > 0 else (25 if is_material else 30)
             ref_key = f"{chat_id}:{msg.id}"
             mem = progress_mem.get(ref_key)
+            media_kind = "video" if (is_video or is_audio) else "pdf"
 
             items.append(
                 {
@@ -404,9 +547,9 @@ class TelegramManager:
                     "message_id": msg.id,
                     "title": title[:200],
                     "filename": filename or title,
-                    "media_kind": "video" if is_video else "pdf",
-                    "file_ext": ext.upper() if ext else ("VIDEO" if is_video else "ARQUIVO"),
-                    "mime_type": mime or ("video/mp4" if is_video else guess_mime(filename or "", "application/octet-stream")),
+                    "media_kind": media_kind,
+                    "file_ext": ext.upper() if ext else ("AUDIO" if is_audio else ("VIDEO" if is_video else "ARQUIVO")),
+                    "mime_type": mime or ("audio/mpeg" if is_audio else ("video/mp4" if is_video else guess_mime(filename or "", "application/octet-stream"))),
                     "file_size": int(getattr(doc, "size", 0) or 0),
                     "duration_sec": duration_sec,
                     "estimated_minutes": estimated_min,
@@ -481,13 +624,12 @@ class TelegramManager:
         if topics_as_modules and topic_id is None:
             topics = await self.list_topics(profile_id, chat_id)
             if topics:
-                per_topic_limit = max(50, min(300, max_items // max(1, len(topics))))
                 for t in topics:
                     mod = db.find_or_create_topic_module(
                         profile_id, course["id"], int(t["topic_id"]), t["title"]
                     )
                     media = await self.list_media(
-                        profile_id, chat_id, topic_id=int(t["topic_id"]), limit=per_topic_limit, fetch_all=True
+                        profile_id, chat_id, topic_id=int(t["topic_id"]), limit=max_items, fetch_all=True
                     )
                     if not media:
                         continue

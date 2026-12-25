@@ -28,9 +28,13 @@ class PdfAnnotator {
     this.tool = "cursor"; // 'cursor' | 'pen' | 'highlighter' | 'text'
     this.color = "#facc15";
     this.strokesByPage = {}; // { "1": [ { type, color, size, alpha, points | x, y, text } ] }
+    this.undoStacksByPage = {}; // { "1": [ deep-copied stroke arrays ] }
     this.isDrawing = false;
     this.currentStroke = null;
     this.saveTimer = null;
+
+    if (!Array.isArray(window._legacyPdfAnnotators)) window._legacyPdfAnnotators = [];
+    window._legacyPdfAnnotators.push(this);
 
     if (this.toolbar) this._renderToolbar();
     if (this.canvas) this._bindCanvasEvents();
@@ -41,13 +45,14 @@ class PdfAnnotator {
       <button type="button" class="annot-tool-btn active" data-tool="cursor" title="Navegar sem desenhar">Cursor</button>
       <button type="button" class="annot-tool-btn" data-tool="pen" title="Caneta para escrever/riscar">Caneta</button>
       <button type="button" class="annot-tool-btn" data-tool="highlighter" title="Marca-texto translúcido">Marca-texto</button>
-      <button type="button" class="annot-tool-btn" data-tool="text" title="Clique no PDF para escrever texto">Texto</button>
+      <button type="button" class="annot-tool-btn" data-tool="text" title="Clique na página para escrever ou editar texto">Texto</button>
+      <button type="button" class="annot-tool-btn" data-tool="eraser" title="Clique ou arraste sobre uma marcação para apagar">Borracha</button>
       <div class="row gap-xs align-center" style="margin:0 4px;">
         ${ANNOT_COLORS.map(
           (c) => `<button type="button" class="annot-color-dot ${c.hex === this.color ? "active" : ""}" data-acolor="${c.hex}" title="${c.name}" style="background:${c.hex};"></button>`
         ).join("")}
       </div>
-      <button type="button" class="annot-tool-btn" data-action="undo" title="Desfazer último traço">Desfazer</button>
+      <button type="button" class="annot-tool-btn" data-action="undo" title="Desfazer última ação (Ctrl+Z)">Desfazer</button>
       <button type="button" class="annot-tool-btn" data-action="clear" title="Limpar marcações desta página">Limpar</button>
     `;
 
@@ -66,19 +71,22 @@ class PdfAnnotator {
 
   setTool(tool) {
     this.tool = tool;
+    this._closeInlineTextEditor(true);
     if (this.toolbar) {
       this.toolbar.querySelectorAll("[data-tool]").forEach((b) => b.classList.toggle("active", b.dataset.tool === tool));
     }
     if (this.canvas) {
-      this.canvas.classList.remove("drawing", "text-mode");
+      this.canvas.classList.remove("drawing", "text-mode", "erasing");
       if (tool === "pen" || tool === "highlighter") this.canvas.classList.add("drawing");
       else if (tool === "text") this.canvas.classList.add("text-mode");
+      else if (tool === "eraser") this.canvas.classList.add("erasing");
     }
   }
 
   async attachSource(sourceId) {
     this.sourceId = sourceId;
     this.strokesByPage = {};
+    this.undoStacksByPage = {};
     this.setTool("cursor");
     if (!state.profile || !sourceId) return;
     try {
@@ -110,6 +118,148 @@ class PdfAnnotator {
     return { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) };
   }
 
+  _closeInlineTextEditor(commit = false) {
+    const existing = this.canvas?.parentElement?.querySelector(".pdf-inline-text-input");
+    if (!existing) return;
+    if (commit && typeof existing._commitFn === "function") {
+      existing._commitFn();
+    } else {
+      existing.remove();
+    }
+  }
+
+  _findTextStrokeNear(pt) {
+    const arr = this._pageStrokes();
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const s = arr[i];
+      if (s.type !== "text") continue;
+      if (Math.abs((s.x || 0) - pt.x) <= 0.14 && Math.abs((s.y || 0) - pt.y) <= 0.045) {
+        return { index: i, stroke: s };
+      }
+    }
+    return null;
+  }
+
+  _pushUndoSnapshot() {
+    const key = String(this.pageNum);
+    if (!this.undoStacksByPage[key]) this.undoStacksByPage[key] = [];
+    const snap = JSON.parse(JSON.stringify(this._pageStrokes()));
+    this.undoStacksByPage[key].push(snap);
+    if (this.undoStacksByPage[key].length > 40) this.undoStacksByPage[key].shift();
+  }
+
+  _distPointToSegment(pt, a, b) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-9) return Math.hypot(pt.x - a.x, pt.y - a.y);
+    const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+    return Math.hypot(pt.x - (a.x + t * dx), pt.y - (a.y + t * dy));
+  }
+
+  _eraseAtPoint(pt) {
+    const arr = this._pageStrokes();
+    const tol = 0.032;
+    let removed = false;
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const s = arr[i];
+      if (s.type === "text") {
+        if (Math.abs((s.x || 0) - pt.x) <= 0.14 && Math.abs((s.y || 0) - pt.y) <= 0.045) {
+          this._pushUndoSnapshot();
+          arr.splice(i, 1);
+          removed = true;
+          break;
+        }
+      } else if (Array.isArray(s.points) && s.points.length) {
+        let hit = false;
+        if (s.points.length === 1) {
+          hit = Math.hypot((s.points[0].x || 0) - pt.x, (s.points[0].y || 0) - pt.y) <= tol;
+        } else {
+          for (let j = 1; j < s.points.length; j++) {
+            if (this._distPointToSegment(pt, s.points[j - 1], s.points[j]) <= tol) {
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (hit) {
+          this._pushUndoSnapshot();
+          arr.splice(i, 1);
+          removed = true;
+          break;
+        }
+      }
+    }
+    if (removed) {
+      this.redraw();
+      this.scheduleSave();
+    }
+  }
+
+  _openInlineTextEditor(pt, existingHit = null) {
+    const parent = this.canvas?.parentElement;
+    if (!parent) return;
+    this._closeInlineTextEditor(true);
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "pdf-inline-text-input";
+    input.placeholder = "Digite aqui e pressione Enter...";
+    input.value = existingHit ? String(existingHit.stroke.text || "") : "";
+    const leftPct = Math.max(1, Math.min(72, (existingHit ? existingHit.stroke.x : pt.x) * 100));
+    const topPct = Math.max(2, Math.min(92, (existingHit ? existingHit.stroke.y : pt.y) * 100));
+    input.style.left = `${leftPct}%`;
+    input.style.top = `${topPct}%`;
+    input.style.color = this.color === "#111827" ? "#f8fafc" : this.color;
+
+    let finished = false;
+    const commit = () => {
+      if (finished) return;
+      finished = true;
+      const val = input.value.trim();
+      input.remove();
+      if (existingHit) {
+        this._pushUndoSnapshot();
+        if (val) {
+          existingHit.stroke.text = val;
+          existingHit.stroke.color = this.color;
+        } else {
+          this._pageStrokes().splice(existingHit.index, 1);
+        }
+        this.redraw();
+        this.scheduleSave();
+      } else if (val) {
+        this._pushUndoSnapshot();
+        this._pageStrokes().push({
+          type: "text",
+          color: this.color,
+          size: 16,
+          x: pt.x,
+          y: pt.y,
+          text: val,
+        });
+        this.redraw();
+        this.scheduleSave();
+      }
+    };
+    input._commitFn = commit;
+
+    input.addEventListener("keydown", (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        commit();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        finished = true;
+        input.remove();
+      }
+    });
+    input.addEventListener("blur", () => commit());
+    parent.appendChild(input);
+    setTimeout(() => input.focus(), 10);
+  }
+
   _bindCanvasEvents() {
     this.canvas.addEventListener("pointerdown", (e) => {
       if (this.tool === "cursor" || !this.sourceId) return;
@@ -117,24 +267,22 @@ class PdfAnnotator {
       const pt = this._normalizedPoint(e);
 
       if (this.tool === "text") {
-        const text = prompt("Digite a anotação para inserir neste ponto do PDF:");
-        if (text && text.trim()) {
-          this._pageStrokes().push({
-            type: "text",
-            color: this.color,
-            size: 16,
-            x: pt.x,
-            y: pt.y,
-            text: text.trim(),
-          });
-          this.redraw();
-          this.scheduleSave();
-        }
+        const hit = this._findTextStrokeNear(pt);
+        this._openInlineTextEditor(pt, hit);
+        return;
+      }
+
+      if (this.tool === "eraser") {
+        this.isDrawing = true;
+        this.currentStroke = null;
+        this.canvas.setPointerCapture(e.pointerId);
+        this._eraseAtPoint(pt);
         return;
       }
 
       this.isDrawing = true;
       this.canvas.setPointerCapture(e.pointerId);
+      this._pushUndoSnapshot();
       this.currentStroke = {
         type: this.tool,
         color: this.color,
@@ -147,8 +295,13 @@ class PdfAnnotator {
     });
 
     this.canvas.addEventListener("pointermove", (e) => {
-      if (!this.isDrawing || !this.currentStroke) return;
+      if (!this.isDrawing) return;
       e.preventDefault();
+      if (this.tool === "eraser") {
+        this._eraseAtPoint(this._normalizedPoint(e));
+        return;
+      }
+      if (!this.currentStroke) return;
       this.currentStroke.points.push(this._normalizedPoint(e));
       this.redraw();
     });
@@ -157,7 +310,7 @@ class PdfAnnotator {
       if (!this.isDrawing) return;
       this.isDrawing = false;
       this.currentStroke = null;
-      this.scheduleSave();
+      if (this.tool !== "eraser") this.scheduleSave();
     };
     this.canvas.addEventListener("pointerup", endDraw);
     this.canvas.addEventListener("pointercancel", endDraw);
@@ -200,17 +353,27 @@ class PdfAnnotator {
   }
 
   undo() {
+    const key = String(this.pageNum);
+    const stack = this.undoStacksByPage[key];
+    if (stack && stack.length) {
+      this.strokesByPage[key] = stack.pop();
+      this.redraw();
+      this.scheduleSave();
+      return true;
+    }
     const arr = this._pageStrokes();
-    if (!arr.length) return;
+    if (!arr.length) return false;
     arr.pop();
     this.redraw();
     this.scheduleSave();
+    return true;
   }
 
   clearPage() {
     const arr = this._pageStrokes();
     if (!arr.length) return;
     if (!confirm("Limpar todas as marcações e escritas desta página?")) return;
+    this._pushUndoSnapshot();
     this.strokesByPage[String(this.pageNum)] = [];
     this.redraw();
     this.scheduleSave();
@@ -236,8 +399,31 @@ class PdfAnnotator {
   }
 }
 
+window.PdfAnnotator = PdfAnnotator;
 window.lessonPdfAnnotator = null;
 window.simPdfAnnotator = null;
+
+// Global Ctrl+Z / Cmd+Z shortcut for active visible PDF annotator (Lessons, Simulados, Lists, Library)
+if (!window._legacyPdfCtrlZBound) {
+  window._legacyPdfCtrlZBound = true;
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || String(e.key || "").toLowerCase() !== "z") return;
+    const tag = (e.target?.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
+
+    const instances = window._legacyPdfAnnotators || [];
+    for (let i = instances.length - 1; i >= 0; i--) {
+      const inst = instances[i];
+      if (!inst || !inst.canvas || !inst.sourceId) continue;
+      const rect = inst.canvas.getBoundingClientRect();
+      if (rect.width > 20 && rect.height > 20) {
+        e.preventDefault();
+        inst.undo();
+        return;
+      }
+    }
+  });
+}
 
 // ---------------------------------------------------------------------------
 // 2. Spaced Repetition Reviews View (Curva de Ebbinghaus)
@@ -252,6 +438,7 @@ async function loadReviewsView() {
   const data = await api(`/api/profiles/${pid}/reviews`);
   const summary = data.summary || {};
   const items = data.items || [];
+  const qErrors = data.question_errors || [];
   const simErrors = data.simulado_errors || [];
   const flashcards = data.flashcards || [];
   cachedFlashcards = flashcards;
@@ -266,9 +453,70 @@ async function loadReviewsView() {
       <div class="stage-stat-box"><strong>${byStage["24h"] || 0}</strong><span>24 horas</span></div>
       <div class="stage-stat-box"><strong>${byStage["1_semana"] || 0}</strong><span>1 semana</span></div>
       <div class="stage-stat-box"><strong>${byStage["1_mes"] || 0}</strong><span>1 mês</span></div>
+      <div class="stage-stat-box"><strong>${summary.question_errors_due || 0}/${summary.question_errors_total || 0}</strong><span>Erros Questões</span></div>
       <div class="stage-stat-box"><strong>${summary.flashcards_due || 0}/${summary.flashcards_total || 0}</strong><span>Flashcards</span></div>
-      <div class="stage-stat-box"><strong>${summary.simulado_errors_total || 0}</strong><span>Erros Simulado</span></div>
+      <div class="stage-stat-box"><strong>${summary.simulado_errors_total || 0}</strong><span>Erros Sim./Lista</span></div>
     `;
+  }
+
+  // Render Question Error Spaced Repetition Section (Refazer na Curva de Ebbinghaus)
+  const qErrSec = document.getElementById("reviews-question-errors-section");
+  const showQErrSection = ["due", "question_errors", "all", "horas", "24h", "1_semana", "1_mes", "done"].includes(activeReviewFilter);
+  if (qErrSec) {
+    const filteredQErrors = qErrors.filter((q) => {
+      if (activeReviewFilter === "due") return q.status === "pendente" && (q.is_due_today || q.is_overdue);
+      if (activeReviewFilter === "done") return q.status === "concluida";
+      if (["horas", "24h", "1_semana", "1_mes"].includes(activeReviewFilter)) {
+        return q.status === "pendente" && q.stage === activeReviewFilter;
+      }
+      return q.status === "pendente";
+    });
+    const dueQErrors = qErrors.filter((q) => q.status === "pendente" && q.is_due);
+
+    if (!showQErrSection || (!filteredQErrors.length && activeReviewFilter !== "question_errors")) {
+      qErrSec.innerHTML = "";
+    } else if (!filteredQErrors.length) {
+      qErrSec.innerHTML = `
+        <div class="card" style="text-align:center;padding:22px;">
+          <h3 style="margin-top:0;">Nenhum erro pendente no Banco de questões - erros</h3>
+          <p class="muted" style="margin:0;">Sempre que você errar uma questão no Banco de Questões, ela aparece automaticamente aqui pronta para refazer no estilo Anki (Errei / Difícil / Médio / Fácil) com avanço automático em sequência.</p>
+        </div>
+      `;
+    } else if (activeReviewFilter === "question_errors") {
+      // Direct Anki-style continuous inline player: opens the first missed question immediately and auto-advances after rating!
+      renderInlineQuestionErrorAnkiDeck(qErrSec, filteredQErrors, 0);
+    } else {
+      qErrSec.innerHTML = `
+        <div class="card fc-deck-banner">
+          <div>
+            <strong>Banco de questões - erros (${filteredQErrors.length} questão(ões) • ${dueQErrors.length} para refazer hoje)</strong>
+            <div class="muted" style="font-size:0.82rem;">Refaça em sequência no estilo Anki (Errei → Hoje • Difícil → 24h • Médio → 1 Sem • Fácil → 1 Mês) com avanço automático.</div>
+          </div>
+          <div class="row gap-xs wrap">
+            ${
+              dueQErrors.length
+                ? `<button type="button" class="btn btn-primary btn-sm" id="btn-qerr-redo-due">Refazer Fila de Hoje (${dueQErrors.length})</button>`
+                : ""
+            }
+            <button type="button" class="btn ${dueQErrors.length ? "btn-secondary" : "btn-primary"} btn-sm" id="btn-qerr-open-deck">Abrir Banco de Erros (${filteredQErrors.length})</button>
+          </div>
+        </div>
+      `;
+      document.getElementById("btn-qerr-redo-due")?.addEventListener("click", () => {
+        activeReviewFilter = "question_errors";
+        document.querySelectorAll("#reviews-filter-bar .chip").forEach((c) => {
+          c.classList.toggle("active", c.dataset.revFilter === "question_errors");
+        });
+        loadReviewsView();
+      });
+      document.getElementById("btn-qerr-open-deck")?.addEventListener("click", () => {
+        activeReviewFilter = "question_errors";
+        document.querySelectorAll("#reviews-filter-bar .chip").forEach((c) => {
+          c.classList.toggle("active", c.dataset.revFilter === "question_errors");
+        });
+        loadReviewsView();
+      });
+    }
   }
 
   // Render Flashcards section (Deck banner on 'due'/'all', full interactive deck on 'flashcards')
@@ -438,7 +686,7 @@ async function loadReviewsView() {
       const prioLabels = { alta: "PRIORIDADE ALTA", media: "PRIORIDADE MÉDIA", baixa: "PRIORIDADE BAIXA" };
       simSec.innerHTML = `
         <div class="row space-between align-center" style="margin-bottom:2px;">
-          <strong style="font-size:0.95rem;">Blocos de Revisão — Erros de Simulado (${filteredErrors.length})</strong>
+          <strong style="font-size:0.95rem;">Blocos de Revisão — Erros de Simulados &amp; Listas (${filteredErrors.length})</strong>
           <small class="muted">Ordenados por prioridade e importância</small>
         </div>
         ${filteredErrors
@@ -457,7 +705,7 @@ async function loadReviewsView() {
                   <div class="row gap-xs align-center wrap">
                     <span class="priority-badge ${escapeHtml(e.priority)}">${prioLabels[e.priority] || "PRIORIDADE"}</span>
                     <strong>Q${String(e.question_num).padStart(2, "0")} • ${escapeHtml(e.subject)}</strong>
-                    <span class="badge">${escapeHtml(e.simulado_title)}</span>
+                    <span class="badge">${escapeHtml(e.source_kind === "lista_exercicios" ? "Lista" : "Simulado")}: ${escapeHtml(e.simulado_title)}</span>
                     ${e.exam_color && e.exam_color !== "Única" ? `<span class="badge">Caderno ${escapeHtml(e.exam_color)}</span>` : ""}
                     ${dueBadge}
                   </div>
@@ -508,7 +756,7 @@ async function loadReviewsView() {
   const listEl = document.getElementById("reviews-list");
   if (!listEl) return;
 
-  if (activeReviewFilter === "simulado_errors" || activeReviewFilter === "flashcards") {
+  if (activeReviewFilter === "simulado_errors" || activeReviewFilter === "flashcards" || activeReviewFilter === "question_errors") {
     listEl.innerHTML = "";
     return;
   }
@@ -604,6 +852,390 @@ async function loadReviewsView() {
 // ---------------------------------------------------------------------------
 // 2b. Flashcards — Interactive Flip Deck & PDF/Aula Generator
 // ---------------------------------------------------------------------------
+
+function renderInlineQuestionErrorAnkiDeck(container, queue, startIdx = 0) {
+  if (!state.profile || !container || !queue || !queue.length) return;
+  let curIdx = Math.max(0, Math.min(startIdx, queue.length - 1));
+  let selectedOpt = "";
+  let answeredRes = null;
+  let completedCount = 0;
+
+  function renderDeck() {
+    if (curIdx >= queue.length) {
+      container.innerHTML = `
+        <div class="card" style="text-align:center;padding:28px;">
+          <h3 style="margin:0 0 6px;">Sessão concluída — Banco de questões - erros</h3>
+          <p class="muted" style="margin:0 0 14px;">Você revisou ${completedCount} questão(ões) errada(s) em sequência no ritmo Anki.</p>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-qerr-inline-reload">Atualizar Fila</button>
+        </div>
+      `;
+      document.getElementById("btn-qerr-inline-reload")?.addEventListener("click", () => loadReviewsView());
+      return;
+    }
+
+    const q = queue[curIdx];
+    const opts = q.options || {};
+    const letters = Object.keys(opts).sort();
+    const stages = ["Horas", "24h", "1 Sem", "1 Mês"];
+    const sIdx = q.status === "concluida" ? 4 : Number(q.stage_index || 0);
+    const stageTrack = stages
+      .map((lbl, i) => {
+        const done = i < sIdx;
+        const curr = q.status !== "concluida" && i === sIdx;
+        const st = done
+          ? "background:var(--success);color:#fff;border-color:var(--success);"
+          : curr
+          ? "background:var(--accent);color:var(--primary-text);border-color:var(--accent);font-weight:700;"
+          : "color:var(--muted);border-color:var(--border);";
+        return `<span style="font-size:0.72rem;padding:2px 8px;border-radius:999px;border:1px solid;${st}">${done ? "✓ " : ""}${lbl}</span>`;
+      })
+      .join("");
+    const pct = Math.round(((curIdx + 1) / queue.length) * 100);
+    const easyNextLabel = Number(q.stage_index || 0) >= 3 ? "Dominada" : "1 mês";
+
+    container.innerHTML = `
+      <div class="card stack gap-md" style="padding:18px 20px;">
+        <div class="row space-between align-center wrap gap-xs">
+          <div class="row gap-xs align-center wrap">
+            <strong>Banco de questões - erros (${curIdx + 1} de ${queue.length})</strong>
+            <span class="badge badge-success">${escapeHtml(q.subject || "Geral")}</span>
+            ${q.topic ? `<span class="badge">${escapeHtml(q.topic)}</span>` : ""}
+            <span class="badge">${escapeHtml(q.exam_name || "ENEM")} ${q.exam_year || ""}</span>
+            <small class="muted">${q.error_count || 1} erro(s)</small>
+          </div>
+          <div class="row gap-xs align-center wrap">${stageTrack}</div>
+        </div>
+
+        <div class="progress-bar" style="height:5px;">
+          <div class="progress-fill" style="width:${pct}%;"></div>
+        </div>
+
+        <div class="qb-statement" style="white-space:pre-wrap;font-size:0.95rem;padding:14px 16px;border:1px solid var(--border);border-radius:10px;background:var(--bg-surface);">${escapeHtml(q.statement || "")}</div>
+
+        <div class="stack gap-xs" id="qerr-inline-opts">
+          ${letters
+            .map((L) => {
+              const isSel = selectedOpt === L;
+              let borderStyle = isSel ? "border-color:var(--accent);background:var(--bg-elevated);" : "border-color:var(--border);";
+              if (answeredRes) {
+                if (L === answeredRes.correct_option) borderStyle = "border-color:var(--success);background:rgba(16,185,129,0.14);";
+                else if (isSel && !answeredRes.is_correct) borderStyle = "border-color:var(--danger);background:rgba(239,68,68,0.14);";
+              }
+              return `
+                <button type="button" data-qi-opt="${L}" ${answeredRes ? "disabled" : ""} style="text-align:left;padding:10px 13px;border-radius:10px;border:1px solid;cursor:pointer;color:var(--text);background:transparent;display:flex;gap:10px;align-items:flex-start;${borderStyle}">
+                  <strong style="min-width:22px;">${L})</strong>
+                  <span class="qb-opt-text" style="line-height:1.45;">${escapeHtml(opts[L])}</span>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+
+        ${
+          !answeredRes
+            ? `
+            <div class="row space-between align-center wrap gap-xs">
+              <button type="button" id="btn-qi-reveal" class="btn btn-ghost btn-sm">Revelar Gabarito &amp; Resolução</button>
+              <button type="button" id="btn-qi-submit" class="btn btn-primary" ${!selectedOpt ? "disabled" : ""}>Confirmar Resposta</button>
+            </div>
+            `
+            : `
+            <div class="stack gap-sm" style="padding:14px 16px;border-radius:10px;border:1px solid ${answeredRes.is_correct ? "var(--success)" : "var(--danger)"};background:var(--bg-surface);">
+              <div class="row space-between align-center wrap gap-xs">
+                <strong style="color:${answeredRes.is_correct ? "var(--success)" : "var(--danger)"};">
+                  ${answeredRes.revealed_only ? "Gabarito Revelado" : answeredRes.is_correct ? "Correto!" : "Incorreto"} • Gabarito Oficial: Letra ${escapeHtml(answeredRes.correct_option)}
+                </strong>
+                ${answeredRes.xp_gained ? `<span class="badge badge-success">+${answeredRes.xp_gained} XP</span>` : ""}
+              </div>
+              ${
+                answeredRes.bizu_solution
+                  ? `<div style="font-size:0.85rem;"><strong>Resumo &amp; Bizu:</strong> ${escapeHtml(answeredRes.bizu_solution)}</div>`
+                  : ""
+              }
+              ${
+                answeredRes.detailed_solution
+                  ? `<div class="qb-detailed-box" style="white-space:pre-wrap;font-size:0.84rem;padding-top:8px;border-top:1px solid var(--border);">${escapeHtml(answeredRes.detailed_solution)}</div>`
+                  : ""
+              }
+            </div>
+
+            <div>
+              <div class="muted" style="font-size:0.8rem;margin-bottom:8px;">
+                Como foi lembrar e corrigir esse erro? (Avança automaticamente para a próxima questão!)
+              </div>
+              <div class="fc-rating-row">
+                <button type="button" class="btn btn-danger-ghost" data-qi-rate="errei"><strong>Errei</strong><small class="block muted">Hoje (Horas)</small></button>
+                <button type="button" class="btn btn-secondary" data-qi-rate="dificil"><strong>Difícil</strong><small class="block muted">24 horas</small></button>
+                <button type="button" class="btn btn-secondary" data-qi-rate="medio"><strong>Médio</strong><small class="block muted">1 semana</small></button>
+                <button type="button" class="btn btn-primary" data-qi-rate="facil"><strong>Fácil</strong><small class="block" style="opacity:0.8;">${easyNextLabel}</small></button>
+              </div>
+            </div>
+            `
+        }
+      </div>
+
+      ${
+        queue.length > 1
+          ? `
+          <details class="card" style="padding:12px 16px;">
+            <summary style="cursor:pointer;font-weight:600;font-size:0.86rem;">Ver fila completa (${queue.length} questões erradas)</summary>
+            <div class="stack gap-xs" style="margin-top:10px;">
+              ${queue
+                .map((item, idx) => {
+                  const sn = String(item.statement || "").replace(/\s+/g, " ").trim().slice(0, 120);
+                  return `
+                    <button type="button" class="list-row" data-qi-jump="${idx}" style="text-align:left;cursor:pointer;border:1px solid ${idx === curIdx ? "var(--accent)" : "var(--border)"};border-radius:8px;padding:8px 10px;background:transparent;">
+                      <span style="font-size:0.82rem;"><strong>#${idx + 1}</strong> • ${escapeHtml(item.subject || "Geral")} (${escapeHtml(item.exam_name || "")} ${item.exam_year || ""}) — ${escapeHtml(sn)}...</span>
+                    </button>
+                  `;
+                })
+                .join("")}
+            </div>
+          </details>
+          `
+          : ""
+      }
+    `;
+
+    container.querySelectorAll("[data-qi-opt]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (answeredRes) return;
+        selectedOpt = btn.dataset.qiOpt;
+        renderDeck();
+      })
+    );
+
+    document.getElementById("btn-qi-reveal")?.addEventListener("click", () => {
+      answeredRes = {
+        revealed_only: true,
+        is_correct: false,
+        correct_option: q.correct_option || "A",
+        bizu_solution: q.bizu_solution || "",
+        detailed_solution: q.detailed_solution || "",
+      };
+      renderDeck();
+    });
+
+    document.getElementById("btn-qi-submit")?.addEventListener("click", async () => {
+      if (!selectedOpt) return;
+      const b = document.getElementById("btn-qi-submit");
+      if (b) b.disabled = true;
+      const res = await api(`/api/profiles/${state.profile.id}/questions/${q.question_id || q.id}/attempt`, {
+        method: "POST",
+        body: { selected_option: selectedOpt, elapsed_seconds: 0 },
+      });
+      answeredRes = res;
+      if (res.xp_summary && window.MedInteliHub?.renderXpSidebar) {
+        window.MedInteliHub.renderXpSidebar(res.xp_summary);
+      }
+      renderDeck();
+    });
+
+    container.querySelectorAll("[data-qi-rate]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const rating = btn.dataset.qiRate;
+        container.querySelectorAll("[data-qi-rate]").forEach((x) => { x.disabled = true; });
+        try {
+          const rRes = await api(
+            `/api/profiles/${state.profile.id}/reviews/question-errors/${q.question_id || q.id}/rate`,
+            { method: "POST", body: { rating } }
+          );
+          q.stage = rRes.stage;
+          q.stage_index = rRes.stage_index;
+          q.status = rRes.status;
+          completedCount += 1;
+          toast(rRes.message || "Avaliação salva!");
+          // Auto-advance immediately to the next missed question in sequence!
+          curIdx += 1;
+          selectedOpt = "";
+          answeredRes = null;
+          renderDeck();
+        } catch (err) {
+          toast(err.message, true);
+          container.querySelectorAll("[data-qi-rate]").forEach((x) => { x.disabled = false; });
+        }
+      })
+    );
+
+    container.querySelectorAll("[data-qi-jump]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        curIdx = Number(btn.dataset.qiJump || 0);
+        selectedOpt = "";
+        answeredRes = null;
+        renderDeck();
+      })
+    );
+  }
+
+  renderDeck();
+}
+
+function openRedoQuestionReviewModal(queue, startIdx = 0) {
+  if (!state.profile || !queue || !queue.length) return;
+  let curIdx = Math.max(0, Math.min(startIdx, queue.length - 1));
+  let selectedOpt = "";
+  let answeredRes = null;
+
+  function renderCurrent() {
+    const q = queue[curIdx];
+    const opts = q.options || {};
+    const letters = Object.keys(opts).sort();
+    const stages = ["Horas", "24h", "1 Sem", "1 Mês"];
+    const sIdx = q.status === "concluida" ? 4 : Number(q.stage_index || 0);
+    const stageTrack = stages
+      .map((lbl, i) => {
+        const done = i < sIdx;
+        const curr = q.status !== "concluida" && i === sIdx;
+        const st = done
+          ? "background:var(--success);color:#fff;border-color:var(--success);"
+          : curr
+          ? "background:var(--accent);color:var(--primary-text);border-color:var(--accent);font-weight:700;"
+          : "color:var(--muted);border-color:var(--border);";
+        return `<span style="font-size:0.74rem;padding:3px 9px;border-radius:999px;border:1px solid;${st}">${done ? "✓ " : ""}${lbl}</span>`;
+      })
+      .join("");
+
+    openModal(
+      `Revisão Espaçada — Refazer Questão (${curIdx + 1}/${queue.length})`,
+      `
+      <div class="stack gap-md">
+        <div class="row space-between align-center wrap gap-xs">
+          <div class="row gap-xs align-center wrap">
+            <span class="badge badge-success">${escapeHtml(q.subject || "Geral")}</span>
+            ${q.topic ? `<span class="badge">${escapeHtml(q.topic)}</span>` : ""}
+            <span class="badge">${escapeHtml(q.exam_name || "ENEM")} ${q.exam_year || ""}</span>
+          </div>
+          <div class="row gap-xs align-center wrap">${stageTrack}</div>
+        </div>
+
+        <div style="white-space:pre-wrap;font-size:0.93rem;line-height:1.6;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);max-height:260px;overflow-y:auto;">${escapeHtml(q.statement || "")}</div>
+
+        <div class="stack gap-xs" id="qrev-opts">
+          ${letters
+            .map((L) => {
+              const isSel = selectedOpt === L;
+              let borderStyle = isSel ? "border-color:var(--accent);background:var(--bg-elevated);" : "border-color:var(--border);";
+              if (answeredRes) {
+                if (L === answeredRes.correct_option) borderStyle = "border-color:var(--success);background:rgba(16,185,129,0.14);";
+                else if (isSel && !answeredRes.is_correct) borderStyle = "border-color:var(--danger);background:rgba(239,68,68,0.14);";
+              }
+              return `
+                <button type="button" data-qrev-opt="${L}" ${answeredRes ? "disabled" : ""} style="text-align:left;padding:10px 12px;border-radius:10px;border:1px solid;cursor:pointer;color:var(--text);background:transparent;display:flex;gap:10px;align-items:flex-start;${borderStyle}">
+                  <strong style="min-width:22px;">${L})</strong>
+                  <span style="line-height:1.45;">${escapeHtml(opts[L])}</span>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+
+        ${
+          answeredRes
+            ? `
+            <div class="stack gap-sm" style="padding:12px 14px;border-radius:10px;border:1px solid ${answeredRes.is_correct ? "var(--success)" : "var(--danger)"};background:var(--bg-elevated);">
+              <div class="row space-between align-center wrap gap-xs">
+                <strong style="color:${answeredRes.is_correct ? "var(--success)" : "var(--danger)"};">
+                  ${answeredRes.is_correct ? "Correto!" : "Incorreto"} • Gabarito Oficial: Letra ${escapeHtml(answeredRes.correct_option)}
+                </strong>
+                <span class="badge badge-success">+${answeredRes.xp_gained || 5} XP</span>
+              </div>
+              ${
+                answeredRes.bizu_solution
+                  ? `<div style="font-size:0.84rem;"><strong>Resumo &amp; Bizu:</strong> ${escapeHtml(answeredRes.bizu_solution)}</div>`
+                  : ""
+              }
+              ${
+                answeredRes.detailed_solution
+                  ? `<div style="white-space:pre-wrap;font-size:0.83rem;line-height:1.5;padding-top:6px;border-top:1px solid var(--border);max-height:220px;overflow-y:auto;">${escapeHtml(answeredRes.detailed_solution)}</div>`
+                  : ""
+              }
+            </div>
+            <div>
+              <div class="muted" style="font-size:0.78rem;margin-bottom:6px;">Avalie a lembrança e correção (avança automaticamente para a próxima!):</div>
+              <div class="fc-rating-row">
+                <button type="button" class="btn btn-danger-ghost" data-qrev-rate="errei"><strong>Errei</strong><small class="block muted">Hoje</small></button>
+                <button type="button" class="btn btn-secondary" data-qrev-rate="dificil"><strong>Difícil</strong><small class="block muted">24h</small></button>
+                <button type="button" class="btn btn-secondary" data-qrev-rate="medio"><strong>Médio</strong><small class="block muted">1 sem</small></button>
+                <button type="button" class="btn btn-primary" data-qrev-rate="facil"><strong>Fácil</strong><small class="block" style="opacity:0.8;">${Number(q.stage_index || 0) >= 3 ? "Dominada" : "1 mês"}</small></button>
+              </div>
+            </div>
+            `
+            : ""
+        }
+
+        <div class="form-actions">
+          <button type="button" id="qrev-close" class="btn btn-ghost">Fechar</button>
+          ${
+            !answeredRes
+              ? `<button type="button" id="qrev-submit" class="btn btn-primary" ${!selectedOpt ? "disabled" : ""}>Confirmar Resposta</button>`
+              : ""
+          }
+        </div>
+      </div>
+      `,
+      true
+    );
+
+    document.querySelectorAll("[data-qrev-opt]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (answeredRes) return;
+        selectedOpt = btn.dataset.qrevOpt;
+        renderCurrent();
+      })
+    );
+    document.getElementById("qrev-close")?.addEventListener("click", async () => {
+      closeModal();
+      await loadReviewsView();
+    });
+    document.getElementById("qrev-submit")?.addEventListener("click", async () => {
+      if (!selectedOpt) return;
+      const submitBtn = document.getElementById("qrev-submit");
+      if (submitBtn) submitBtn.disabled = true;
+      const res = await api(`/api/profiles/${state.profile.id}/questions/${q.question_id || q.id}/attempt`, {
+        method: "POST",
+        body: { selected_option: selectedOpt, elapsed_seconds: 0 },
+      });
+      answeredRes = res;
+      if (res.xp_summary && window.MedInteliHub?.renderXpSidebar) {
+        window.MedInteliHub.renderXpSidebar(res.xp_summary);
+      }
+      renderCurrent();
+    });
+    document.querySelectorAll("[data-qrev-rate]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const rating = btn.dataset.qrevRate;
+        document.querySelectorAll("[data-qrev-rate]").forEach((x) => { x.disabled = true; });
+        const rRes = await api(
+          `/api/profiles/${state.profile.id}/reviews/question-errors/${q.question_id || q.id}/rate`,
+          { method: "POST", body: { rating } }
+        );
+        toast(rRes.message || "Agendado!");
+        if (curIdx + 1 < queue.length) {
+          curIdx += 1;
+          selectedOpt = "";
+          answeredRes = null;
+          renderCurrent();
+        } else {
+          closeModal();
+          await loadReviewsView();
+        }
+      })
+    );
+    document.getElementById("qrev-next")?.addEventListener("click", () => {
+      curIdx += 1;
+      selectedOpt = "";
+      answeredRes = null;
+      renderCurrent();
+    });
+    document.getElementById("qrev-finish")?.addEventListener("click", async () => {
+      closeModal();
+      toast("Sessão de Revisão Espaçada concluída!");
+      await loadReviewsView();
+    });
+  }
+
+  renderCurrent();
+}
 
 function openFlashcardsStudyModal(cards, deckTitle = "Sessão de Flashcards") {
   if (!cards || !cards.length) {
@@ -843,14 +1475,22 @@ async function showFlashcardEditorModal(existing = null, defaultLessonId = null)
           `
           : ""
       }
+      <label>Tipo de Flashcard (Boas Práticas)
+        <select id="fc-ed-type" class="input">
+          <option value="qa" ${(existing?.card_type || "qa") === "qa" ? "selected" : ""}>Pergunta &amp; Resposta Ativa (1 ideia por cartão)</option>
+          <option value="cloze" ${existing?.card_type === "cloze" ? "selected" : ""}>Lacuna / Cloze (use {{termo}} na frente para ocultar [...])</option>
+          <option value="error" ${existing?.card_type === "error" ? "selected" : ""}>Armadilha / Erro Comum (o que evitar na prova)</option>
+        </select>
+      </label>
       <label>Frente (Pergunta / Gatilho)
-        <textarea id="fc-ed-front" class="input" rows="2" required placeholder="Ex: Quais são os 5 elementos obrigatórios da Proposta de Intervenção no ENEM?">${escapeHtml(existing?.front || "")}</textarea>
+        <textarea id="fc-ed-front" class="input" rows="2" required placeholder="Ex: A 2ª Lei de Newton afirma que {{F = m · a}} ou Qual a diferença entre X e Y?">${escapeHtml(existing?.front || "")}</textarea>
       </label>
-      <label>Verso (Resposta)
-        <textarea id="fc-ed-back" class="input" rows="3" required placeholder="Ex: Agente, Ação, Meio/Modo, Efeito/Finalidade e Detalhamento.">${escapeHtml(existing?.back || "")}</textarea>
+      <label>Verso (Resposta objetiva — evite textões)
+        <textarea id="fc-ed-back" class="input" rows="3" required placeholder="Ex: F = m · a (Força resultante = massa × aceleração).">${escapeHtml(existing?.back || "")}</textarea>
+        <small id="fc-ed-quality-hint" class="muted" style="font-size:0.75rem;">Regra de ouro: 1 única ideia por cartão e resposta direta com suas próprias palavras.</small>
       </label>
-      <label>Dica (opcional)
-        <input type="text" id="fc-ed-hint" class="input" value="${escapeHtml(existing?.hint || "")}" placeholder="Ex: Mnemonico AAMED" />
+      <label>Dica / Mnemônico (opcional)
+        <input type="text" id="fc-ed-hint" class="input" value="${escapeHtml(existing?.hint || "")}" placeholder="Ex: Mnemônico ou palavra-chave de gatilho" />
       </label>
       <div class="form-actions">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
@@ -860,15 +1500,30 @@ async function showFlashcardEditorModal(existing = null, defaultLessonId = null)
     `
   );
 
+  const backInput = document.getElementById("fc-ed-back");
+  const qualityHint = document.getElementById("fc-ed-quality-hint");
+  backInput?.addEventListener("input", () => {
+    const len = backInput.value.trim().length;
+    if (len > 240) {
+      qualityHint.textContent = `Atenção (${len} caracteres): resposta longa demais — prefira dividir em 2 cartões curtos (atomicidade).`;
+      qualityHint.style.color = "var(--warning, #eab308)";
+    } else {
+      qualityHint.textContent = "Excelente tamanho objetivo (1 ideia por cartão).";
+      qualityHint.style.color = "var(--muted)";
+    }
+  });
+
   document.getElementById("form-fc-editor").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const front = document.getElementById("fc-ed-front").value.trim();
+    const rawFront = document.getElementById("fc-ed-front").value.trim();
+    const card_type = document.getElementById("fc-ed-type")?.value || "qa";
+    const front = card_type === "cloze" ? rawFront.replace(/\{\{(.+?)\}\}/g, "[...]") : rawFront;
     const back = document.getElementById("fc-ed-back").value.trim();
     const hint = document.getElementById("fc-ed-hint").value.trim();
     if (isEdit) {
       await api(`/api/profiles/${pid}/flashcards/${existing.id}`, {
         method: "PATCH",
-        body: { front, back, hint },
+        body: { front, back, hint, card_type },
       });
       toast("Flashcard atualizado!");
     } else {
@@ -880,6 +1535,7 @@ async function showFlashcardEditorModal(existing = null, defaultLessonId = null)
           front,
           back,
           hint,
+          card_type,
           source_type: "manual",
         },
       });
@@ -1128,6 +1784,17 @@ const TRACK_SUBJECTS_MAP = {
     "História",
     "Geografia",
   ],
+  concurso: [
+    "Língua Portuguesa",
+    "Raciocínio Lógico-Matemático",
+    "Informática",
+    "Direito Constitucional",
+    "Direito Administrativo",
+    "Ética no Serviço Público",
+    "Administração Pública",
+    "Atualidades",
+    "Redação / Prova Discursiva",
+  ],
 };
 
 // Exact subjects per specific exam / military concurso (no irrelevant subjects!)
@@ -1157,6 +1824,13 @@ const EXAM_SPECIFIC_SUBJECTS_MAP = [
   { key: "ufsc", label: "UFSC", track: "vestibular", keywords: ["ufsc"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Obras Literárias (UFSC)", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Língua Estrangeira"] },
   { key: "unb", label: "UnB (Cebraspe)", track: "vestibular", keywords: ["unb", "cebraspe"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Filosofia e Sociologia", "Língua Estrangeira"] },
   { key: "famerp", label: "FAMERP / Medicina SP", track: "vestibular", keywords: ["famerp", "famema", "santa casa", "einstein", "unifesp", "puc", "mackenzie"], subjects: ["Redação", "Língua Portuguesa e Literatura", "Matemática", "Física", "Química", "Biologia", "História", "Geografia", "Inglês"] },
+  // Concursos Públicos
+  { key: "pf", label: "Polícia Federal", track: "concurso", keywords: ["policia federal", "pf"], subjects: ["Língua Portuguesa", "Informática", "Contabilidade Geral", "Estatística", "Raciocínio Lógico-Matemático", "Direito Administrativo", "Direito Constitucional", "Direito Penal", "Direito Processual Penal", "Legislação Especial / Extravagante", "Redação / Prova Discursiva"] },
+  { key: "prf", label: "PRF", track: "concurso", keywords: ["prf", "policia rodoviaria"], subjects: ["Língua Portuguesa", "Raciocínio Lógico-Matemático", "Informática", "Física Aplicada", "Ética no Serviço Público", "Legislação de Trânsito (CTB)", "Direito Administrativo", "Direito Constitucional", "Direito Penal", "Direito Processual Penal", "Direitos Humanos", "Redação / Prova Discursiva"] },
+  { key: "receita", label: "Receita Federal / Fiscal", track: "concurso", keywords: ["receita federal", "auditor fiscal", "sefaz", "fiscal"], subjects: ["Língua Portuguesa", "Raciocínio Lógico-Matemático", "Estatística", "Economia e Finanças", "Administração Pública", "Direito Constitucional", "Direito Administrativo", "Direito Tributário", "Contabilidade Geral", "Auditoria"] },
+  { key: "tribunais", label: "Tribunais (TRT/TJ/TRE/TRF)", track: "concurso", keywords: ["tribunal", "tribunais", "trt", "tj", "tre", "trf", "judiciario"], subjects: ["Língua Portuguesa", "Raciocínio Lógico-Matemático", "Informática", "Direito Constitucional", "Direito Administrativo", "Direito Civil", "Direito Processual Civil", "Direito Penal", "Direito Processual Penal", "Ética no Serviço Público"] },
+  { key: "bancaria", label: "Carreira Bancária (BB/Caixa)", track: "concurso", keywords: ["banco do brasil", "caixa", "bancaria", "escriturario"], subjects: ["Língua Portuguesa", "Língua Inglesa", "Matemática Financeira", "Raciocínio Lógico-Matemático", "Atualidades", "Conhecimentos Bancários", "Informática", "Vendas e Negociação", "Redação / Prova Discursiva"] },
+  { key: "inss", label: "INSS", track: "concurso", keywords: ["inss", "previdenciaria"], subjects: ["Língua Portuguesa", "Ética no Serviço Público", "Direito Constitucional", "Direito Administrativo", "Informática", "Raciocínio Lógico-Matemático", "Direito Previdenciário"] },
 ];
 
 function resolveSurveySubjects(activeTracks, examName = "", targetSegment = "") {
@@ -1184,7 +1858,7 @@ function resolveSurveySubjects(activeTracks, examName = "", targetSegment = "") 
     }
   });
 
-  const trackFallbacks = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar" };
+  const trackFallbacks = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar", concurso: "Concursos Públicos" };
   activeTracks.forEach((tr) => {
     if (!coveredTracks.has(tr)) {
       labels.push(trackFallbacks[tr] || tr);
@@ -1215,11 +1889,13 @@ const SEGMENT_PRESETS_BY_TRACK = {
   enem: ["Medicina", "Direito", "Psicologia", "Engenharia", "Ciência da Computação", "Odontologia", "Arquitetura"],
   vestibular: ["Medicina", "Direito", "Psicologia", "Engenharia", "Ciência da Computação", "Odontologia", "Economia"],
   militar: ["ITA", "IME", "AFA", "EsPCEx", "EFOMM", "Escola Naval", "EPCAR", "Colégio Naval", "ESA", "EEAR", "EAM"],
+  concurso: ["Polícia Federal", "PRF", "Tribunais (TRT/TJ)", "Receita Federal", "Banco do Brasil / Caixa", "INSS", "Administrativo", "TI / Dados", "Saúde / SUS"],
 };
 
 const EXAM_NAME_CHIPS_BY_TRACK = {
   vestibular: ["FUVEST", "UNICAMP", "UNESP", "UERJ", "UECE", "UFRGS", "UFPR", "UFSC", "UnB", "FAMERP", "Santa Casa", "Albert Einstein"],
   militar: ["ITA", "IME", "AFA", "EsPCEx", "EFOMM", "Escola Naval", "EPCAR", "Colégio Naval", "ESA", "EEAR", "EAM"],
+  concurso: ["Polícia Federal", "PRF", "Receita Federal", "TRT / TJ / TRE", "Banco do Brasil", "Caixa", "INSS", "Prefeitura / Estadual"],
 };
 
 function showStudySurveyModal(onDone = null) {
@@ -1253,7 +1929,39 @@ function showStudySurveyModal(onDone = null) {
     subject_difficulties: { ...(diag.subject_difficulties || {}) },
     blockers: new Set(diag.blockers || []),
     blockers_feeling: diag.blockers_feeling || "",
+    showEditalBox: false,
+    edital: null,
+    editalSubjects: [],
   };
+
+  const KNOWN_CONCURSO_PRESETS = [
+    "policia federal",
+    "pf",
+    "prf",
+    "policia rodoviaria",
+    "receita federal",
+    "trt",
+    "tj",
+    "tre",
+    "trf",
+    "tribunal",
+    "banco do brasil",
+    "caixa",
+    "inss",
+  ];
+
+  function isConcursoWithoutPreset(examNameVal) {
+    if (!draft.exam_categories.has("concurso")) return false;
+    const norm = String(examNameVal || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .trim();
+    if (!norm || norm === "concurso publico" || norm.includes("outro") || norm.includes("prefeitura") || norm.includes("estadual") || norm.includes("edital")) {
+      return true;
+    }
+    return !KNOWN_CONCURSO_PRESETS.some((k) => norm.includes(k));
+  }
 
   function advance(autoDelay = 160) {
     if (draft.step < TOTAL_STEPS) {
@@ -1265,7 +1973,7 @@ function showStudySurveyModal(onDone = null) {
   }
 
   function orderedDraftTracks() {
-    const ordered = ["enem", "vestibular", "militar"].filter((t) => draft.exam_categories.has(t));
+    const ordered = ["enem", "vestibular", "militar", "concurso"].filter((t) => draft.exam_categories.has(t));
     return ordered.length ? ordered : ["enem"];
   }
 
@@ -1273,7 +1981,13 @@ function showStudySurveyModal(onDone = null) {
     const pct = Math.round((draft.step / TOTAL_STEPS) * 100);
     const activeTracks = orderedDraftTracks();
     draft.exam_category = activeTracks[0];
-    const resolved = resolveSurveySubjects(activeTracks, draft.exam_name, draft.target_segment);
+    const resolved =
+      draft.exam_categories.has("concurso") && draft.editalSubjects.length
+        ? {
+            examLabel: `${draft.edital?.title || draft.exam_name} — ${draft.target_segment || "Vaga"}`,
+            subjects: [...draft.editalSubjects],
+          }
+        : resolveSurveySubjects(activeTracks, draft.exam_name, draft.target_segment);
     const subjects = resolved.subjects;
     subjects.forEach((s) => {
       if (!draft.subject_difficulties[s]) draft.subject_difficulties[s] = "medio";
@@ -1297,12 +2011,30 @@ function showStudySurveyModal(onDone = null) {
 
     if (draft.step === 1) {
       const hasCustomTrack = activeTracks.some((t) => t !== "enem");
+      const hasConcurso = draft.exam_categories.has("concurso");
       const examChips = [];
       activeTracks.forEach((tr) => {
         (EXAM_NAME_CHIPS_BY_TRACK[tr] || []).forEach((ex) => {
           if (!examChips.includes(ex)) examChips.push(ex);
         });
       });
+      const needsEditalPrompt = hasConcurso && (draft.showEditalBox || Boolean(draft.edital) || isConcursoWithoutPreset(draft.exam_name));
+      const ed = draft.edital;
+      const edRolesHtml = ed
+        ? (ed.roles || [])
+            .map((r) => {
+              const isSel = r.name === ed.selected_role;
+              return `
+                <button type="button" class="edital-role-card ${isSel ? "selected" : ""}" data-wiz-ed-role="${escapeHtml(r.name)}">
+                  <div class="row space-between align-center gap-xs">
+                    <strong style="font-size:0.84rem;">${escapeHtml(r.name)}</strong>
+                    <span class="badge ${isSel ? "badge-success" : ""}">${(r.subjects || []).length} mat.</span>
+                  </div>
+                </button>`;
+            })
+            .join("")
+        : "";
+
       questionHtml = `
         <h3 class="wizard-question-title">Quais provas você está preparando neste perfil?</h3>
         <p class="wizard-question-sub">Você pode marcar <strong>1 ou mais nichos</strong> (ex: ENEM + Vestibular). A aba de Simulados e as matérias da pesquisa serão filtradas exatamente para a prova escolhida.</p>
@@ -1311,6 +2043,7 @@ function showStudySurveyModal(onDone = null) {
             ["enem", "ENEM", "SISU, ProUni e universidades federais"],
             ["vestibular", "Vestibular Específico", "FUVEST, UECE, UNICAMP, UNESP, UERJ e outros"],
             ["militar", "Carreira Militar", "ITA, IME, EsPCEx, AFA, EFOMM, Escola Naval, EPCAR, ESA, EEAR..."],
+            ["concurso", "Concursos Públicos", "PF, PRF, Tribunais, Receita Federal, Bancos, INSS ou via Edital próprio"],
           ]
             .map(
               ([k, lbl, sub]) => `
@@ -1330,10 +2063,52 @@ function showStudySurveyModal(onDone = null) {
                   (ex) => `<button type="button" class="chip chip-sm ${draft.exam_name.toLowerCase().includes(ex.toLowerCase()) ? "active" : ""}" data-exam-chip="${escapeHtml(ex)}">${escapeHtml(ex)}</button>`
                 )
                 .join("")}
+              ${
+                hasConcurso
+                  ? `<button type="button" class="chip chip-sm ${needsEditalPrompt ? "active" : ""}" id="btn-wiz-other-edital">+ Outro concurso (enviar Edital)</button>`
+                  : ""
+              }
             </div>
-            <input type="text" id="wiz-exam-name" class="input" value="${escapeHtml(draft.exam_name)}" placeholder="Ex: FUVEST, UECE, AFA, EsPCEx, ITA, ESA, EEAR..." />
+            <input type="text" id="wiz-exam-name" class="input" value="${escapeHtml(draft.exam_name)}" placeholder="${hasConcurso ? "Ex: Polícia Federal, INSS, ou digite seu concurso e envie o edital abaixo..." : "Ex: FUVEST, UECE, AFA, EsPCEx, ITA, ESA, EEAR..."}" />
           </label>
         </div>
+        ${
+          hasConcurso
+            ? `
+            <div id="wiz-edital-inline-box" class="card fb-section-card stack gap-sm ${needsEditalPrompt ? "" : "hidden"}" style="margin-top:10px;">
+              <div class="row space-between align-center wrap gap-xs">
+                <strong style="font-size:0.88rem;">Envie o Edital do seu Concurso</strong>
+                <span class="badge">Filtra matérias por vaga</span>
+              </div>
+              <small class="muted">Como sua vaga/concurso não está entre os modelos prontos acima, envie o edital (PDF, DOCX, TXT, URL ou texto) para o Legacy extrair as vagas e filtrar só as matérias da sua vaga.</small>
+              <div class="form-row-2">
+                <input type="file" id="wiz-ed-file" class="input input-sm" accept=".pdf,.docx,.txt,.md" />
+                <input type="url" id="wiz-ed-url" class="input input-sm" placeholder="Ou cole a URL do edital (opcional)" />
+              </div>
+              <textarea id="wiz-ed-text" class="input" rows="2" placeholder="Ou cole o trecho de Vagas e Conteúdo Programático do edital..."></textarea>
+              <div class="row space-between align-center wrap gap-xs">
+                <small id="wiz-ed-status" class="muted">${ed ? `Edital carregado: ${escapeHtml(ed.title)} (${(ed.roles || []).length} vaga(s))` : "Envie o arquivo ou cole o texto e clique em Ler Edital."}</small>
+                <button type="button" id="btn-wiz-ed-analyze" class="btn btn-primary btn-sm">Ler Edital e Extrair Vagas</button>
+              </div>
+              ${
+                ed
+                  ? `
+                  <div class="stack gap-xs" style="border-top:1px solid var(--border);padding-top:10px;">
+                    <small><strong>Escolha a vaga disponível no edital:</strong></small>
+                    <div class="edital-roles-grid" id="wiz-ed-roles">${edRolesHtml}</div>
+                    ${
+                      draft.editalSubjects.length
+                        ? `<div class="muted" style="font-size:0.8rem;"><strong>Matérias filtradas (${draft.editalSubjects.length}):</strong> ${draft.editalSubjects.map(escapeHtml).join(" • ")}</div>`
+                        : ""
+                    }
+                  </div>
+                  `
+                  : ""
+              }
+            </div>
+            `
+            : ""
+        }
       `;
     } else if (draft.step === 2) {
       const segs = [];
@@ -1568,7 +2343,7 @@ function showStudySurveyModal(onDone = null) {
         const tracks = orderedDraftTracks();
         draft.exam_category = tracks[0];
         const enameEl = document.getElementById("wiz-exam-name");
-        const trackNames = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar" };
+        const trackNames = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar", concurso: "Concurso Público" };
         if (enameEl && tracks.some((t) => t !== "enem")) {
           draft.exam_name = enameEl.value.trim() || tracks.map((t) => trackNames[t] || t).join(" + ");
         } else {
@@ -1607,7 +2382,7 @@ function showStudySurveyModal(onDone = null) {
           }
           const tracks = orderedDraftTracks();
           draft.exam_category = tracks[0];
-          const names = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar" };
+          const names = { enem: "ENEM", vestibular: "Vestibular", militar: "Carreira Militar", concurso: "Concurso Público" };
           draft.exam_name = tracks.some((t) => t !== "enem")
             ? tracks.map((t) => names[t] || t).join(" + ")
             : "ENEM";
@@ -1624,11 +2399,130 @@ function showStudySurveyModal(onDone = null) {
             draft.exam_name = ex;
           }
           if (inp) inp.value = draft.exam_name;
-          document.querySelectorAll("#wiz-q1-exam-chips [data-exam-chip]").forEach((c) =>
-            c.classList.toggle("active", c === chip)
-          );
+          draft.showEditalBox = isConcursoWithoutPreset(draft.exam_name);
+          if (!draft.showEditalBox) {
+            draft.edital = null;
+            draft.editalSubjects = [];
+          }
+          renderWizardStep();
         });
       });
+      document.getElementById("btn-wiz-other-edital")?.addEventListener("click", () => {
+        draft.showEditalBox = true;
+        const inp = document.getElementById("wiz-exam-name");
+        if (inp && !isConcursoWithoutPreset(inp.value)) {
+          draft.exam_name = "";
+        }
+        renderWizardStep();
+      });
+      document.getElementById("wiz-exam-name")?.addEventListener("input", (e) => {
+        draft.exam_name = e.target.value;
+        const edBox = document.getElementById("wiz-edital-inline-box");
+        if (edBox && draft.exam_categories.has("concurso")) {
+          const show = draft.showEditalBox || Boolean(draft.edital) || isConcursoWithoutPreset(draft.exam_name);
+          edBox.classList.toggle("hidden", !show);
+        }
+      });
+      document.getElementById("btn-wiz-ed-analyze")?.addEventListener("click", async () => {
+        const pid = state.profile?.id;
+        if (!pid) return;
+        const btn = document.getElementById("btn-wiz-ed-analyze");
+        const title = (document.getElementById("wiz-exam-name")?.value || "").trim();
+        const url = (document.getElementById("wiz-ed-url")?.value || "").trim();
+        let rawText = (document.getElementById("wiz-ed-text")?.value || "").trim();
+        const file = document.getElementById("wiz-ed-file")?.files?.[0] || null;
+        let fileName = "";
+        let fileBase64 = "";
+
+        if (!rawText && !url && !file) {
+          toast("Envie o arquivo do edital (PDF/DOCX/TXT), cole a URL ou o texto das vagas.", true);
+          return;
+        }
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "Lendo edital...";
+        }
+        try {
+          if (file) {
+            fileName = file.name;
+            if (file.name.toLowerCase().endsWith(".pdf") && window.pdfjsLib) {
+              if (!window.pdfjsLib.GlobalWorkerOptions.workerSrc) {
+                window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+                  "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+              }
+              try {
+                const buf = await file.arrayBuffer();
+                const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+                const maxPages = Math.min(pdf.numPages, 120);
+                const parts = [];
+                for (let pg = 1; pg <= maxPages; pg++) {
+                  const page = await pdf.getPage(pg);
+                  const tc = await page.getTextContent();
+                  const line = tc.items.map((it) => it.str || "").join(" ");
+                  if (line.trim()) parts.push(line);
+                }
+                rawText = parts.join("\n");
+              } catch {
+                rawText = "";
+              }
+            } else if (file.name.toLowerCase().endsWith(".txt") || file.name.toLowerCase().endsWith(".md")) {
+              rawText = await file.text();
+            }
+            if (!rawText) {
+              fileBase64 = await new Promise((resolve, reject) => {
+                const rd = new FileReader();
+                rd.onload = () => resolve(String(rd.result || ""));
+                rd.onerror = () => reject(new Error("Erro ao ler arquivo."));
+                rd.readAsDataURL(file);
+              });
+            }
+          }
+
+          const resp = await api(`/api/profiles/${pid}/editais/analyze`, {
+            method: "POST",
+            body: { title, raw_text: rawText, url, file_name: fileName, file_base64: fileBase64 },
+          });
+          if (resp.edital) {
+            draft.edital = resp.edital;
+            draft.showEditalBox = true;
+            draft.exam_name = resp.edital.title || draft.exam_name;
+            const firstRole = (resp.edital.roles || [])[0];
+            if (firstRole) {
+              draft.edital.selected_role = firstRole.name;
+              draft.target_segment = firstRole.name;
+              draft.editalSubjects = [...(firstRole.subjects || [])];
+            }
+            toast(`Edital lido! ${(resp.edital.roles || []).length} vaga(s) encontrada(s). Escolha sua vaga abaixo.`);
+            renderWizardStep();
+          }
+        } catch (err) {
+          toast(err.message || "Erro ao analisar edital.", true);
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "Ler Edital e Extrair Vagas";
+          }
+        }
+      });
+      document.querySelectorAll("[data-wiz-ed-role]").forEach((btn) =>
+        btn.addEventListener("click", async () => {
+          if (!draft.edital || !state.profile) return;
+          const chosen = btn.dataset.wizEdRole;
+          const roleObj = (draft.edital.roles || []).find((r) => r.name === chosen);
+          draft.edital.selected_role = chosen;
+          draft.target_segment = chosen;
+          draft.editalSubjects = roleObj ? [...(roleObj.subjects || [])] : [];
+          try {
+            await api(`/api/profiles/${state.profile.id}/editais/${draft.edital.id}/select-role`, {
+              method: "PATCH",
+              body: { role_name: chosen, custom_subjects: draft.editalSubjects, create_courses: false },
+            });
+          } catch {
+            // Keep draft subjects
+          }
+          toast(`Vaga selecionada: ${chosen} (${draft.editalSubjects.length} matérias filtradas)!`);
+          renderWizardStep();
+        })
+      );
     } else if (draft.step === 2) {
       document.querySelectorAll("#wiz-q2-segs .chip").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -1766,27 +2660,40 @@ function showStudySurveyModal(onDone = null) {
       };
 
       const res = await api(`/api/profiles/${pid}/schedule/survey`, { method: "POST", body: payload });
-      state.profile = res.profile;
+      state.profile = {
+        ...(res.profile || state.profile),
+        survey_completed: 1,
+        diagnostic_completed: 1,
+      };
+      try {
+        localStorage.setItem(`legacy_survey_done_${pid}`, "1");
+      } catch {}
       const trackLabel = formatProfileTracks(state.profile);
       document.getElementById("sidebar-profile-goal").textContent = state.profile.target_segment
         ? `${trackLabel} • ${state.profile.target_segment}`
         : `${trackLabel} • ${state.profile.daily_minutes} min/dia`;
 
-      const courses = await api(`/api/profiles/${pid}/courses`);
-      if (courses.length > 0) {
-        await api(`/api/profiles/${pid}/schedule/generate`, {
-          method: "POST",
-          body: { replace_pending: true, include_reviews: true, interleave_areas: true },
-        });
+      try {
+        const courses = await api(`/api/profiles/${pid}/courses`);
+        if (courses.length > 0) {
+          await api(`/api/profiles/${pid}/schedule/generate`, {
+            method: "POST",
+            body: { replace_pending: true, include_reviews: true, interleave_areas: true },
+          });
+          closeModal();
+          toast("Plano personalizado salvo! Este questionário não aparecerá mais automaticamente.");
+          if (onDone) await onDone();
+          else await switchView("schedule");
+        } else {
+          closeModal();
+          toast("Perfil personalizado salvo! Este questionário não aparecerá mais automaticamente.");
+          if (onDone) await onDone();
+          else await switchView("telegram");
+        }
+      } catch {
         closeModal();
-        toast("Plano personalizado salvo e Cronograma calibrado!");
+        toast("Informações do questionário salvas!");
         if (onDone) await onDone();
-        else await switchView("schedule");
-      } else {
-        closeModal();
-        toast("Perfil personalizado! Agora adicione ou importe os cursos que você vai usar.");
-        if (onDone) await onDone();
-        else await switchView("telegram");
       }
     });
   }
@@ -1860,8 +2767,9 @@ function showPostImportScheduleModal(importResult) {
 
 const NICHE_LABELS = {
   enem: "ENEM",
+  concurso: "Concurso",
   vestibular: "Vestibular",
-  militar: "Carreira Militar",
+  militar: "Militar",
 };
 
 const simState = {
@@ -1934,11 +2842,17 @@ async function loadSimuladosView(categoryOverride = null) {
   ]);
 
   simState.profileCategories = listData.profile_categories || presetsData.profile_categories || ["enem"];
+  const allNiches = listData.all_niches || ["enem", "concurso", "vestibular", "militar"];
+  const countsByCat = listData.counts_by_category || {};
   if (
-    simState.activeCategory !== "all" &&
-    !simState.profileCategories.includes(simState.activeCategory)
+    !simState.activeCategory ||
+    (simState.activeCategory !== "all" && !simState.profileCategories.includes(simState.activeCategory))
   ) {
-    simState.activeCategory = "all";
+    // Default to the first active niche so the screen stays clean and never cluttered
+    simState.activeCategory = simState.profileCategories[0] || "enem";
+    if (categoryOverride === null && simState.profileCategories.length > 1) {
+      return loadSimuladosView(simState.activeCategory);
+    }
   }
   simState.presets = presetsData.presets || [];
   simState.memory = listData.memory || [];
@@ -1947,37 +2861,55 @@ async function loadSimuladosView(categoryOverride = null) {
   simState.examColors = listData.exam_colors || simState.examColors;
   simState.errorReasons = listData.error_reasons || simState.errorReasons;
 
-  // Render Niche Filter Tabs (strictly the profile's classifications)
+  // Render clean Niche Tabs (ENEM | Concurso | Vestibular | Militar) so visualization is never cluttered
   const tabsEl = document.getElementById("sim-niche-tabs");
   if (tabsEl) {
     const cats = simState.profileCategories;
-    const tabsHtml =
+    const nicheBtns = allNiches
+      .map((c) => {
+        const isEnabled = cats.includes(c);
+        const isActive = simState.activeCategory === c;
+        const cnt = Number(countsByCat[c] || 0);
+        return `
+          <button type="button" class="chip chip-sm ${isActive ? "active" : ""}" data-sim-cat="${c}" data-sim-enabled="${isEnabled ? "1" : "0"}" style="${!isEnabled ? "opacity:0.62;border-style:dashed;" : ""}" title="${isEnabled ? `Ver simulados de ${NICHE_LABELS[c]}` : `Clique para ativar o nicho ${NICHE_LABELS[c]} neste perfil`}">
+            ${escapeHtml(NICHE_LABELS[c] || c)}${isEnabled ? ` (${cnt})` : " +"}
+          </button>`;
+      })
+      .join("");
+    const allBtn =
       cats.length > 1
-        ? `
-          <button type="button" class="chip chip-sm ${simState.activeCategory === "all" ? "active" : ""}" data-sim-cat="all">
-            Todos do Perfil (${cats.map((c) => NICHE_LABELS[c] || c).join(" + ")})
-          </button>
-          ${cats
-            .map(
-              (c) => `
-              <button type="button" class="chip chip-sm ${simState.activeCategory === c ? "active" : ""}" data-sim-cat="${c}">
-                ${escapeHtml(NICHE_LABELS[c] || c)}
-              </button>`
-            )
-            .join("")}
-        `
-        : `<span class="badge badge-success">Nicho ativo: ${escapeHtml(NICHE_LABELS[cats[0]] || cats[0])}</span>`;
+        ? `<button type="button" class="chip chip-sm ${simState.activeCategory === "all" ? "active" : ""}" data-sim-cat="all" data-sim-enabled="1">Todos Ativos</button>`
+        : "";
 
     tabsEl.innerHTML = `
-      ${tabsHtml}
-      <button type="button" id="btn-sim-edit-niches" class="btn btn-xs btn-ghost" style="margin-left:auto;">Alterar classificações no perfil</button>
+      ${nicheBtns}
+      ${allBtn}
+      <div class="row gap-xs wrap" style="margin-left:auto;">
+        <button type="button" id="btn-sim-manage-all" class="btn btn-xs btn-secondary">Gerenciar Simulados</button>
+        <button type="button" id="btn-sim-edit-niches" class="btn btn-xs btn-ghost">Gerenciar Nichos</button>
+      </div>
     `;
     tabsEl.querySelectorAll("[data-sim-cat]").forEach((btn) =>
-      btn.addEventListener("click", () => loadSimuladosView(btn.dataset.simCat))
+      btn.addEventListener("click", async () => {
+        const chosen = btn.dataset.simCat;
+        const enabled = btn.dataset.simEnabled === "1";
+        if (!enabled) {
+          if (!confirm(`Ativar o nicho "${NICHE_LABELS[chosen] || chosen}" neste perfil para organizar e importar simulados dele?`)) {
+            return;
+          }
+          const updatedCats = Array.from(new Set([...cats, chosen]));
+          const updatedProf = await api(`/api/profiles/${pid}`, {
+            method: "PATCH",
+            body: { exam_categories: updatedCats },
+          });
+          state.profile = updatedProf;
+          toast(`Nicho ${NICHE_LABELS[chosen] || chosen} ativado!`);
+        }
+        await loadSimuladosView(chosen);
+      })
     );
-    document.getElementById("btn-sim-edit-niches")?.addEventListener("click", () => {
-      if (typeof showProfileModal === "function") showProfileModal(state.profile);
-    });
+    document.getElementById("btn-sim-manage-all")?.addEventListener("click", () => openManageSimuladosModal());
+    document.getElementById("btn-sim-edit-niches")?.addEventListener("click", () => openManageSimuladoNichesModal());
   }
 
   const memSub = document.getElementById("sim-memory-subtitle");
@@ -2053,12 +2985,18 @@ async function loadSimuladosView(categoryOverride = null) {
                 ${s.last_status === "em_andamento" ? "Continuar Simulado" : s.last_status === "finalizado" ? "Refazer" : "Iniciar Simulado"}
               </button>
               ${
+                s.last_status === "em_andamento"
+                  ? `<button class="btn btn-sm btn-ghost" data-sim-redo-card="${s.id}">Refazer do Zero</button>`
+                  : ""
+              }
+              ${
                 canCorrect
                   ? `<button class="btn btn-sm btn-secondary" data-sim-correct="${s.last_attempt_id}">
                       ${s.last_corrected ? "Ver Correção" : "Corrigir Simulado"}
                     </button>`
                   : ""
               }
+              <button class="btn btn-xs btn-ghost" data-sim-edit="${s.id}">Editar</button>
               <button class="btn btn-xs btn-danger-ghost" data-sim-del="${s.id}">Remover</button>
             </div>
           </div>
@@ -2069,12 +3007,27 @@ async function loadSimuladosView(categoryOverride = null) {
     grid.querySelectorAll("[data-sim-start]").forEach((b) =>
       b.addEventListener("click", () => {
         const simObj = simState.simulados.find((x) => x.id === Number(b.dataset.simStart));
-        const forceNew = simObj?.last_status === "finalizado";
-        startSimuladoRunner(Number(b.dataset.simStart), forceNew);
+        if (simObj?.last_status === "finalizado") {
+          promptRefazerSimulado(simObj.id, simObj.title, Boolean(simObj.pdf_source));
+        } else {
+          startSimuladoRunner(Number(b.dataset.simStart), false, false);
+        }
+      })
+    );
+    grid.querySelectorAll("[data-sim-redo-card]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const simObj = simState.simulados.find((x) => x.id === Number(b.dataset.simRedoCard));
+        if (simObj) promptRefazerSimulado(simObj.id, simObj.title, Boolean(simObj.pdf_source));
       })
     );
     grid.querySelectorAll("[data-sim-correct]").forEach((b) =>
       b.addEventListener("click", () => openSimuladoCorrection(Number(b.dataset.simCorrect)))
+    );
+    grid.querySelectorAll("[data-sim-edit]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const simObj = simState.simulados.find((x) => x.id === Number(b.dataset.simEdit));
+        if (simObj) openEditSimuladoModal(simObj);
+      })
     );
     grid.querySelectorAll("[data-sim-del]").forEach((b) =>
       b.addEventListener("click", async () => {
@@ -2112,22 +3065,72 @@ async function loadSimuladosView(categoryOverride = null) {
                 <span>• ${acc}</span>
               </div>
             </div>
-            <div class="row gap-xs align-center">
+            <div class="row gap-xs align-center wrap">
               ${
-                a.status === "finalizado"
-                  ? `<button type="button" class="btn btn-xs btn-secondary" data-att-correct="${a.id}">${a.corrected ? "Ver Correção" : "Corrigir"}</button>`
-                  : ""
+                a.status === "em_andamento"
+                  ? `<button type="button" class="btn btn-xs btn-primary" data-att-continue="${a.simulado_id}">Continuar</button>`
+                  : `<button type="button" class="btn btn-xs btn-secondary" data-att-correct="${a.id}">${a.corrected ? "Ver Correção" : "Corrigir"}</button>`
               }
+              <button type="button" class="btn btn-xs btn-ghost" data-att-redo="${a.simulado_id}" data-att-title="${escapeHtml(a.simulado_title)}">Refazer</button>
+              <button type="button" class="btn btn-xs btn-danger-ghost" data-att-del="${a.id}">Remover</button>
               <span class="badge ${a.status === "finalizado" ? "badge-success" : "badge-warning"}">${a.status === "finalizado" ? "Finalizado" : "Em andamento"}</span>
             </div>
           </div>
         `;
       })
       .join("");
+    attEl.querySelectorAll("[data-att-continue]").forEach((b) =>
+      b.addEventListener("click", () => startSimuladoRunner(Number(b.dataset.attContinue), false, false))
+    );
     attEl.querySelectorAll("[data-att-correct]").forEach((b) =>
       b.addEventListener("click", () => openSimuladoCorrection(Number(b.dataset.attCorrect)))
     );
+    attEl.querySelectorAll("[data-att-redo]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const simId = Number(b.dataset.attRedo);
+        const simObj = simState.simulados.find((x) => x.id === simId);
+        promptRefazerSimulado(simId, b.dataset.attTitle || simObj?.title || "Simulado", Boolean(simObj?.pdf_source));
+      })
+    );
+    attEl.querySelectorAll("[data-att-del]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        if (!confirm("Remover esta tentativa do histórico? O simulado importado continua salvo para refazer quando quiser.")) return;
+        await api(`/api/profiles/${pid}/simulados/attempts/${b.dataset.attDel}`, { method: "DELETE" });
+        toast("Tentativa removida do histórico.");
+        await loadSimuladosView();
+      })
+    );
   }
+}
+
+function promptRefazerSimulado(simuladoId, title = "Simulado", hasPdf = false) {
+  if (!hasPdf) {
+    startSimuladoRunner(simuladoId, true, false);
+    return;
+  }
+  openModal(
+    `Refazer Simulado — ${title}`,
+    `
+    <div class="stack gap-md">
+      <p class="muted" style="margin:0;font-size:0.88rem;">
+        Você vai iniciar uma nova tentativa zerada usando o <strong>mesmo PDF já importado</strong> (sem precisar reimportar). Deseja limpar os rabiscos/marcações anteriores no PDF?
+      </p>
+      <div class="form-actions wrap">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="button" id="btn-refazer-keep" class="btn btn-secondary">Refazer mantendo marcações</button>
+        <button type="button" id="btn-refazer-clean" class="btn btn-primary">Refazer com PDF limpo</button>
+      </div>
+    </div>
+    `
+  );
+  document.getElementById("btn-refazer-keep")?.addEventListener("click", () => {
+    closeModal();
+    startSimuladoRunner(simuladoId, true, false);
+  });
+  document.getElementById("btn-refazer-clean")?.addEventListener("click", () => {
+    closeModal();
+    startSimuladoRunner(simuladoId, true, true);
+  });
 }
 
 function normalizeMatchText(str) {
@@ -2155,6 +3158,247 @@ function findMatchingPresetIndex(text, presets) {
     });
   });
   return bestIdx;
+}
+
+function openManageSimuladoNichesModal() {
+  if (!state.profile) return;
+  const pid = state.profile.id;
+  const active = new Set(simState.profileCategories || ["enem"]);
+  const allNiches = [
+    { key: "enem", label: "ENEM", desc: "Dia 1, Dia 2 e Simulados Completos do ENEM" },
+    { key: "concurso", label: "Concurso", desc: "Provas Objetivas, FGV, FCC, Cebraspe/CESPE e Concursos Públicos" },
+    { key: "vestibular", label: "Vestibular", desc: "FUVEST, UNICAMP, UNESP, UERJ, UFRGS, UFPR, FAMERP e tradicionais" },
+    { key: "militar", label: "Militar", desc: "ITA, IME, AFA, EsPCEx, EFOMM, Escola Naval, EPCAR, ESA, EEAR" },
+  ];
+
+  openModal(
+    "Gerenciar Nichos de Simulados",
+    `
+    <form id="form-sim-niches-mgr" class="form-grid">
+      <p class="muted" style="margin:0;font-size:0.84rem;">Marque quais nichos você quer manter visíveis e ativos na aba de Simulados:</p>
+      <div class="stack gap-xs">
+        ${allNiches
+          .map(
+            (n) => `
+          <label class="card" style="padding:10px 12px;display:flex;align-items:flex-start;gap:10px;cursor:pointer;">
+            <input type="checkbox" class="sim-niche-cb" value="${n.key}" ${active.has(n.key) ? "checked" : ""} style="margin-top:3px;" />
+            <div>
+              <strong>${n.label}</strong>
+              <div class="muted" style="font-size:0.78rem;">${n.desc}</div>
+            </div>
+          </label>`
+          )
+          .join("")}
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Salvar Nichos</button>
+      </div>
+    </form>
+    `
+  );
+
+  document.getElementById("form-sim-niches-mgr")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const chosen = Array.from(document.querySelectorAll(".sim-niche-cb:checked")).map((cb) => cb.value);
+    if (!chosen.length) {
+      toast("Selecione pelo menos 1 nicho de simulados.", true);
+      return;
+    }
+    const updatedProf = await api(`/api/profiles/${pid}`, {
+      method: "PATCH",
+      body: { exam_categories: chosen },
+    });
+    state.profile = updatedProf;
+    closeModal();
+    toast("Nichos de simulados atualizados!");
+    await loadSimuladosView(chosen.includes(simState.activeCategory) ? simState.activeCategory : chosen[0]);
+  });
+}
+
+function openEditSimuladoModal(sim, onSaved = null) {
+  if (!state.profile || !sim) return;
+  const pid = state.profile.id;
+  const allNiches = ["enem", "concurso", "vestibular", "militar"];
+  const colors = simState.examColors?.length ? simState.examColors : ["Única", "Azul", "Amarela", "Rosa", "Branca", "Cinza", "Verde"];
+
+  openModal(
+    "Editar Simulado",
+    `
+    <form id="form-sim-edit" class="form-grid">
+      <label>Título do Simulado
+        <input type="text" id="se-title" class="input" required value="${escapeHtml(sim.title || "")}" />
+      </label>
+      <div class="grid-2">
+        <label>Nicho
+          <select id="se-cat" class="input">
+            ${allNiches
+              .map(
+                (c) => `<option value="${c}" ${String(sim.exam_category || "enem").toLowerCase() === c ? "selected" : ""}>${escapeHtml(NICHE_LABELS[c] || c)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+        <label>Cor do Caderno
+          <select id="se-color" class="input">
+            ${colors
+              .map(
+                (cl) => `<option value="${escapeHtml(cl)}" ${(sim.exam_color || "Única") === cl ? "selected" : ""}>${escapeHtml(cl)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+      </div>
+      <label>Modelo / Nome da Prova
+        <input type="text" id="se-type" class="input" required value="${escapeHtml(sim.exam_type || "")}" />
+      </label>
+      <div class="grid-2">
+        <label>Total de Questões
+          <input type="number" id="se-qty" class="input" min="1" max="500" value="${Number(sim.total_questions || 90)}" />
+        </label>
+        <label>Duração (minutos)
+          <input type="number" id="se-dur" class="input" min="5" max="1440" value="${Number(sim.duration_minutes || 300)}" />
+        </label>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Salvar Alterações</button>
+      </div>
+    </form>
+    `
+  );
+
+  document.getElementById("form-sim-edit")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const newCat = document.getElementById("se-cat").value;
+    if (!simState.profileCategories.includes(newCat)) {
+      const updatedCats = Array.from(new Set([...simState.profileCategories, newCat]));
+      state.profile = await api(`/api/profiles/${pid}`, {
+        method: "PATCH",
+        body: { exam_categories: updatedCats },
+      });
+    }
+    await api(`/api/profiles/${pid}/simulados/${sim.id}`, {
+      method: "PATCH",
+      body: {
+        title: document.getElementById("se-title").value.trim(),
+        exam_category: newCat,
+        exam_type: document.getElementById("se-type").value.trim(),
+        exam_color: document.getElementById("se-color").value,
+        total_questions: Number(document.getElementById("se-qty").value) || 90,
+        duration_minutes: Number(document.getElementById("se-dur").value) || 300,
+      },
+    });
+    closeModal();
+    toast("Simulado atualizado!");
+    await loadSimuladosView(newCat);
+    if (typeof onSaved === "function") onSaved();
+  });
+}
+
+async function openManageSimuladosModal() {
+  if (!state.profile) return;
+  const pid = state.profile.id;
+  const data = await api(`/api/profiles/${pid}/simulados`);
+  const allSims = data.simulados || [];
+
+  openModal(
+    `Gerenciar Simulados (${allSims.length})`,
+    `
+    <div class="stack gap-md" style="max-height:74vh;overflow-y:auto;">
+      <div class="row space-between align-center wrap gap-xs">
+        <input type="text" id="sim-mgr-search" class="input input-sm" style="flex:1 1 220px;" placeholder="Filtrar por título, prova ou nicho..." />
+        <button type="button" id="btn-sim-mgr-new" class="btn btn-primary btn-sm">+ Novo Simulado</button>
+      </div>
+      <div id="sim-mgr-list" class="stack gap-sm"></div>
+    </div>
+    `,
+    true
+  );
+
+  function renderMgrList(filterText = "") {
+    const q = filterText.trim().toLowerCase();
+    const filtered = allSims.filter((s) => {
+      if (!q) return true;
+      const hay = `${s.title} ${s.exam_type} ${NICHE_LABELS[s.exam_category] || s.exam_category}`.toLowerCase();
+      return hay.includes(q);
+    });
+    const listEl = document.getElementById("sim-mgr-list");
+    if (!listEl) return;
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="card muted" style="padding:18px;text-align:center;">Nenhum simulado encontrado.</div>`;
+      return;
+    }
+
+    const order = ["enem", "concurso", "vestibular", "militar"];
+    const groupedHtml = order
+      .map((niche) => {
+        const group = filtered.filter((s) => String(s.exam_category || "enem").toLowerCase() === niche);
+        if (!group.length) return "";
+        return `
+          <div class="stack gap-xs">
+            <strong style="font-size:0.84rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;">${escapeHtml(NICHE_LABELS[niche] || niche)} (${group.length})</strong>
+            ${group
+              .map(
+                (s) => `
+              <div class="card" style="padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div style="min-width:180px;flex:1;">
+                  <strong style="font-size:0.9rem;">${escapeHtml(s.title)}</strong>
+                  <div class="muted" style="font-size:0.76rem;">
+                    ${escapeHtml(s.exam_type)} • ${s.total_questions} q. • ${formatDurationLabel(s.duration_minutes)}${s.exam_color && s.exam_color !== "Única" ? ` • Caderno ${escapeHtml(s.exam_color)}` : ""}
+                  </div>
+                </div>
+                <div class="row gap-xs wrap">
+                  <button type="button" class="btn btn-xs btn-secondary" data-mgr-edit="${s.id}">Editar</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-mgr-redo="${s.id}">Refazer</button>
+                  <button type="button" class="btn btn-xs btn-danger-ghost" data-mgr-del="${s.id}">Remover</button>
+                </div>
+              </div>`
+              )
+              .join("")}
+          </div>
+        `;
+      })
+      .join("");
+
+    listEl.innerHTML = groupedHtml;
+    const byId = Object.fromEntries(allSims.map((s) => [s.id, s]));
+
+    listEl.querySelectorAll("[data-mgr-edit]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const s = byId[Number(btn.dataset.mgrEdit)];
+        if (s) openEditSimuladoModal(s);
+      })
+    );
+    listEl.querySelectorAll("[data-mgr-redo]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const s = byId[Number(btn.dataset.mgrRedo)];
+        if (s) {
+          closeModal();
+          promptRefazerSimulado(s.id, s.title, Boolean(s.pdf_source));
+        }
+      })
+    );
+    listEl.querySelectorAll("[data-mgr-del]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const s = byId[Number(btn.dataset.mgrDel)];
+        if (!s || !confirm(`Remover "${s.title}" e todas as suas tentativas?`)) return;
+        await api(`/api/profiles/${pid}/simulados/${s.id}`, { method: "DELETE" });
+        const idx = allSims.findIndex((x) => x.id === s.id);
+        if (idx >= 0) allSims.splice(idx, 1);
+        toast("Simulado removido.");
+        renderMgrList(document.getElementById("sim-mgr-search")?.value || "");
+        await loadSimuladosView();
+      })
+    );
+  }
+
+  renderMgrList("");
+  document.getElementById("sim-mgr-search")?.addEventListener("input", (e) => renderMgrList(e.target.value));
+  document.getElementById("btn-sim-mgr-new")?.addEventListener("click", () => {
+    closeModal();
+    document.getElementById("btn-sim-new")?.click();
+  });
 }
 
 async function showNewSimuladoModal(prefill = null, defaultSource = null) {
@@ -2378,11 +3622,11 @@ async function showNewSimuladoModal(prefill = null, defaultSource = null) {
   });
 }
 
-async function startSimuladoRunner(simuladoId, forceNew = false) {
+async function startSimuladoRunner(simuladoId, forceNew = false, clearAnnotations = false) {
   const pid = state.profile.id;
   const res = await api(`/api/profiles/${pid}/simulados/${simuladoId}/start`, {
     method: "POST",
-    body: { force_new: Boolean(forceNew) },
+    body: { force_new: Boolean(forceNew), clear_annotations: Boolean(clearAnnotations) },
   });
   simState.activeSim = res.simulado;
   simState.activeAttempt = res.attempt;
@@ -2393,13 +3637,30 @@ async function startSimuladoRunner(simuladoId, forceNew = false) {
   simState.pdfDoc = null;
   simState.pdfPage = 1;
 
+  const isList = (simState.activeSim?.kind || "simulado") === "lista_exercicios";
+  // Ensure the shared runner host view (#view-simulados) is active
+  document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+  document.getElementById("view-simulados").classList.add("active");
+  document.querySelectorAll(".nav-item").forEach((n) =>
+    n.classList.toggle("active", n.dataset.view === (isList ? "exercise-lists" : "simulados"))
+  );
+  state.currentView = isList ? "exercise-lists" : "simulados";
+
   document.getElementById("simulados-home").classList.add("hidden");
   document.getElementById("simulado-correction")?.classList.add("hidden");
   document.getElementById("simulado-runner").classList.remove("hidden");
-  document.getElementById("sim-run-type").textContent = simState.activeSim.exam_type;
+  const exitBtn = document.getElementById("btn-sim-exit");
+  if (exitBtn) exitBtn.textContent = isList ? "← Voltar às Listas" : "← Sair do Simulado";
+  const finBtn = document.getElementById("btn-sim-finish");
+  if (finBtn) finBtn.textContent = isList ? "Finalizar Lista" : "Finalizar Prova";
+  document.getElementById("sim-run-type").textContent = isList
+    ? (simState.activeSim.subject || "Lista de Exercícios")
+    : simState.activeSim.exam_type;
   const colorVal = simState.activeAttempt.exam_color || simState.activeSim.exam_color || "Única";
   const colorEl = document.getElementById("sim-run-color");
-  if (colorEl) colorEl.textContent = `Caderno: ${colorVal}`;
+  if (colorEl) {
+    colorEl.textContent = isList ? `${simState.activeSim.total_questions} questões` : `Caderno: ${colorVal}`;
+  }
   document.getElementById("sim-run-title").textContent = simState.activeSim.title;
 
   stopSimuladoTimer();
@@ -2673,9 +3934,11 @@ function showFinishSimuladoModal() {
     stopSimuladoTimer();
     await releaseSimuladoResources();
     closeModal();
-    toast(`Prova finalizada (${formatHMS(res.elapsed_seconds)}) • Gabarito salvo (Caderno ${examColor})!`);
+    toast(`${simState.activeSim?.kind === "lista_exercicios" ? "Lista finalizada" : "Prova finalizada"} (${formatHMS(res.elapsed_seconds)}) • Gabarito salvo!`);
     if (afterAction === "correct") {
       await openSimuladoCorrection(attemptId);
+    } else if (simState.activeSim?.kind === "lista_exercicios") {
+      await switchView("exercise-lists");
     } else {
       await loadSimuladosView();
     }
@@ -2698,9 +3961,30 @@ async function openSimuladoCorrection(attemptId) {
   if (details.exam_colors) simState.examColors = details.exam_colors;
   if (details.error_reasons) simState.errorReasons = details.error_reasons;
 
+  const isList = (details?.simulado?.kind || "simulado") === "lista_exercicios";
+  document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+  document.getElementById("view-simulados").classList.add("active");
+  document.querySelectorAll(".nav-item").forEach((n) =>
+    n.classList.toggle("active", n.dataset.view === (isList ? "exercise-lists" : "simulados"))
+  );
+  state.currentView = isList ? "exercise-lists" : "simulados";
+
   document.getElementById("simulados-home").classList.add("hidden");
   document.getElementById("simulado-runner").classList.add("hidden");
   document.getElementById("simulado-correction").classList.remove("hidden");
+  const backBtn = document.getElementById("btn-corr-back");
+  if (backBtn) backBtn.textContent = isList ? "← Voltar às Listas" : "← Voltar aos Simulados";
+
+  // Auto-select "Extrair deste PDF" when a PDF has an embedded/detected answer key and isn't corrected yet
+  if (!details.attempt?.corrected && details.simulado?.pdf_source && details.simulado?.has_answer_key) {
+    simState.corrKeySource = "self_pdf";
+    document.querySelectorAll("#corr-source-tabs [data-key-src]").forEach((b) =>
+      b.classList.toggle("active", b.dataset.keySrc === "self_pdf")
+    );
+    ["text", "self_pdf", "url", "local", "telegram"].forEach((s) => {
+      document.getElementById(`corr-src-${s}`)?.classList.toggle("hidden", s !== "self_pdf");
+    });
+  }
 
   renderCorrectionView();
 }
@@ -2891,7 +4175,13 @@ function renderCorrectionQuestionsGrid() {
 }
 
 function bindCorrectionEvents() {
-  document.getElementById("btn-corr-back")?.addEventListener("click", () => loadSimuladosView());
+  document.getElementById("btn-corr-back")?.addEventListener("click", () => {
+    if (simState.correctionData?.simulado?.kind === "lista_exercicios") {
+      switchView("exercise-lists");
+    } else {
+      loadSimuladosView();
+    }
+  });
   document.getElementById("btn-corr-go-reviews")?.addEventListener("click", () => {
     activeReviewFilter = "simulado_errors";
     document.querySelectorAll("[data-rev-filter]").forEach((b) =>
@@ -2907,7 +4197,7 @@ function bindCorrectionEvents() {
       document.querySelectorAll("#corr-source-tabs [data-key-src]").forEach((b) =>
         b.classList.toggle("active", b === btn)
       );
-      ["text", "url", "local", "telegram"].forEach((s) => {
+      ["text", "self_pdf", "url", "local", "telegram"].forEach((s) => {
         document.getElementById(`corr-src-${s}`)?.classList.toggle("hidden", s !== simState.corrKeySource);
       });
     });
@@ -3092,7 +4382,11 @@ function bindExtrasEvents() {
   document.getElementById("btn-sim-exit")?.addEventListener("click", async () => {
     await saveSimuladoProgress(false);
     stopSimuladoTimer();
-    await loadSimuladosView();
+    if (simState.activeSim?.kind === "lista_exercicios") {
+      await switchView("exercise-lists");
+    } else {
+      await loadSimuladosView();
+    }
   });
   document.getElementById("btn-sim-pause")?.addEventListener("click", async () => {
     if (simState.isPaused) {
@@ -3127,6 +4421,433 @@ function bindExtrasEvents() {
   });
 
   bindCorrectionEvents();
+
+  // Listas de Exercícios (PDF)
+  document.getElementById("btn-exlist-new")?.addEventListener("click", () => showNewExerciseListModal(null, "local"));
+  document.getElementById("btn-exlist-import-url")?.addEventListener("click", () => showNewExerciseListModal(null, "url"));
+  document.getElementById("btn-exlist-import-tg")?.addEventListener("click", () => showNewExerciseListModal(null, "telegram"));
+}
+
+// ---------------------------------------------------------------------------
+// 6. Listas de Exercícios (PDFs do Telegram, Local ou Internet + Desenho + Gabarito + Revisão)
+// ---------------------------------------------------------------------------
+
+const exListState = {
+  activeSubject: "",
+  lists: [],
+  subjects: [],
+  attempts: [],
+};
+
+async function loadExerciseListsView(subjectOverride = null) {
+  if (!state.profile) return;
+  stopSimuladoTimer();
+  await releaseSimuladoResources();
+
+  if (subjectOverride !== null) {
+    exListState.activeSubject = subjectOverride;
+  }
+
+  const pid = state.profile.id;
+  const q = exListState.activeSubject ? `?subject=${encodeURIComponent(exListState.activeSubject)}` : "";
+  const data = await api(`/api/profiles/${pid}/exercise-lists${q}`);
+  exListState.lists = data.lists || [];
+  exListState.subjects = data.subjects || [];
+  exListState.attempts = data.attempts || [];
+
+  const tabsEl = document.getElementById("exlist-subject-tabs");
+  if (tabsEl) {
+    tabsEl.innerHTML = `
+      <button type="button" class="chip chip-sm ${!exListState.activeSubject ? "active" : ""}" data-exlist-subj="">
+        Todas (${data.all_count || 0})
+      </button>
+      ${exListState.subjects
+        .map(
+          (s) => `
+          <button type="button" class="chip chip-sm ${exListState.activeSubject === s ? "active" : ""}" data-exlist-subj="${escapeHtml(s)}">
+            ${escapeHtml(s)}
+          </button>`
+        )
+        .join("")}
+    `;
+    tabsEl.querySelectorAll("[data-exlist-subj]").forEach((btn) =>
+      btn.addEventListener("click", () => loadExerciseListsView(btn.dataset.exlistSubj))
+    );
+  }
+
+  const grid = document.getElementById("exlists-grid");
+  if (grid) {
+    if (!exListState.lists.length) {
+      grid.innerHTML = `
+        <div class="card" style="grid-column:1/-1;text-align:center;padding:26px;">
+          <h3 style="margin-top:0;">Nenhuma lista de exercícios importada ainda</h3>
+          <p class="muted" style="margin:0;">Importe qualquer lista em PDF do <strong>Telegram</strong>, do seu <strong>PC</strong> ou de uma <strong>URL da Internet</strong>. O app reconhece as questões e o gabarito automaticamente, permite desenhar e calcular em cima do PDF, corrigir e mandar os erros para a Revisão Espaçada.</p>
+        </div>
+      `;
+    } else {
+      const srcLabels = { url: "Internet (URL)", telegram: "Telegram", local: "PC Local" };
+      grid.innerHTML = exListState.lists
+        .map((lst) => {
+          const scoreInfo =
+            lst.last_corrected && lst.last_graded_count > 0
+              ? `Corrigida: ${lst.last_correct_count}/${lst.last_graded_count} (${Math.round((lst.last_correct_count / lst.last_graded_count) * 100)}%)`
+              : lst.last_status === "finalizado"
+              ? `Finalizada (${formatHMS(lst.last_elapsed_seconds || 0)}) • Aguardando correção`
+              : lst.last_status === "em_andamento"
+              ? `Em andamento (${formatHMS(lst.last_elapsed_seconds || 0)})`
+              : "Não iniciada";
+          const canCorrect = lst.last_status === "finalizado" && lst.last_attempt_id;
+          return `
+            <div class="area-card">
+              <div class="row space-between align-center">
+                <div class="row gap-xs align-center wrap">
+                  <span class="badge badge-success">${escapeHtml(lst.subject || "Lista de Exercícios")}</span>
+                  ${lst.has_answer_key ? `<span class="badge">Gabarito detectado</span>` : ""}
+                </div>
+                <span class="muted" style="font-size:0.78rem;">${lst.total_questions} q.</span>
+              </div>
+              <h3>${escapeHtml(lst.title)}</h3>
+              <div class="muted" style="font-size:0.82rem;margin-bottom:10px;">
+                ${lst.pdf_source ? `PDF (${srcLabels[lst.pdf_source] || lst.pdf_source})` : "Somente cartão-resposta"} • ${scoreInfo}
+              </div>
+              <div class="course-card-footer wrap">
+                <button class="btn btn-sm btn-primary" data-exlist-start="${lst.id}">
+                  ${lst.last_status === "em_andamento" ? "Continuar Lista" : lst.last_status === "finalizado" ? "Refazer" : "Resolver Lista"}
+                </button>
+                ${
+                  canCorrect
+                    ? `<button class="btn btn-sm btn-secondary" data-exlist-correct="${lst.last_attempt_id}">
+                        ${lst.last_corrected ? "Ver Correção" : "Corrigir Lista"}
+                      </button>`
+                    : ""
+                }
+                ${
+                  lst.pdf_source
+                    ? `<button class="btn btn-xs btn-ghost" data-exlist-detect="${lst.id}" title="Reconhecer quantidade de questões e gabarito no PDF">Reconhecer PDF</button>`
+                    : ""
+                }
+                <button class="btn btn-xs btn-danger-ghost" data-exlist-del="${lst.id}">Remover</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      grid.querySelectorAll("[data-exlist-start]").forEach((b) =>
+        b.addEventListener("click", () => {
+          const lst = exListState.lists.find((x) => x.id === Number(b.dataset.exlistStart));
+          if (lst?.last_status === "finalizado") {
+            promptRefazerSimulado(lst.id, lst.title, Boolean(lst.pdf_source));
+          } else {
+            startSimuladoRunner(Number(b.dataset.exlistStart), false, false);
+          }
+        })
+      );
+      grid.querySelectorAll("[data-exlist-correct]").forEach((b) =>
+        b.addEventListener("click", () => openSimuladoCorrection(Number(b.dataset.exlistCorrect)))
+      );
+      grid.querySelectorAll("[data-exlist-detect]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          b.disabled = true;
+          b.textContent = "Reconhecendo...";
+          try {
+            const r = await api(`/api/profiles/${pid}/exercise-lists/${b.dataset.exlistDetect}/detect-pdf`, { method: "POST" });
+            toast(
+              `PDF reconhecido: ${r.detected_questions || r.list?.total_questions || "?"} questões` +
+                (r.detected_subject ? ` • ${r.detected_subject}` : "") +
+                (r.has_embedded_answer_key ? ` • Gabarito encontrado (${r.answer_key_count} itens)!` : "")
+            );
+            await loadExerciseListsView();
+          } catch (err) {
+            toast(err.message || "Não foi possível reconhecer o PDF.", true);
+            b.disabled = false;
+            b.textContent = "Reconhecer PDF";
+          }
+        })
+      );
+      grid.querySelectorAll("[data-exlist-del]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          if (!confirm("Remover esta lista de exercícios e suas tentativas?")) return;
+          await api(`/api/profiles/${pid}/simulados/${b.dataset.exlistDel}`, { method: "DELETE" });
+          toast("Lista removida.");
+          await loadExerciseListsView();
+        })
+      );
+    }
+  }
+
+  const attEl = document.getElementById("exlist-attempts-list");
+  if (attEl) {
+    if (!exListState.attempts.length) {
+      attEl.innerHTML = `<p class="muted">Nenhuma lista resolvida ainda.</p>`;
+    } else {
+      attEl.innerHTML = exListState.attempts
+        .map((a) => {
+          const acc =
+            a.corrected && a.graded_count > 0
+              ? `${a.correct_count}/${a.graded_count} (${Math.round((a.correct_count / a.graded_count) * 100)}%)`
+              : a.status === "finalizado"
+              ? "Gabarito salvo • Não corrigida"
+              : "Em andamento";
+          return `
+            <div class="list-row">
+              <div>
+                <div class="row-title">${escapeHtml(a.simulado_title)}</div>
+                <div class="row-meta">
+                  ${a.simulado_subject ? `<span class="badge">${escapeHtml(a.simulado_subject)}</span>` : ""}
+                  <span>Tempo: <strong>${formatHMS(a.elapsed_seconds)}</strong></span>
+                  <span>• ${acc}</span>
+                </div>
+              </div>
+              <div class="row gap-xs align-center wrap">
+                ${
+                  a.status === "em_andamento"
+                    ? `<button type="button" class="btn btn-xs btn-primary" data-exatt-cont="${a.simulado_id}">Continuar</button>`
+                    : `<button type="button" class="btn btn-xs btn-secondary" data-exatt-corr="${a.id}">${a.corrected ? "Ver Correção" : "Corrigir"}</button>`
+                }
+                <button type="button" class="btn btn-xs btn-ghost" data-exatt-redo="${a.simulado_id}" data-exatt-title="${escapeHtml(a.simulado_title)}">Refazer</button>
+                <button type="button" class="btn btn-xs btn-danger-ghost" data-exatt-del="${a.id}">Remover</button>
+                <span class="badge ${a.status === "finalizado" ? "badge-success" : "badge-warning"}">${a.status === "finalizado" ? "Finalizada" : "Em andamento"}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      attEl.querySelectorAll("[data-exatt-cont]").forEach((b) =>
+        b.addEventListener("click", () => startSimuladoRunner(Number(b.dataset.exattCont), false, false))
+      );
+      attEl.querySelectorAll("[data-exatt-corr]").forEach((b) =>
+        b.addEventListener("click", () => openSimuladoCorrection(Number(b.dataset.exattCorr)))
+      );
+      attEl.querySelectorAll("[data-exatt-redo]").forEach((b) =>
+        b.addEventListener("click", () => {
+          const id = Number(b.dataset.exattRedo);
+          const lst = exListState.lists.find((x) => x.id === id);
+          promptRefazerSimulado(id, b.dataset.exattTitle || lst?.title || "Lista", Boolean(lst?.pdf_source));
+        })
+      );
+      attEl.querySelectorAll("[data-exatt-del]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          if (!confirm("Remover esta tentativa do histórico? A lista em PDF continua salva para refazer.")) return;
+          await api(`/api/profiles/${pid}/simulados/attempts/${b.dataset.exattDel}`, { method: "DELETE" });
+          toast("Tentativa removida.");
+          await loadExerciseListsView();
+        })
+      );
+    }
+  }
+}
+
+async function showNewExerciseListModal(tgPrefill = null, defaultSource = "local") {
+  if (!state.profile) return;
+  const pid = state.profile.id;
+  const srcInit = tgPrefill?.pdf_source || defaultSource || "local";
+
+  openModal(
+    "Importar Lista de Exercícios (.pdf)",
+    `
+    <form id="form-new-exlist" class="form-grid">
+      <label>Nome da Lista
+        <input type="text" id="exl-title" class="input" required value="${escapeHtml(tgPrefill?.title || "")}" placeholder="Ex: Lista 03 — Dinâmica e Leis de Newton" />
+      </label>
+
+      <div class="form-row-2">
+        <label>Disciplina (opcional — detectada automaticamente do PDF)
+          <input type="text" id="exl-subject" class="input" placeholder="Ex: Física, Matemática, Química..." />
+        </label>
+        <label>Nº de Questões (ajustado ao reconhecer o PDF)
+          <input type="number" id="exl-questions" class="input" min="1" max="500" value="20" />
+        </label>
+      </div>
+
+      <label>Origem do PDF da Lista
+        <select id="exl-src" class="input">
+          <option value="local" ${srcInit === "local" ? "selected" : ""}>Arquivo PDF Local (PC)</option>
+          <option value="url" ${srcInit === "url" ? "selected" : ""}>Link da Internet (URL .pdf)</option>
+          <option value="telegram" ${srcInit === "telegram" ? "selected" : ""}>Telegram (Canal / Supergrupo com Tópicos)</option>
+          <option value="" ${!srcInit ? "selected" : ""}>Sem PDF (somente cartão-resposta)</option>
+        </select>
+      </label>
+
+      <div id="exl-path-wrap" class="${srcInit === "local" || srcInit === "url" ? "" : "hidden"}">
+        <label id="exl-path-label">${srcInit === "url" ? "URL do PDF da Lista" : "Caminho completo do PDF no PC"}
+          <input type="text" id="exl-path" class="input" value="${escapeHtml(tgPrefill?.pdf_path || "")}" placeholder="${srcInit === "url" ? "https://.../lista.pdf" : "/home/usuario/Documentos/lista.pdf"}" />
+        </label>
+      </div>
+
+      <div id="exl-tg-wrap" class="stack gap-xs ${srcInit === "telegram" ? "" : "hidden"}" style="padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);">
+        ${
+          tgPrefill?.pdf_chat_id
+            ? `<div class="muted" style="font-size:0.82rem;">PDF selecionado do Telegram: <strong>${escapeHtml(tgPrefill.title)}</strong> (msg #${tgPrefill.pdf_message_id})</div>`
+            : `
+            <div class="row gap-xs wrap">
+              <button type="button" id="btn-exl-tg-load" class="btn btn-xs btn-secondary">Carregar Grupos / Canais do Telegram</button>
+            </div>
+            <select id="exl-tg-dialog" class="input input-sm hidden"></select>
+            <select id="exl-tg-topic" class="input input-sm hidden"></select>
+            <select id="exl-tg-pdf" class="input input-sm hidden"></select>
+            `
+        }
+        <input type="hidden" id="exl-tg-chat" value="${escapeHtml(tgPrefill?.pdf_chat_id || "")}" />
+        <input type="hidden" id="exl-tg-msg" value="${escapeHtml(tgPrefill?.pdf_message_id || "")}" />
+        <input type="hidden" id="exl-tg-size" value="${escapeHtml(tgPrefill?.pdf_size || 0)}" />
+      </div>
+
+      <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;cursor:pointer;">
+        <input type="checkbox" id="exl-auto-detect" checked />
+        <span>Reconhecer automaticamente quantidade de questões, matéria e gabarito embutido no PDF (fica oculto até corrigir)</span>
+      </label>
+
+      <div class="form-actions">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancelar</button>
+        <button type="submit" id="btn-exl-submit" class="btn btn-primary">Importar e Salvar Lista</button>
+      </div>
+    </form>
+    `
+  );
+
+  const srcSel = document.getElementById("exl-src");
+  const pathWrap = document.getElementById("exl-path-wrap");
+  const pathLbl = document.getElementById("exl-path-label");
+  const pathInp = document.getElementById("exl-path");
+  const tgWrap = document.getElementById("exl-tg-wrap");
+
+  const syncSourceUI = () => {
+    const v = srcSel.value;
+    pathWrap.classList.toggle("hidden", !(v === "local" || v === "url"));
+    tgWrap.classList.toggle("hidden", v !== "telegram");
+    if (v === "url") {
+      pathLbl.childNodes[0].textContent = "URL do PDF da Lista\n          ";
+      pathInp.placeholder = "https://.../lista-de-exercicios.pdf";
+    } else if (v === "local") {
+      pathLbl.childNodes[0].textContent = "Caminho completo do PDF no PC\n          ";
+      pathInp.placeholder = "/home/usuario/Documentos/lista.pdf";
+    }
+  };
+  srcSel.addEventListener("change", syncSourceUI);
+
+  // Inline Telegram supergroup -> topic -> PDF picker
+  let tgDialogsCache = [];
+  const loadTgBtn = document.getElementById("btn-exl-tg-load");
+  const dlgSel = document.getElementById("exl-tg-dialog");
+  const topSel = document.getElementById("exl-tg-topic");
+  const pdfSel = document.getElementById("exl-tg-pdf");
+
+  async function loadPdfOptions(chatId, topicId = null) {
+    pdfSel.classList.remove("hidden");
+    pdfSel.innerHTML = `<option value="">Carregando PDFs...</option>`;
+    const q = topicId ? `?topic_id=${topicId}&limit=300` : `?limit=300`;
+    const media = await api(`/api/profiles/${pid}/telegram/dialogs/${encodeURIComponent(chatId)}/media${q}`);
+    const pdfs = media.filter((m) => m.media_kind === "pdf" || String(m.filename || "").toLowerCase().endsWith(".pdf"));
+    pdfSel.innerHTML =
+      `<option value="">Escolha o PDF da lista (${pdfs.length} encontrado(s))...</option>` +
+      pdfs
+        .map(
+          (m) =>
+            `<option value="${m.message_id}" data-title="${escapeHtml(m.title || m.filename || "")}" data-size="${m.file_size || 0}">${escapeHtml(m.filename || m.title)}</option>`
+        )
+        .join("");
+  }
+
+  loadTgBtn?.addEventListener("click", async () => {
+    loadTgBtn.disabled = true;
+    loadTgBtn.textContent = "Carregando...";
+    try {
+      const dialogs = await api(`/api/profiles/${pid}/telegram/dialogs`);
+      tgDialogsCache = dialogs || [];
+      dlgSel.innerHTML =
+        `<option value="">Escolha o canal ou supergrupo (${tgDialogsCache.length})...</option>` +
+        tgDialogsCache
+          .map((d) => `<option value="${escapeHtml(d.chat_id)}" data-forum="${d.is_forum ? "1" : "0"}">${d.is_forum ? "[Fórum] " : ""}${escapeHtml(d.name || d.title || d.chat_id)}</option>`)
+          .join("");
+      dlgSel.classList.remove("hidden");
+    } catch (err) {
+      toast(err.message || "Conecte o Telegram primeiro na aba Telegram (Nuvem).", true);
+    } finally {
+      loadTgBtn.disabled = false;
+      loadTgBtn.textContent = "Recarregar Grupos / Canais";
+    }
+  });
+
+  dlgSel?.addEventListener("change", async () => {
+    const chatId = dlgSel.value;
+    document.getElementById("exl-tg-chat").value = chatId;
+    document.getElementById("exl-tg-msg").value = "";
+    topSel.classList.add("hidden");
+    pdfSel.classList.add("hidden");
+    if (!chatId) return;
+    const isForum = dlgSel.selectedOptions[0]?.dataset.forum === "1";
+    if (isForum) {
+      topSel.classList.remove("hidden");
+      topSel.innerHTML = `<option value="">Carregando tópicos...</option>`;
+      const topics = await api(`/api/profiles/${pid}/telegram/dialogs/${encodeURIComponent(chatId)}/topics`);
+      topSel.innerHTML =
+        `<option value="">Escolha o tópico (${topics.length})...</option>` +
+        topics.map((t) => `<option value="${t.topic_id}">${escapeHtml(t.title)}</option>`).join("");
+    } else {
+      await loadPdfOptions(chatId, null);
+    }
+  });
+
+  topSel?.addEventListener("change", async () => {
+    const chatId = dlgSel.value;
+    const tid = topSel.value;
+    if (!chatId || !tid) return;
+    await loadPdfOptions(chatId, Number(tid));
+  });
+
+  pdfSel?.addEventListener("change", () => {
+    const opt = pdfSel.selectedOptions[0];
+    document.getElementById("exl-tg-msg").value = pdfSel.value || "";
+    document.getElementById("exl-tg-size").value = opt?.dataset.size || "0";
+    const titleInp = document.getElementById("exl-title");
+    if (titleInp && !titleInp.value.trim() && opt?.dataset.title) {
+      titleInp.value = opt.dataset.title.replace(/\.pdf$/i, "");
+    }
+  });
+
+  if (srcInit === "telegram" && !tgPrefill?.pdf_chat_id) {
+    loadTgBtn?.click();
+  }
+
+  document.getElementById("form-new-exlist").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const src = srcSel.value;
+    const body = {
+      title: document.getElementById("exl-title").value.trim(),
+      subject: document.getElementById("exl-subject").value.trim(),
+      total_questions: Number(document.getElementById("exl-questions").value) || 20,
+      duration_minutes: 90,
+      pdf_source: src,
+      pdf_path: src === "local" || src === "url" ? pathInp.value.trim() : "",
+      pdf_chat_id: src === "telegram" ? document.getElementById("exl-tg-chat").value.trim() : "",
+      pdf_message_id: src === "telegram" && document.getElementById("exl-tg-msg").value ? Number(document.getElementById("exl-tg-msg").value) : null,
+      pdf_size: src === "telegram" ? Number(document.getElementById("exl-tg-size").value || 0) : 0,
+      auto_detect_pdf: Boolean(document.getElementById("exl-auto-detect")?.checked),
+    };
+    if (src === "telegram" && (!body.pdf_chat_id || !body.pdf_message_id)) {
+      toast("Selecione o grupo/tópico e o arquivo PDF da lista no Telegram.", true);
+      return;
+    }
+    const subBtn = document.getElementById("btn-exl-submit");
+    subBtn.disabled = true;
+    subBtn.textContent = "Importando e reconhecendo PDF...";
+    try {
+      const created = await api(`/api/profiles/${pid}/exercise-lists`, { method: "POST", body });
+      closeModal();
+      const det = created.detection || {};
+      const detMsg = det.detected_questions
+        ? ` • ${det.detected_questions} questões detectadas` + (det.has_embedded_answer_key ? " + gabarito reconhecido!" : "")
+        : "";
+      toast(`Lista "${created.title}" importada${detMsg}!`);
+      await switchView("exercise-lists");
+    } catch (err) {
+      toast(err.message || "Erro ao importar lista.", true);
+      subBtn.disabled = false;
+      subBtn.textContent = "Importar e Salvar Lista";
+    }
+  });
 }
 
 window.MedInteliExtras = {
@@ -3138,6 +4859,8 @@ window.MedInteliExtras = {
   showPostImportScheduleModal,
   loadSimuladosView,
   showNewSimuladoModal,
+  loadExerciseListsView,
+  showNewExerciseListModal,
   openSimuladoCorrection,
   openFlashcardsStudyModal,
   showGenerateFlashcardsModal,

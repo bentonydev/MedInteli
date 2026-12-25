@@ -27,12 +27,27 @@ from fastapi.staticfiles import StaticFiles
 from app import agent_service
 from app import course_organizer
 from app import database as db
+from app import cycle_engine
+from app import edital_service
 from app import flashcards_service
 from app import jira_service
+from app import library_service
 from app import material_renderer
 from app import questions_bank
 from app import scheduler
 from app import schemas
+try:
+    from app import telegram_questions_importer  # type: ignore
+except ImportError:
+    telegram_questions_importer = None  # type: ignore
+try:
+    from app import telegram_library_importer  # type: ignore
+except ImportError:
+    telegram_library_importer = None  # type: ignore
+try:
+    from app import library_release_publisher  # type: ignore
+except ImportError:
+    library_release_publisher = None  # type: ignore
 from app.telegram_service import (
     guess_mime,
     parse_range_header,
@@ -41,7 +56,21 @@ from app.telegram_service import (
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+OWNER_QUESTION_ADMIN_FILE = BASE_DIR / "owner_question_admin.local.json"
 load_dotenv(BASE_DIR / ".env")
+
+
+def _is_owner_question_admin() -> bool:
+    """True only on the creator's PC (gitignored local owner config)."""
+    return OWNER_QUESTION_ADMIN_FILE.exists() or jira_service.is_owner_admin_enabled()
+
+
+def _require_owner_question_admin() -> None:
+    if not _is_owner_question_admin():
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador local pode adicionar ou importar questões no Banco.",
+        )
 
 
 @asynccontextmanager
@@ -186,6 +215,8 @@ async def api_check_updates(force: bool = Query(default=False)) -> dict[str, Any
         "released_at": (remote or local).get("released_at", ""),
         "local_highlights": local.get("highlights") or [],
         "remote_highlights": (remote or {}).get("highlights") or local.get("highlights") or [],
+        "question_bank_total": int(local.get("question_bank_total") or db.count_questions()),
+        "remote_question_bank_total": int((remote or {}).get("question_bank_total") or local.get("question_bank_total") or 0),
         "repo": repo,
         "branch": branch,
         "repo_url": f"https://github.com/{repo}",
@@ -478,6 +509,106 @@ async def api_seed_demo(profile_id: int) -> dict[str, Any]:
     return db.seed_demo_data(profile_id)
 
 
+@app.get("/api/profiles/{profile_id}/editais")
+async def api_list_editais(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    items = db.list_profile_editais(profile_id)
+    active = next((e for e in items if e.get("is_active")), None)
+    return {"items": items, "active": active}
+
+
+@app.post("/api/profiles/{profile_id}/editais/analyze", status_code=201)
+async def api_analyze_edital(profile_id: int, payload: schemas.EditalAnalyzeRequest) -> dict[str, Any]:
+    _require_profile(profile_id)
+    text = (payload.raw_text or "").strip()
+    source_name = payload.file_name.strip() or "Texto colado"
+
+    if not text and payload.file_base64:
+        try:
+            raw_bytes = edital_service.decode_base64_file(payload.file_base64)
+            text = edital_service.extract_text_from_file_bytes(raw_bytes, payload.file_name or "edital.txt")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    elif not text and payload.url:
+        try:
+            text, source_name = await edital_service.extract_text_from_url(payload.url)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if len(text.strip()) < 20:
+        raise HTTPException(
+            status_code=400,
+            detail="Envie um arquivo (PDF, DOCX ou TXT), informe a URL ou cole o texto do edital com as vagas e matérias.",
+        )
+
+    parsed = edital_service.parse_edital_text(text, explicit_title=payload.title)
+    parsed["source_name"] = source_name
+    saved = db.save_profile_edital(profile_id, parsed)
+    return {"edital": saved}
+
+
+@app.patch("/api/profiles/{profile_id}/editais/{edital_id}/select-role")
+async def api_select_edital_role(
+    profile_id: int, edital_id: int, payload: schemas.EditalSelectRoleRequest
+) -> dict[str, Any]:
+    profile = _require_profile(profile_id)
+    updated = db.select_edital_role(
+        profile_id,
+        edital_id,
+        payload.role_name,
+        custom_subjects=payload.custom_subjects,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Edital não encontrado.")
+
+    # Align profile tracks, target_exam & target_segment to the chosen concurso role
+    cats = list(profile.get("exam_categories") or [])
+    if "concurso" not in cats:
+        cats.append("concurso")
+    db.update_profile(
+        profile_id,
+        {
+            "exam_categories": cats,
+            "exam_category": "concurso",
+            "target_exam": updated["title"][:100],
+            "target_segment": updated["selected_role"][:100],
+        },
+    )
+
+    created_courses: list[dict[str, Any]] = []
+    if payload.create_courses and updated.get("selected_subjects"):
+        existing = {db._normalize_text(c["name"]) for c in db.list_areas(profile_id)}
+        palette = ["#10b981", "#3b82f6", "#8b5cf6", "#f59e0b", "#ec4899", "#06b6d4", "#84cc16", "#f97316"]
+        for idx, subj in enumerate(updated["selected_subjects"]):
+            if db._normalize_text(subj) not in existing:
+                c = db.create_area(
+                    profile_id,
+                    {
+                        "name": subj,
+                        "description": f"{updated['title']} • Vaga: {updated['selected_role']}",
+                        "color": palette[idx % len(palette)],
+                        "priority": 3 if subj in (updated.get("selected_subjects") or [])[:4] else 2,
+                        "weekly_goal_min": 180,
+                    },
+                )
+                created_courses.append(c)
+                existing.add(db._normalize_text(subj))
+
+    return {
+        "edital": updated,
+        "profile": db.get_profile(profile_id),
+        "created_courses": created_courses,
+    }
+
+
+@app.delete("/api/profiles/{profile_id}/editais/{edital_id}")
+async def api_delete_edital(profile_id: int, edital_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_profile_edital(profile_id, edital_id):
+        raise HTTPException(status_code=404, detail="Edital não encontrado.")
+    return {"deleted": True}
+
+
 @app.get("/api/profiles/{profile_id}/dashboard")
 async def api_dashboard(profile_id: int) -> dict[str, Any]:
     profile = _require_profile(profile_id)
@@ -582,6 +713,77 @@ async def api_delete_area(
     if not db.delete_area(profile_id, area_id, keep_progress_memory=keep_progress):
         raise HTTPException(status_code=404, detail="Curso não encontrado.")
     return {"deleted": True, "progress_preserved": keep_progress}
+
+
+@app.post("/api/profiles/{profile_id}/courses/sync-all-telegram")
+async def api_sync_all_telegram_courses(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    courses = [c for c in db.list_areas(profile_id) if c.get("telegram_chat_id")]
+    if not courses:
+        return {"connected": False, "courses_checked": 0, "total_added": 0, "total_paired": 0, "details": []}
+
+    tg_status = await telegram_manager.status(profile_id)
+    connected = bool(tg_status.get("connected"))
+    total_added = 0
+    total_paired = 0
+    details: list[dict[str, Any]] = []
+
+    for c in courses:
+        cid = int(c["id"])
+        before = int(c.get("lessons_count") or 0)
+        if connected:
+            try:
+                res = await telegram_manager.sync_course(profile_id, cid)
+                created = int(res.get("created_count") or 0)
+                paired = int(res.get("paired_count") or 0)
+                total_added += created
+                total_paired += paired
+                details.append(
+                    {
+                        "course_id": cid,
+                        "name": c["name"],
+                        "before": before,
+                        "after": int((res.get("course") or {}).get("lessons_count") or before),
+                        "added": created,
+                        "paired": paired,
+                        "mode": "synced",
+                    }
+                )
+            except Exception as exc:
+                db.repair_course_telegram_order(profile_id, cid)
+                details.append(
+                    {
+                        "course_id": cid,
+                        "name": c["name"],
+                        "before": before,
+                        "after": before,
+                        "added": 0,
+                        "paired": 0,
+                        "mode": "repaired_offline",
+                        "error": str(exc)[:180],
+                    }
+                )
+        else:
+            db.repair_course_telegram_order(profile_id, cid)
+            details.append(
+                {
+                    "course_id": cid,
+                    "name": c["name"],
+                    "before": before,
+                    "after": before,
+                    "added": 0,
+                    "paired": 0,
+                    "mode": "repaired_offline",
+                }
+            )
+
+    return {
+        "connected": connected,
+        "courses_checked": len(courses),
+        "total_added": total_added,
+        "total_paired": total_paired,
+        "details": details,
+    }
 
 
 @app.post("/api/profiles/{profile_id}/courses/{course_id}/sync")
@@ -985,11 +1187,19 @@ async def api_save_study_survey(
     _require_profile(profile_id)
     days_csv = ",".join(str(d) for d in sorted({int(x) for x in payload.study_days if 0 <= int(x) <= 6})) or "0,1,2,3,4"
     active_cats = payload.exam_categories or [payload.exam_category]
-    resolved_spec = scheduler.resolve_exam_subjects(
-        active_cats,
-        exam_name=payload.exam_name,
-        target_segment=payload.target_segment,
-    )
+    active_edital = db.get_active_edital(profile_id)
+    if active_edital and "concurso" in active_cats and active_edital.get("selected_subjects"):
+        resolved_spec = {
+            "exam_label": f"{active_edital['title']} — {active_edital.get('selected_role') or 'Vaga'}",
+            "matched_exams": ["edital"],
+            "subjects": list(active_edital["selected_subjects"]),
+        }
+    else:
+        resolved_spec = scheduler.resolve_exam_subjects(
+            active_cats,
+            exam_name=payload.exam_name,
+            target_segment=payload.target_segment,
+        )
     allowed_subjects = set(resolved_spec["subjects"])
     filtered_difficulties = (
         {k: v for k, v in payload.subject_difficulties.items() if k in allowed_subjects}
@@ -1305,6 +1515,24 @@ async def api_create_flashcard(
     return db.create_flashcard(profile_id, payload.model_dump())
 
 
+@app.post("/api/profiles/{profile_id}/flashcards/from-gaps")
+async def api_flashcards_from_gaps(
+    profile_id: int, payload: schemas.FlashcardFromGapsRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return await flashcards_service.generate_flashcards_from_gaps(
+            profile_id=profile_id,
+            gaps_comment=payload.gaps_comment,
+            lesson_id=payload.lesson_id,
+            topic_title=payload.topic_title,
+            use_ai=payload.use_ai,
+            count=payload.count,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/api/profiles/{profile_id}/flashcards/generate")
 async def api_generate_flashcards(
     profile_id: int, payload: schemas.FlashcardGenerateRequest
@@ -1341,6 +1569,14 @@ async def api_delete_flashcard(profile_id: int, card_id: int) -> dict[str, Any]:
     return {"deleted": True}
 
 
+@app.post("/api/profiles/{profile_id}/reviews/question-errors/{question_id}/rate")
+async def api_rate_question_error_review(
+    profile_id: int, question_id: int, payload: schemas.QuestionErrorRateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.rate_question_error_review(profile_id, question_id, payload.rating)
+
+
 @app.post("/api/profiles/{profile_id}/flashcards/{card_id}/review")
 async def api_review_flashcard(
     profile_id: int, card_id: int, payload: schemas.FlashcardReviewRequest
@@ -1364,8 +1600,8 @@ async def api_get_pdf_annotations(
     source_id: int,
     page_num: int | None = Query(default=None),
 ) -> dict[str, Any]:
-    if source_kind not in ("lesson", "simulado"):
-        raise HTTPException(status_code=400, detail="source_kind deve ser 'lesson' ou 'simulado'.")
+    if source_kind not in ("lesson", "simulado", "library"):
+        raise HTTPException(status_code=400, detail="source_kind deve ser 'lesson', 'simulado' ou 'library'.")
     _require_profile(profile_id)
     return db.get_pdf_annotations(profile_id, source_kind, source_id, page_num=page_num)
 
@@ -1378,8 +1614,8 @@ async def api_save_pdf_annotations(
     page_num: int,
     payload: schemas.PdfAnnotationSaveRequest,
 ) -> dict[str, Any]:
-    if source_kind not in ("lesson", "simulado"):
-        raise HTTPException(status_code=400, detail="source_kind deve ser 'lesson' ou 'simulado'.")
+    if source_kind not in ("lesson", "simulado", "library"):
+        raise HTTPException(status_code=400, detail="source_kind deve ser 'lesson', 'simulado' ou 'library'.")
     _require_profile(profile_id)
     return db.save_pdf_page_annotation(profile_id, source_kind, source_id, page_num, payload.strokes)
 
@@ -1547,8 +1783,16 @@ async def api_list_simulados(
     active_cats = profile_cats
     if category and category.lower() in profile_cats:
         active_cats = [category.lower()]
+    all_profile_sims = db.list_simulados(profile_id, categories=profile_cats)
+    counts_by_cat = {c: 0 for c in ("enem", "concurso", "vestibular", "militar")}
+    for s in all_profile_sims:
+        ec = str(s.get("exam_category") or "enem").lower()
+        if ec in counts_by_cat:
+            counts_by_cat[ec] += 1
     return {
         "profile_categories": profile_cats,
+        "all_niches": ["enem", "concurso", "vestibular", "militar"],
+        "counts_by_category": counts_by_cat,
         "active_category": category.lower() if (category and category.lower() in profile_cats) else "all",
         "presets": [p for p in db.EXAM_PRESETS if p["exam_category"] in active_cats],
         "simulados": db.list_simulados(profile_id, categories=active_cats),
@@ -1567,7 +1811,7 @@ async def api_create_simulado(
     profile_cats = _profile_exam_categories(profile)
     req_cat = (payload.exam_category or profile_cats[0]).strip().lower()
     if req_cat not in profile_cats:
-        labels = {"enem": "ENEM", "vestibular": "Vestibular", "militar": "Carreira Militar"}
+        labels = {"enem": "ENEM", "concurso": "Concurso", "vestibular": "Vestibular", "militar": "Militar"}
         active_lbl = ", ".join(labels.get(c, c) for c in profile_cats)
         raise HTTPException(
             status_code=400,
@@ -1576,6 +1820,17 @@ async def api_create_simulado(
     data = payload.model_dump()
     data["exam_category"] = req_cat
     return db.create_simulado(profile_id, data)
+
+
+@app.patch("/api/profiles/{profile_id}/simulados/{simulado_id}")
+async def api_update_simulado(
+    profile_id: int, simulado_id: int, payload: schemas.SimuladoUpdateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.update_simulado(profile_id, simulado_id, payload.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Simulado não encontrado.")
+    return updated
 
 
 @app.delete("/api/profiles/{profile_id}/simulados/{simulado_id}")
@@ -1601,8 +1856,21 @@ async def api_start_simulado(
     sim = db.get_simulado(profile_id, simulado_id, include_answer_key=False)
     if not sim:
         raise HTTPException(status_code=404, detail="Simulado não encontrado.")
-    attempt = db.get_or_start_simulado_attempt(profile_id, simulado_id, force_new=payload.force_new)
+    attempt = db.get_or_start_simulado_attempt(
+        profile_id,
+        simulado_id,
+        force_new=payload.force_new,
+        clear_annotations=payload.clear_annotations,
+    )
     return {"simulado": sim, "attempt": attempt}
+
+
+@app.delete("/api/profiles/{profile_id}/simulados/attempts/{attempt_id}")
+async def api_delete_simulado_attempt(profile_id: int, attempt_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_simulado_attempt(profile_id, attempt_id):
+        raise HTTPException(status_code=404, detail="Tentativa de simulado não encontrada.")
+    return {"deleted": True}
 
 
 @app.patch("/api/profiles/{profile_id}/simulados/attempts/{attempt_id}")
@@ -1625,6 +1893,228 @@ async def api_get_simulado_correction(profile_id: int, attempt_id: int) -> dict[
     return details
 
 
+async def _load_simulado_pdf_bytes(profile_id: int, sim: dict[str, Any]) -> bytes:
+    """Loads raw PDF bytes of a simulado or exercise list from local file, cached/remote URL, or Telegram."""
+    src = (sim.get("pdf_source") or "").strip().lower()
+    if src == "local":
+        p = Path((sim.get("pdf_path") or "").strip()).expanduser()
+        if not p.is_file():
+            raise HTTPException(status_code=404, detail=f"Arquivo PDF local não encontrado: {p}")
+        return p.read_bytes()
+    if src == "url":
+        cached = _simulado_cache_path(int(sim["id"]))
+        if cached.is_file() and cached.stat().st_size > 100:
+            return cached.read_bytes()
+        url = (sim.get("pdf_path") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="URL do PDF inválida.")
+        content, _ctype = await _fetch_remote_url(url, timeout=45.0)
+        try:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            cached.write_bytes(content)
+        except OSError:
+            pass
+        return content
+    if src == "telegram":
+        if not sim.get("pdf_chat_id") or not sim.get("pdf_message_id"):
+            raise HTTPException(status_code=400, detail="PDF do Telegram sem chat_id ou message_id.")
+        content, _mime = await telegram_manager.download_message_bytes(
+            profile_id, str(sim["pdf_chat_id"]), int(sim["pdf_message_id"]), max_bytes=35 * 1024 * 1024
+        )
+        return content
+    raise HTTPException(status_code=400, detail="Esta lista/simulado não possui um PDF vinculado.")
+
+
+def _analyze_exercise_list_pdf_text(text: str, title: str = "") -> dict[str, Any]:
+    """
+    Recognizes question count, probable subject, and embedded trailing answer key
+    from an exercise list PDF (supports ENEM, Estratégia, FUVEST, local lists, etc.).
+    """
+    detected_questions = 0
+    detected_key: dict[str, str] = {}
+    detected_subject = ""
+
+    # 1) Detect embedded answer key at the end of the PDF (named GABARITO section or dense tabular key)
+    gab_matches = list(
+        re.finditer(
+            r"(?im)^\s*(?:gabarito(?:\s+oficial|\s+comentado|\s+preliminar)?|respostas\s+das\s+quest[oõ]es)\b.*$",
+            text,
+        )
+    )
+    body = text
+    if gab_matches and gab_matches[-1].start() > len(text) * 0.4:
+        body = text[: gab_matches[-1].start()]
+        tail = text[gab_matches[-1].start() :]
+        detected_key = _parse_answer_key_text(tail, total_questions=500)
+
+    if not detected_key:
+        lines = text.splitlines()
+        gab_start = len(lines)
+        pair_lines = 0
+        for i in range(len(lines) - 1, max(0, int(len(lines) * 0.65)) - 1, -1):
+            ln = lines[i].strip()
+            if not ln:
+                continue
+            pairs = re.findall(r"\b(\d{1,3})\s+([A-E])\b", ln)
+            if len(pairs) >= 2 and len(re.sub(r"\b\d{1,3}\s+[A-E]\b", "", ln).strip()) <= 6:
+                gab_start = i
+                pair_lines += 1
+            elif pair_lines >= 2:
+                break
+        if pair_lines >= 2 and gab_start < len(lines):
+            body = "\n".join(lines[:gab_start])
+            tail = "\n".join(lines[gab_start:])
+            detected_key = _parse_answer_key_text(tail, total_questions=500)
+
+    # 2) Detect total question count from explicit question headers or answer key max number
+    q_nums: list[int] = []
+    for m in re.finditer(r"(?im)^\s*quest[aã]o\s*0*(\d{1,3})\b", body):
+        val = int(m.group(1))
+        if 1 <= val <= 400:
+            q_nums.append(val)
+    if not q_nums:
+        for m in re.finditer(r"(?m)^\s*0*(\d{1,3})\s*[.)\-–—]\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ(\"']", body):
+            val = int(m.group(1))
+            if 1 <= val <= 300:
+                q_nums.append(val)
+    if q_nums:
+        detected_questions = max(q_nums)
+    if detected_key:
+        max_k = max((int(k) for k in detected_key.keys() if str(k).isdigit()), default=0)
+        if max_k > detected_questions:
+            detected_questions = max_k
+
+    # 3) Detect probable subject from title + text sample
+    subject_hints = [
+        ("Matemática", ("matematica", "conjuntos", "algebra", "geometria", "trigonometria", "funcao", "calculo", "probabilidade")),
+        ("Física", ("fisica", "cinematica", "dinamica", "mecanica", "eletromagnetismo", "ondulatoria", "termologia", "optica")),
+        ("Química", ("quimica", "estequiometria", "organica", "solucoes", "termoquimica", "eletroquimica", "atomistica")),
+        ("Biologia", ("biologia", "citologia", "genetica", "ecologia", "fisiologia", "botanica", "evolucao")),
+        ("História", ("historia", "brasil colonia", "imperio", "republica", "idade media", "revolucao")),
+        ("Geografia", ("geografia", "geopolitica", "climatologia", "relevo", "urbanizacao", "hidrografia")),
+        ("Filosofia", ("filosofia", "etica", "kant", "aristoteles", "platao", "epistemologia")),
+        ("Sociologia", ("sociologia", "durkheim", "weber", "marx", "cidadania", "estratificacao")),
+        ("Literatura", ("literatura", "modernismo", "romantismo", "realismo", "barroco")),
+        ("Linguagens e Interpretação", ("linguagens", "portugues", "gramatica", "interpretacao", "sintaxe", "semantica")),
+        ("Inglês", ("ingles", "english")),
+        ("Espanhol", ("espanhol", "espanol")),
+        ("Artes", ("artes", "vanguardas", "historia da arte")),
+    ]
+    sample_norm = db._normalize_text(f"{title} {title} {body[:1600]}")
+    best_subj = ""
+    best_hits = 0
+    for subj_name, kws in subject_hints:
+        hits = sum(1 for kw in kws if kw in sample_norm)
+        if hits > best_hits:
+            best_hits = hits
+            best_subj = subj_name
+    detected_subject = best_subj
+
+    return {
+        "detected_questions": detected_questions,
+        "detected_subject": detected_subject,
+        "detected_answer_key": detected_key,
+        "has_embedded_answer_key": bool(detected_key),
+    }
+
+
+@app.get("/api/profiles/{profile_id}/exercise-lists")
+async def api_list_exercise_lists(
+    profile_id: int,
+    subject: str | None = Query(default=None),
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    all_lists = db.list_simulados(profile_id, kind="lista_exercicios")
+    subjects = sorted({str(x.get("subject") or "").strip() for x in all_lists if str(x.get("subject") or "").strip()})
+    filtered = (
+        db.list_simulados(profile_id, kind="lista_exercicios", subject=subject)
+        if subject
+        else all_lists
+    )
+    return {
+        "lists": filtered,
+        "all_count": len(all_lists),
+        "subjects": subjects,
+        "attempts": db.list_simulado_attempts(profile_id, kind="lista_exercicios"),
+        "error_reasons": db.ERROR_REASON_TACTICS,
+    }
+
+
+@app.post("/api/profiles/{profile_id}/exercise-lists", status_code=201)
+async def api_create_exercise_list(
+    profile_id: int,
+    payload: schemas.ExerciseListCreateRequest,
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    data = payload.model_dump()
+    data["kind"] = "lista_exercicios"
+    data["exam_category"] = "lista"
+    data["exam_color"] = "Única"
+    data["exam_type"] = f"Lista — {payload.subject.strip()}" if payload.subject.strip() else "Lista de Exercícios"
+    created = db.create_simulado(profile_id, data)
+
+    detection: dict[str, Any] = {"detected_questions": 0, "detected_subject": "", "has_embedded_answer_key": False}
+    if payload.auto_detect_pdf and created.get("pdf_source"):
+        try:
+            pdf_bytes = await _load_simulado_pdf_bytes(profile_id, created)
+            pdf_text = await asyncio.to_thread(_extract_text_from_pdf_bytes, pdf_bytes)
+            del pdf_bytes
+            if pdf_text:
+                info = _analyze_exercise_list_pdf_text(pdf_text, created.get("title", ""))
+                detection = {
+                    "detected_questions": info["detected_questions"],
+                    "detected_subject": info["detected_subject"],
+                    "has_embedded_answer_key": info["has_embedded_answer_key"],
+                    "answer_key_count": len(info["detected_answer_key"]),
+                }
+                new_q = info["detected_questions"] if info["detected_questions"] >= 2 else None
+                new_subj = (info["detected_subject"] or None) if not payload.subject.strip() else None
+                new_key = info["detected_answer_key"] if (info["detected_answer_key"] and not payload.answer_key) else None
+                if new_q or new_subj or new_key:
+                    refreshed = db.update_simulado_metadata(
+                        profile_id,
+                        int(created["id"]),
+                        total_questions=new_q,
+                        subject=new_subj,
+                        answer_key=new_key,
+                    )
+                    if refreshed:
+                        created = refreshed
+        except Exception:
+            pass
+
+    created["detection"] = detection
+    return created
+
+
+@app.post("/api/profiles/{profile_id}/exercise-lists/{list_id}/detect-pdf")
+async def api_detect_exercise_list_pdf(profile_id: int, list_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    sim = db.get_simulado(profile_id, list_id, include_answer_key=True)
+    if not sim:
+        raise HTTPException(status_code=404, detail="Lista de exercícios não encontrada.")
+    pdf_bytes = await _load_simulado_pdf_bytes(profile_id, sim)
+    pdf_text = await asyncio.to_thread(_extract_text_from_pdf_bytes, pdf_bytes)
+    del pdf_bytes
+    if not pdf_text.strip():
+        raise HTTPException(status_code=400, detail="PDF escaneado ou sem texto selecionável para detecção automática.")
+    info = _analyze_exercise_list_pdf_text(pdf_text, sim.get("title", ""))
+    updated = db.update_simulado_metadata(
+        profile_id,
+        list_id,
+        total_questions=info["detected_questions"] if info["detected_questions"] >= 1 else None,
+        subject=info["detected_subject"] if (info["detected_subject"] and not sim.get("subject")) else None,
+        answer_key=info["detected_answer_key"] or None,
+    )
+    return {
+        "list": updated or sim,
+        "detected_questions": info["detected_questions"],
+        "detected_subject": info["detected_subject"],
+        "has_embedded_answer_key": info["has_embedded_answer_key"],
+        "answer_key_count": len(info["detected_answer_key"]),
+    }
+
+
 @app.post("/api/profiles/{profile_id}/simulados/attempts/{attempt_id}/import-answer-key")
 async def api_import_simulado_answer_key(
     profile_id: int, attempt_id: int, payload: schemas.AnswerKeyImportRequest
@@ -1642,6 +2132,38 @@ async def api_import_simulado_answer_key(
 
     if source == "text":
         raw_text = payload.text or ""
+    elif source == "self_pdf":
+        # Reuse pre-detected answer key OR extract directly from the list/simulado's own PDF!
+        pre_key = sim.get("answer_key") or {}
+        if pre_key:
+            extracted_direct = {str(k): str(v).upper() for k, v in pre_key.items() if str(v).strip()}
+        else:
+            pdf_bytes = await _load_simulado_pdf_bytes(profile_id, sim)
+            pdf_text = await asyncio.to_thread(_extract_text_from_pdf_bytes, pdf_bytes)
+            del pdf_bytes
+            info = _analyze_exercise_list_pdf_text(pdf_text, sim.get("title", ""))
+            extracted_direct = info["detected_answer_key"]
+        if not extracted_direct:
+            raise HTTPException(
+                status_code=400,
+                detail="Não foi encontrado gabarito na última página deste PDF. Use as abas Colar, URL, Arquivo Local ou Telegram.",
+            )
+        if payload.apply:
+            update_data: dict[str, Any] = {
+                "answer_key": extracted_direct,
+                "corrected": True,
+                "status": "finalizado",
+            }
+            if payload.exam_color:
+                update_data["exam_color"] = payload.exam_color
+            db.update_simulado_attempt(profile_id, attempt_id, update_data)
+        details = db.get_simulado_correction_details(profile_id, attempt_id)
+        return {
+            "extracted_key": extracted_direct,
+            "extracted_count": len(extracted_direct),
+            "count": len(extracted_direct),
+            "correction": details,
+        }
     elif source == "url":
         url = (payload.url or "").strip()
         if not url.startswith(("http://", "https://")):
@@ -1902,6 +2424,15 @@ async def api_organize_course(
         raise HTTPException(status_code=404, detail=str(exc))
 
 
+@app.get("/api/profiles/{profile_id}/courses/{course_id}/hierarchy")
+async def api_course_hierarchy(profile_id: int, course_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    try:
+        return course_organizer.build_course_hierarchy(profile_id=profile_id, course_id=course_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 # ---------------------------------------------------------------------------
 # Question Bank (Banco de Questões), Error Notebook, Lists & 5-Pack Lesson Practice
 # ---------------------------------------------------------------------------
@@ -1911,10 +2442,13 @@ async def api_organize_course(
 async def api_question_facets(profile_id: int) -> dict[str, Any]:
     _require_profile(profile_id)
     questions_bank.ensure_seed_questions()
+    is_owner = _is_owner_question_admin()
     return {
         "facets": db.get_question_bank_facets(profile_id),
         "lists": db.list_question_lists(profile_id),
         "xp": db.get_xp_summary(profile_id),
+        "is_owner": is_owner,
+        "can_import_telegram_questions": bool(is_owner and telegram_questions_importer is not None),
     }
 
 
@@ -1968,6 +2502,9 @@ async def api_list_questions(
     res["facets"] = db.get_question_bank_facets(profile_id)
     res["lists"] = db.list_question_lists(profile_id)
     res["xp"] = db.get_xp_summary(profile_id)
+    is_owner = _is_owner_question_admin()
+    res["is_owner"] = is_owner
+    res["can_import_telegram_questions"] = bool(is_owner and telegram_questions_importer is not None)
     return res
 
 
@@ -1977,6 +2514,7 @@ async def api_import_official_archive(
     target_count: int = Query(default=38000, ge=1000, le=55000),
 ) -> dict[str, Any]:
     _require_profile(profile_id)
+    _require_owner_question_admin()
     try:
         res = await questions_bank.import_official_brazilian_archive(target_count=target_count)
         res["reclassified"] = questions_bank.reclassify_and_enrich_existing_bank()
@@ -2062,6 +2600,7 @@ async def api_create_question(
     profile_id: int, payload: schemas.QuestionCreateRequest
 ) -> dict[str, Any]:
     _require_profile(profile_id)
+    _require_owner_question_admin()
     return db.create_question(profile_id, payload.model_dump())
 
 
@@ -2095,6 +2634,7 @@ async def api_import_enem_questions(
     profile_id: int, payload: schemas.QuestionImportEnemRequest
 ) -> dict[str, Any]:
     _require_profile(profile_id)
+    _require_owner_question_admin()
     try:
         return await questions_bank.import_enem_archive_year(year=payload.year, limit=payload.limit)
     except ValueError as exc:
@@ -2106,6 +2646,7 @@ async def api_import_pdf_questions(
     profile_id: int, payload: schemas.QuestionImportPdfRequest
 ) -> dict[str, Any]:
     _require_profile(profile_id)
+    _require_owner_question_admin()
     try:
         return questions_bank.import_questions_from_local_pdf(
             pdf_path=payload.pdf_path,
@@ -2118,6 +2659,97 @@ async def api_import_pdf_questions(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/profiles/{profile_id}/questions/telegram-sources")
+async def api_questions_telegram_sources(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_questions_importer is None:
+        raise HTTPException(status_code=404, detail="Módulo privado de importação indisponível.")
+    try:
+        return await telegram_questions_importer.list_telegram_question_sources(profile_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/profiles/{profile_id}/questions/telegram-sources/{chat_id}/preview")
+async def api_questions_telegram_preview(
+    profile_id: int,
+    chat_id: str,
+    topic_id: int | None = Query(default=None),
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_questions_importer is None:
+        raise HTTPException(status_code=404, detail="Módulo privado de importação indisponível.")
+    try:
+        return await telegram_questions_importer.preview_telegram_question_source(
+            profile_id=profile_id,
+            chat_id=chat_id,
+            topic_id=topic_id,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/questions/telegram-import", status_code=202)
+async def api_questions_telegram_import_start(
+    profile_id: int,
+    payload: schemas.TelegramQuestionsImportRequest,
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_questions_importer is None:
+        raise HTTPException(status_code=404, detail="Módulo privado de importação indisponível.")
+    return telegram_questions_importer.start_import_job(
+        profile_id=profile_id,
+        chat_id=payload.chat_id,
+        chat_name=payload.chat_name,
+        topic_ids=payload.topic_ids,
+        use_ai=payload.use_ai,
+        fast_mode=payload.fast_mode,
+        ai_model=payload.ai_model,
+        concurrency=payload.concurrency,
+        max_pdfs=payload.max_pdfs,
+        skip_processed=payload.skip_processed,
+        sync_internal_archive=payload.sync_internal_archive,
+        keep_awake=payload.keep_awake,
+        default_exam_category=payload.default_exam_category,
+    )
+
+
+@app.get("/api/profiles/{profile_id}/questions/telegram-import-active")
+async def api_questions_telegram_import_active(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_questions_importer is None:
+        return {"job": None}
+    return {"job": telegram_questions_importer.get_active_or_latest_job(profile_id)}
+
+
+@app.get("/api/profiles/{profile_id}/questions/telegram-import/{job_id}")
+async def api_questions_telegram_import_status(profile_id: int, job_id: str) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_questions_importer is None:
+        raise HTTPException(status_code=404, detail="Módulo privado de importação indisponível.")
+    job = telegram_questions_importer.get_job_status(job_id)
+    if not job or int(job.get("profile_id") or 0) != profile_id:
+        raise HTTPException(status_code=404, detail="Tarefa de importação não encontrada.")
+    return job
+
+
+@app.post("/api/profiles/{profile_id}/questions/telegram-import/{job_id}/cancel")
+async def api_questions_telegram_import_cancel(profile_id: int, job_id: str) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_questions_importer is None:
+        raise HTTPException(status_code=404, detail="Módulo privado de importação indisponível.")
+    job = telegram_questions_importer.cancel_job(job_id)
+    if not job or int(job.get("profile_id") or 0) != profile_id:
+        raise HTTPException(status_code=404, detail="Tarefa de importação não encontrada.")
+    return job
 
 
 @app.get("/api/profiles/{profile_id}/lessons/{lesson_id}/practice-questions")
@@ -2259,3 +2891,482 @@ async def api_delete_goal(profile_id: int, goal_id: int) -> dict[str, Any]:
     if not db.delete_goal(profile_id, goal_id):
         raise HTTPException(status_code=404, detail="Meta não encontrada.")
     return {"deleted": True}
+
+
+# ---------------------------------------------------------------------------
+# Study Cycles (1h Blocks) & Routine Schedule with Post-Date Review Phase
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/study-cycle")
+async def api_get_study_cycle(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return cycle_engine.suggest_cycle_subjects(profile_id)
+
+
+@app.post("/api/profiles/{profile_id}/study-cycle/build")
+async def api_build_study_cycle(
+    profile_id: int, payload: schemas.StudyCycleBuildRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return cycle_engine.build_study_cycle(profile_id, payload.model_dump())
+
+
+@app.post("/api/profiles/{profile_id}/study-cycle/subjects/{subject_id}/toggle")
+async def api_toggle_cycle_session(
+    profile_id: int, subject_id: int, payload: schemas.StudyCycleToggleSessionRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    res = db.toggle_cycle_subject_session(profile_id, subject_id, payload.session_index)
+    if not res:
+        raise HTTPException(status_code=404, detail="Matéria do ciclo não encontrada.")
+    return {"cycle": res}
+
+
+@app.post("/api/profiles/{profile_id}/study-cycle/advance-round")
+async def api_advance_cycle_round(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    res = db.advance_study_cycle_round(profile_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Nenhum ciclo de estudos ativo.")
+    return {"cycle": res}
+
+
+# ---------------------------------------------------------------------------
+# Study Methods (Pomodoro & Feynman)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/methods/summary")
+async def api_methods_summary(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return {
+        "pomodoro": db.get_pomodoro_summary(profile_id),
+        "feynman_notes": db.list_feynman_notes(profile_id),
+    }
+
+
+@app.post("/api/profiles/{profile_id}/methods/pomodoro/complete", status_code=201)
+async def api_pomodoro_complete(
+    profile_id: int, payload: schemas.PomodoroCompleteRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    sess = db.record_pomodoro_session(
+        profile_id=profile_id,
+        focus_minutes=payload.focus_minutes,
+        context_kind=payload.context_kind,
+        context_title=payload.context_title,
+    )
+    return {"session": sess, "summary": db.get_pomodoro_summary(profile_id)}
+
+
+@app.get("/api/profiles/{profile_id}/methods/feynman")
+async def api_list_feynman(
+    profile_id: int, lesson_id: int | None = Query(default=None)
+) -> list[dict[str, Any]]:
+    _require_profile(profile_id)
+    return db.list_feynman_notes(profile_id, lesson_id=lesson_id)
+
+
+@app.post("/api/profiles/{profile_id}/methods/feynman", status_code=201)
+async def api_save_feynman(
+    profile_id: int, payload: schemas.FeynmanNoteSaveRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return db.save_feynman_note(profile_id, payload.model_dump())
+
+
+@app.delete("/api/profiles/{profile_id}/methods/feynman/{note_id}")
+async def api_delete_feynman(profile_id: int, note_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_feynman_note(profile_id, note_id):
+        raise HTTPException(status_code=404, detail="Ficha Feynman não encontrada.")
+    return {"deleted": True}
+
+
+# ---------------------------------------------------------------------------
+# Library (PDF & EPUB Books) + Owner-Only Telegram Importer
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/profiles/{profile_id}/library/books")
+async def api_list_library_books(
+    profile_id: int,
+    section: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    author: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    file_format: str | None = Query(default=None),
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    sync_info = await asyncio.to_thread(
+        library_service.sync_shared_library_catalog_for_profile, profile_id, False
+    )
+    res = db.list_library_books(
+        profile_id,
+        section=section,
+        category=category,
+        author=author,
+        search=search,
+        file_format=file_format,
+    )
+    res["study_categories"] = library_service.STUDY_CATEGORIES
+    res["leisure_categories"] = library_service.LEISURE_CATEGORIES
+    res["shared_catalog_count"] = int(sync_info.get("catalog_total") or 0)
+    can_tg_lib = bool(_is_owner_question_admin() and telegram_library_importer is not None)
+    res["can_import_telegram_library"] = can_tg_lib
+    res["can_publish_library_releases"] = bool(
+        _is_owner_question_admin() and library_release_publisher is not None
+    )
+    if can_tg_lib:
+        active_lib_job = telegram_library_importer.get_active_or_latest_library_job(profile_id)
+        res["active_library_import_job"] = (
+            active_lib_job if (active_lib_job and active_lib_job.get("status") == "running") else None
+        )
+    else:
+        res["active_library_import_job"] = None
+    return res
+
+
+@app.post("/api/profiles/{profile_id}/library/sync-catalog")
+async def api_sync_shared_library_catalog(
+    profile_id: int, payload: schemas.LibraryCatalogSyncRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return await asyncio.to_thread(
+        library_service.sync_shared_library_catalog_for_profile,
+        profile_id,
+        bool(payload.restore_dismissed),
+    )
+
+
+@app.post("/api/profiles/{profile_id}/library/reanalyze")
+async def api_reanalyze_library_books(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    return await asyncio.to_thread(library_service.reanalyze_profile_library_books, profile_id)
+
+
+@app.post("/api/profiles/{profile_id}/library/books/upload", status_code=201)
+async def api_upload_library_book(
+    profile_id: int,
+    request: Request,
+    filename: str = Query(default="livro.pdf", max_length=260),
+    title: str = Query(default="", max_length=220),
+    author: str = Query(default="", max_length=160),
+    section: str = Query(default="", max_length=20),
+    category: str = Query(default="", max_length=80),
+    series_name: str = Query(default="", max_length=180),
+) -> dict[str, Any]:
+    """Low-RAM streaming upload of .pdf or .epub (no python-multipart needed)."""
+    _require_profile(profile_id)
+    orig_name = filename or "livro.pdf"
+    ext = Path(orig_name).suffix.lower()
+    if ext not in (".pdf", ".epub"):
+        raise HTTPException(status_code=400, detail="Envie somente arquivos .pdf ou .epub.")
+
+    dest_dir = library_service.LIBRARY_STORAGE_DIR / f"profile_{profile_id}"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    safe_stem = re.sub(r"[^\w.\-\s()À-ÿ]+", "_", Path(orig_name).stem).strip(" .")[:110] or "livro"
+    dest_path = dest_dir / f"{safe_stem}_{int(datetime.now().timestamp())}{ext}"
+    written = 0
+    with open(dest_path, "wb") as fout:
+        async for chunk in request.stream():
+            if chunk:
+                fout.write(chunk)
+                written += len(chunk)
+    if written == 0:
+        dest_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="Arquivo vazio.")
+
+    try:
+        return await asyncio.to_thread(
+            library_service.register_local_book,
+            profile_id=profile_id,
+            file_path=dest_path,
+            original_name=orig_name,
+            title_override=title,
+            author_override=author,
+            section_override=section,
+            category_override=category,
+            series_override=series_name,
+            source_type="upload",
+        )
+    except ValueError as exc:
+        dest_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/library/books/local", status_code=201)
+async def api_add_local_library_book(
+    profile_id: int, payload: schemas.LibraryBookLocalAddRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    fp = Path(payload.local_path).expanduser()
+    if not fp.exists() or not fp.is_file():
+        raise HTTPException(status_code=404, detail="Arquivo não encontrado no caminho informado.")
+    try:
+        return await asyncio.to_thread(
+            library_service.register_local_book,
+            profile_id=profile_id,
+            file_path=fp,
+            original_name=fp.name,
+            title_override=payload.title,
+            author_override=payload.author,
+            section_override=payload.section,
+            category_override=payload.category,
+            series_override=payload.series_name,
+            source_type="local",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.patch("/api/profiles/{profile_id}/library/books/{book_id}")
+async def api_update_library_book(
+    profile_id: int, book_id: int, payload: schemas.LibraryBookProgressUpdateRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    updated = db.update_library_book_progress(
+        profile_id=profile_id,
+        book_id=book_id,
+        current_page=payload.current_page,
+        total_pages=payload.total_pages,
+        current_chapter=payload.current_chapter,
+        progress_percent=payload.progress_percent,
+        title=payload.title,
+        author=payload.author,
+        section=payload.section,
+        category=payload.category,
+        series_name=payload.series_name,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Livro não encontrado.")
+    return updated
+
+
+@app.delete("/api/profiles/{profile_id}/library/books/{book_id}")
+async def api_delete_library_book(profile_id: int, book_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    if not db.delete_library_book(profile_id, book_id):
+        raise HTTPException(status_code=404, detail="Livro não encontrado.")
+    return {"deleted": True}
+
+
+@app.get("/api/profiles/{profile_id}/library/books/{book_id}/cover")
+async def api_library_book_cover(profile_id: int, book_id: int) -> Response:
+    _require_profile(profile_id)
+    book = db.get_library_book(profile_id, book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="Livro não encontrado.")
+    cover_path = await library_service.ensure_book_cover(profile_id, book)
+    if not cover_path or not cover_path.exists():
+        raise HTTPException(status_code=404, detail="Capa indisponível.")
+    return FileResponse(
+        path=str(cover_path),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/api/profiles/{profile_id}/lessons/{lesson_id}/thumb")
+async def api_lesson_thumbnail(profile_id: int, lesson_id: int) -> Response:
+    _require_profile(profile_id)
+    lesson = db.get_lesson(profile_id, lesson_id)
+    if not lesson:
+        raise HTTPException(status_code=404, detail="Aula não encontrada.")
+    thumb_path = await library_service.ensure_lesson_thumb(profile_id, lesson)
+    if not thumb_path or not thumb_path.exists():
+        raise HTTPException(status_code=404, detail="Thumbnail indisponível.")
+    return FileResponse(
+        path=str(thumb_path),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.api_route("/api/profiles/{profile_id}/library/books/{book_id}/file", methods=["GET", "HEAD"])
+async def api_serve_library_book_file(profile_id: int, book_id: int, request: Request) -> Response:
+    _require_profile(profile_id)
+    book = db.get_library_book(profile_id, book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="Livro não encontrado.")
+    try:
+        fp = await library_service.ensure_book_local_file(profile_id, book)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    mime = "application/epub+zip" if book.get("file_format") == "epub" else "application/pdf"
+    file_size = fp.stat().st_size
+    try:
+        start, end, is_partial = parse_range_header(request.headers.get("range"), file_size)
+    except ValueError:
+        raise HTTPException(status_code=416, detail="Range inválido.")
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(end - start + 1),
+        "Content-Type": mime,
+        "Content-Disposition": f'inline; filename="livro.{book.get("file_format") or "pdf"}"',
+    }
+    status_code = 206 if is_partial else 200
+    if is_partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+    if request.method == "HEAD":
+        return Response(status_code=status_code, headers=headers)
+    return StreamingResponse(
+        stream_local_file_range(fp, start, end),
+        status_code=status_code,
+        media_type=mime,
+        headers=headers,
+    )
+
+
+@app.get("/api/profiles/{profile_id}/library/books/{book_id}/epub")
+async def api_read_library_epub_chapter(
+    profile_id: int, book_id: int, chapter: int = Query(default=0, ge=0)
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    book = db.get_library_book(profile_id, book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="Livro não encontrado.")
+    if book.get("file_format") != "epub":
+        raise HTTPException(status_code=400, detail="Este livro não é EPUB.")
+    try:
+        fp = await library_service.ensure_book_local_file(profile_id, book)
+        data = await asyncio.to_thread(library_service.read_epub_content, fp, chapter)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"book": book, **data}
+
+
+# Owner-only Telegram Library Importer endpoints (protected by _require_owner_question_admin)
+@app.get("/api/profiles/{profile_id}/library/telegram-sources")
+async def api_library_telegram_sources(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_library_importer is None:
+        raise HTTPException(status_code=403, detail="Módulo privado de importação de biblioteca indisponível.")
+    return await telegram_library_importer.list_telegram_library_sources(profile_id)
+
+
+@app.get("/api/profiles/{profile_id}/library/telegram-preview")
+async def api_library_telegram_preview(
+    profile_id: int, chat_id: str = Query(..., min_length=1)
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_library_importer is None:
+        raise HTTPException(status_code=403, detail="Módulo privado de importação de biblioteca indisponível.")
+    try:
+        return await telegram_library_importer.preview_telegram_library_source(profile_id, chat_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/profiles/{profile_id}/library/telegram-import")
+async def api_library_telegram_import(
+    profile_id: int, payload: schemas.TelegramLibraryImportRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_library_importer is None:
+        raise HTTPException(status_code=403, detail="Módulo privado de importação de biblioteca indisponível.")
+    return telegram_library_importer.start_library_import_job(
+        profile_id=profile_id,
+        chat_id=payload.chat_id,
+        topic_ids=payload.topic_ids or None,
+        section_override=payload.section_override,
+        category_override=payload.category_override,
+        limit_books=payload.limit_books,
+        keep_awake=bool(payload.keep_awake),
+    )
+
+
+@app.get("/api/profiles/{profile_id}/library/telegram-import/active")
+async def api_library_telegram_import_active(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_library_importer is None:
+        raise HTTPException(status_code=403, detail="Módulo privado indisponível.")
+    return {"job": telegram_library_importer.get_active_or_latest_library_job(profile_id)}
+
+
+@app.get("/api/profiles/{profile_id}/library/telegram-import/{job_id}")
+async def api_library_telegram_import_status(profile_id: int, job_id: str) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_library_importer is None:
+        raise HTTPException(status_code=403, detail="Módulo privado indisponível.")
+    job = telegram_library_importer.get_library_job_status(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Tarefa de importação não encontrada.")
+    return job
+
+
+@app.post("/api/profiles/{profile_id}/library/telegram-import/{job_id}/cancel")
+async def api_library_telegram_import_cancel(profile_id: int, job_id: str) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if telegram_library_importer is None:
+        raise HTTPException(status_code=403, detail="Módulo privado indisponível.")
+    job = telegram_library_importer.cancel_library_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Tarefa de importação não encontrada.")
+    return job
+
+
+# Owner-only GitHub Releases Library Publisher endpoints (protected by _require_owner_question_admin)
+@app.get("/api/profiles/{profile_id}/library/releases/status")
+async def api_library_releases_status(profile_id: int) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if library_release_publisher is None:
+        raise HTTPException(status_code=403, detail="Módulo privado de publicação em Releases indisponível.")
+    return await asyncio.to_thread(library_release_publisher.get_publisher_status, profile_id)
+
+
+@app.post("/api/profiles/{profile_id}/library/releases/publish")
+async def api_library_releases_publish(
+    profile_id: int, payload: schemas.LibraryReleasePublishRequest
+) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if library_release_publisher is None:
+        raise HTTPException(status_code=403, detail="Módulo privado de publicação em Releases indisponível.")
+    return library_release_publisher.start_publish_job(
+        profile_id=profile_id,
+        repo=payload.repo,
+        republish_existing=bool(payload.republish_existing),
+        book_ids=payload.book_ids or None,
+    )
+
+
+@app.get("/api/profiles/{profile_id}/library/releases/publish/{job_id}")
+async def api_library_releases_publish_status(profile_id: int, job_id: str) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if library_release_publisher is None:
+        raise HTTPException(status_code=403, detail="Módulo privado indisponível.")
+    job = library_release_publisher.get_publish_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Tarefa de publicação não encontrada.")
+    return job
+
+
+@app.post("/api/profiles/{profile_id}/library/releases/publish/{job_id}/cancel")
+async def api_library_releases_publish_cancel(profile_id: int, job_id: str) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if library_release_publisher is None:
+        raise HTTPException(status_code=403, detail="Módulo privado indisponível.")
+    job = library_release_publisher.cancel_publish_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Tarefa de publicação não encontrada.")
+    return job
+
+
+@app.delete("/api/profiles/{profile_id}/library/releases/catalog/{catalog_id}")
+async def api_library_releases_remove_from_catalog(profile_id: int, catalog_id: str) -> dict[str, Any]:
+    _require_profile(profile_id)
+    _require_owner_question_admin()
+    if library_release_publisher is None:
+        raise HTTPException(status_code=403, detail="Módulo privado indisponível.")
+    return await asyncio.to_thread(library_release_publisher.remove_book_from_shared_catalog, catalog_id)
